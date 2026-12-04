@@ -97,7 +97,7 @@ concurrency:
 jobs:
   tests:
     name: qbm-redis suite (live redis)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # a named image (Huly QB-1283): ubuntu-latest moved to 26.04, which llvm.sh refused; a newer image is a change of its own, run green first
     timeout-minutes: 90
 
     services:
@@ -122,7 +122,7 @@ jobs:
       # The fixtures default to tcp://localhost:6379; set explicitly so the lane does not
       # silently depend on a default changing under it.
       REDIS_URI: 'tcp://localhost:6379'
-      # Pinned, and the reason is measured rather than inherited: the ubuntu-latest default
+      # Pinned, and the reason is measured rather than inherited: the ubuntu-24.04 default
       # compiler is GNU 13.3.0, which this project targets nowhere, and which hits
       # `internal compiler error: in build_special_member_call` on the coroutine ramps in the
       # qbm test tree -- 13 of the failures measured for the superproject's lane were this
