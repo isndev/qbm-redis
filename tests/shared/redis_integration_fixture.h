@@ -31,6 +31,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <gtest/gtest.h>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -68,20 +70,55 @@ redis_test_uri() {
 }
 
 /**
- * @brief Attempt to connect (and flushall) within a bounded window. Returns true on success.
+ * @brief The URIs a client of this process reached (connected and flushed), process-wide. A fixture whose client
+ * cannot reach one of them FAILS -- the daemon was there and went away, or it refuses this client -- and never prints
+ * @ref kDaemonUnreachableSentinel, which says "this binary's daemon is unreachable" and would mark the whole binary
+ * skipped, every failure in it hidden (QB_REDIS_CONNECT_OR_SKIP).
+ */
+[[nodiscard]] inline std::set<std::string> &
+redis_reached_uris() {
+    static std::set<std::string> reached;
+    return reached;
+}
+
+/**
+ * @brief The URIs a client of this process reached, then spent a whole budget of @ref redis_connect on without reaching
+ * them again -- the daemon went away mid-binary --, with the words that budget ended on, process-wide. A later fixture
+ * of the process fails at once with those words: one budget per binary, never one per case left (a binary with more
+ * than 14 cases left would otherwise overrun the integration tier's 300 s and report a Timeout, its later cases silent).
+ */
+[[nodiscard]] inline std::map<std::string, std::string> &
+redis_lost_uris() {
+    static std::map<std::string, std::string> lost;
+    return lost;
+}
+
+/// How a connection attempt of @ref redis_connect ended, in the client's own words.
+struct redis_connect_outcome {
+    bool        ok             = false; ///< connected and flushed
+    bool        connected      = false; ///< connected, then FLUSHALL kept failing: the daemon is reachable
+    bool        reached_before = false; ///< a client of this process reached this URI before
+    std::string why;                    ///< the client's down reason, or the server's last answer to FLUSHALL
+};
+
+/**
+ * @brief Attempt to connect (and flushall) within a bounded window, saying how it ended.
  *
  * Tolerates a transiently-busy single-threaded server (a prior test's EVAL busy-loop can keep
  * the server frozen): each attempt uses a 1 s command deadline so it fails fast instead of
- * hanging, and retries until @p budget elapses. Never throws — the caller decides what a
- * false return means (integration fixtures GTEST_SKIP; see @ref RedisIntegrationTest).
+ * hanging, and retries until @p budget elapses. Never throws — the caller decides what an
+ * outcome that is not `ok` means (@ref QB_REDIS_CONNECT_OR_SKIP: the sentinel only for a daemon this process never
+ * reached; a client that connected and could not flush, or a URI reached before, is a failure).
  *
- * @note The budget is spent AT MOST ONCE per process. If a full budget elapses without a single
- *       successful connect the daemon is taken to be absent and every later call returns false
- *       immediately — otherwise the cost is `test cases x budget`, which overruns CTest's
- *       integration-tier timeout instead of skipping. See the implementation comment.
+ * @note The budget is spent AT MOST ONCE per process for a daemon that is absent, and once for a daemon that went away.
+ *       If a full budget elapses without a single successful connect, and no client of this process ever reached the
+ *       URI, the daemon is taken to be absent and every later call returns at once — otherwise the cost is `test cases
+ *       x budget`, which overruns CTest's integration-tier timeout instead of skipping. If a full budget fails against
+ *       a URI this process reached, every later call returns at once with that budget's words (@ref redis_lost_uris):
+ *       a failure each, never 20 s each. See the implementation comment.
  */
-[[nodiscard]] inline bool
-redis_try_connect(qb::redis::tcp::client &redis, std::chrono::seconds budget = std::chrono::seconds(20)) {
+[[nodiscard]] inline redis_connect_outcome
+redis_connect(qb::redis::tcp::client &redis, std::chrono::seconds budget = std::chrono::seconds(20)) {
     // A daemon that is simply ABSENT is absent for the whole process, and this helper runs once
     // per TEST CASE (gtest builds a fresh fixture for each). Re-spending the full budget every
     // time makes the no-daemon path cost cases x budget, which overruns ctest's 300 s
@@ -94,39 +131,108 @@ redis_try_connect(qb::redis::tcp::client &redis, std::chrono::seconds budget = s
     //
     // The retry loop still does the job it was written for. It defends against a server that IS
     // there but is transiently frozen by a prior test's EVAL busy-loop — in that case connect()
-    // succeeds and only the flushall fails, so `ever_connected` is true and nothing latches.
+    // succeeds and only the flushall fails, so `ever_connected` is true and nothing latches; once the budget is spent
+    // that is a daemon that answers and refuses, a FAILURE with its answer (-BUSY, -MISCONF, -LOADING, NOAUTH), never
+    // the sentinel. A daemon this process reached before latches apart: it went away mid-binary, a failure -- the first
+    // fixture that finds it gone spends the budget (it may be back), every later one fails at once with its words.
     static std::atomic<bool> daemon_absent{false};
-    if (daemon_absent.load(std::memory_order_relaxed))
-        return false;
+    redis_connect_outcome    out;
+    const std::string        uri = redis_test_uri();
+    out.reached_before           = redis_reached_uris().count(uri) != 0;
+    if (daemon_absent.load(std::memory_order_relaxed)) {
+        out.why = "the client's connect failed -- an earlier fixture of this process spent its whole budget with no connect";
+        return out;
+    }
+    if (const auto lost = redis_lost_uris().find(uri); lost != redis_lost_uris().end()) {
+        out.why = lost->second + " -- not asked again: an earlier fixture of this process spent its whole budget on it";
+        return out;
+    }
 
     qb::io::async::init();
-    const auto give_up        = std::chrono::steady_clock::now() + budget;
-    bool       ever_connected = false;
+    const auto give_up = std::chrono::steady_clock::now() + budget;
     for (;;) {
         redis.set_command_timeout(std::chrono::seconds(1));
         const bool connected = qb::io::async::run_sync(redis.connect());
-        ever_connected       = ever_connected || connected;
-        const bool flushed   = connected && qb::io::async::run_sync(redis.flushall()).ok();
+        out.connected        = out.connected || connected;
+        bool flushed         = false;
+        if (connected) {
+            auto reply = qb::io::async::run_sync(redis.flushall());
+            flushed    = reply.ok();
+            if (!flushed)
+                out.why = "the client connected, and FLUSHALL kept failing for " + std::to_string(budget.count()) + " s -- "
+                          + std::string{reply.error()};
+        } else if (!out.connected) {
+            out.why = std::string{"the client's connect failed -- "} + std::string{qb::io::down_reason_name(redis.down_reason())};
+        }
         redis.set_command_timeout(qb::duration::zero());
-        if (flushed)
-            return true;
+        if (flushed) {
+            redis_reached_uris().insert(uri);
+            out.ok = true;
+            out.why.clear();
+            return out;
+        }
         if (std::chrono::steady_clock::now() >= give_up) {
-            if (!ever_connected)
+            if (!out.connected && !out.reached_before)
                 daemon_absent.store(true, std::memory_order_relaxed);
-            return false;
+            else if (out.reached_before)
+                redis_lost_uris().emplace(uri, out.why);
+            return out;
         }
         redis.disconnect();
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
 }
 
+/// @ref redis_connect, its outcome read as "connected and flushed".
+[[nodiscard]] inline bool
+redis_try_connect(qb::redis::tcp::client &redis, std::chrono::seconds budget = std::chrono::seconds(20)) {
+    return redis_connect(redis, budget).ok;
+}
+
+/// What a fixture's failure says: a daemon that answered and refused, or one a client of this process reached before.
+[[nodiscard]] inline std::string
+redis_refused(redis_connect_outcome const &outcome) {
+    const char *before = outcome.reached_before ? ", which a client of this process reached before: " : ": ";
+    return "redis at " + redis_test_uri() + before + outcome.why;
+}
+
+/// What a fixture prints after @ref kDaemonUnreachableSentinel: the URI and the client's own words.
+[[nodiscard]] inline std::string
+redis_unreachable(redis_connect_outcome const &outcome) {
+    return " (redis at " + redis_test_uri() + ": " + outcome.why + ")";
+}
+
+} // namespace qb::redis::test
+
+/**
+ * In a fixture's `SetUp` (GTEST_SKIP and FAIL return from the function they are written in): connect @p client
+ * (@ref qb::redis::test::redis_connect), and when it did not, the sentinel -- the binary's daemon is unreachable, the
+ * binary Skipped -- only for a daemon no client of this process ever reached and that this client never reached
+ * either; a daemon that answered and refused FLUSHALL, or one reached before in this process (gone mid-binary), is a
+ * FAILURE with the client's own words, which the sentinel would hide.
+ */
+#define QB_REDIS_CONNECT_OR_SKIP(client)                                                     \
+    do {                                                                                     \
+        const auto qb_redis_outcome_ = ::qb::redis::test::redis_connect(client);             \
+        if (qb_redis_outcome_.ok)                                                            \
+            break;                                                                           \
+        if (qb_redis_outcome_.connected || qb_redis_outcome_.reached_before)                 \
+            FAIL() << ::qb::redis::test::redis_refused(qb_redis_outcome_);                   \
+        const auto qb_redis_said_ = ::qb::redis::test::redis_unreachable(qb_redis_outcome_); \
+        GTEST_SKIP() << ::qb::redis::test::kDaemonUnreachableSentinel << qb_redis_said_;     \
+    } while (0)
+
+namespace qb::redis::test {
+
 /**
  * @brief Base fixture for non-parameterized redis integration tests.
  *
- * Derive and use `redis` in the test body. `SetUp()` connects-or-skips. Parameterized
- * protocol-mode suites keep their own `TestWithParam` base but MUST call `redis_try_connect`
- * + `GTEST_SKIP() << kDaemonUnreachableSentinel` in their own `SetUp` (the skip macro must
- * execute in `SetUp`'s scope, not a helper's).
+ * Derive and use `redis` in the test body. `SetUp()` connects-or-skips (QB_REDIS_CONNECT_OR_SKIP: the sentinel only
+ * for a daemon this process never reached, a failure with the client's own words otherwise). Parameterized
+ * protocol-mode suites keep their own `TestWithParam` base but MUST write QB_REDIS_CONNECT_OR_SKIP in their own
+ * `SetUp` (the skip and the failure must execute in `SetUp`'s scope, not a helper's). A derived `SetUp` that calls this
+ * one returns after it on `IsSkipped() || HasFatalFailure()`: FAIL() returned from the base's `SetUp` alone, and the
+ * derived one would go on with a client that is not connected, a second failure after the one that says why.
  */
 class RedisIntegrationTest : public ::testing::Test {
 protected:
@@ -134,19 +240,19 @@ protected:
 
     void
     SetUp() override {
-        if (!redis_try_connect(redis))
-            GTEST_SKIP() << kDaemonUnreachableSentinel << " (redis at " << redis_test_uri() << " not reachable)";
+        QB_REDIS_CONNECT_OR_SKIP(redis);
     }
 
     void
     TearDown() override {
         // Best-effort cleanup; ignore the result so teardown never reds an otherwise-green test.
         //
-        // `IsSkipped()` guard: the old comment claimed a disconnected client "just fails the
-        // flushall fast", but redis_try_connect() restores an UNBOUNDED command timeout before
-        // returning, so a command queued on a client that never connected waits on a reply that
-        // cannot arrive. Skipped tests must not pay for a cleanup they have nothing to clean.
-        if (IsSkipped())
+        // Only on a connected client: one that is not -- a skipped test's, a SetUp that FAILED with no connection
+        // (QB_REDIS_CONNECT_OR_SKIP: a daemon reached before and gone), a test whose client lost its link -- has nothing
+        // this fixture could flush, and FLUSHALL on it is not free. An idle or down client fails it on the next loop
+        // pass (redis.h's submit_unready_); one whose connection or reconnection run is in progress HOLDS it, under the
+        // unbounded command timeout redis_connect() left (zero: no deadline) -- a run that does not end never answers.
+        if (IsSkipped() || !redis.is_connected())
             return;
         (void) qb::io::async::run_sync(redis.flushall());
     }
@@ -180,15 +286,14 @@ protected:
 
     void
     SetUp() override {
-        if (!redis_try_connect(redis))
-            GTEST_SKIP() << kDaemonUnreachableSentinel << " (redis at " << redis_test_uri() << " not reachable)";
+        QB_REDIS_CONNECT_OR_SKIP(redis);
     }
 
     void
     TearDown() override {
-        // Same IsSkipped() guard as RedisIntegrationTest::TearDown — a skipped test has a client
-        // that never connected, and flushall() on it waits on a reply that cannot arrive.
-        if (IsSkipped())
+        // Same guard as RedisIntegrationTest::TearDown — a client that is not connected has nothing to flush: idle or
+        // down it fails FLUSHALL on the next loop pass, and in a connection or a run it holds it with no deadline.
+        if (IsSkipped() || !redis.is_connected())
             return;
         (void) qb::io::async::run_sync(redis.flushall());
     }

@@ -119,7 +119,7 @@ protected:
     void
     SetUp() override {
         ProtocolModesTestBase::SetUp();
-        if (IsSkipped())
+        if (IsSkipped() || HasFatalFailure())
             return;
         if (GetParam() == ProtocolMode::RESP3) {
             const auto hello = qb::io::async::run_sync(redis.hello(3));
@@ -134,7 +134,7 @@ protected:
     void
     SetUp() override {
         RedisIntegrationTest::SetUp();
-        if (IsSkipped())
+        if (IsSkipped() || HasFatalFailure())
             return;
         const auto hello = qb::io::async::run_sync(redis.hello(3));
         ASSERT_TRUE(hello.ok()) << hello.error();
