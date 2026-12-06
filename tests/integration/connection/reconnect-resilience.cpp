@@ -91,8 +91,8 @@ run_until(Pred &&pred, std::chrono::milliseconds timeout = 5000ms) {
 // The stall has to sit inside a window: long enough to blow past the client deadline below (50ms),
 // short enough to stay well under the server's `busy-reply-threshold` (5000ms by default), past
 // which the server answers `-BUSY` to every other
-// client — including the NEXT test's connect, which then times out and `GTEST_SKIP`s while ctest
-// still reports this binary `Passed`. A stall that overruns is therefore silent.
+// client — including the NEXT test's fixture, whose FLUSHALL keeps failing: that test FAILS with the server's
+// `-BUSY` (a daemon that answers is never "unreachable"). A stall that overruns fails the next test, not this one.
 //
 // A fixed iteration count cannot hold that window, because it is a WORK budget and its wall time
 // scales with the host. Measured, same box (macOS, Redis 8.10.0), same 2e8 count:
