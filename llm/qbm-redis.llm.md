@@ -388,7 +388,8 @@ if (!r.ok()) {
   in-flight reply once, with `"disconnected"`; the unsent bytes go with them. Work
   submitted while `connecting` / `handshaking` / `reconnecting` is HELD and leaves
   after the handshake; at `down` it fails with the reason (`"disconnected"`,
-  `"reconnection attempts exhausted"`, `"handshake refused: …"`), on an idle or down
+  `"reconnection attempts exhausted -- the last attempt: …"` -- how it ended, the words
+  alone for zero attempts --, `"handshake refused: …"`), on an idle or down
   client on the next loop pass. `disconnect()` has failed what was in flight by the
   time it returns, and it is terminal -- from a failure callback the loss runs, too (a
   `connect()` there owns the client). No link is installed while the last link's

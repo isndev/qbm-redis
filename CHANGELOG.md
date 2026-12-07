@@ -138,6 +138,19 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 ### Fixed
 
+- **A run that spends its policy says how its last attempt ended (Huly QB-1283).** A run (`connect_with_retry()`, an
+  armed reconnection run) that spent its policy failed the work it held, and the work submitted after it, with the
+  bare words `"reconnection attempts exhausted"`: a run against a server that kept answering `-LOADING`, or that no
+  connection reached, could not say why. Every attempt now says how it ended -- `"connection / TLS handshake failed"`
+  (no link), `"disconnected"` (its link lost under the handshake), the server's transient refusal (`"LOADING ..."`,
+  `"BUSY ..."`, `"TRYAGAIN ..."`, `"MASTERDOWN ..."`), `"handshake timed out"` (the attempt's deadline) -- and a spent
+  run's work fails with `"reconnection attempts exhausted -- the last attempt: <those words>"`, the words alone for a
+  policy of zero attempts, which makes none; `down_reason()` stays `retries_exhausted`, as qbm-pgsql's spent run
+  carries its last attempt's error. `qbm-redis-test-system-reconnect-contract` holds it: a run of two attempts whose
+  AUTH the server answers `-LOADING` each time (the held command and one submitted after the run, both failing with
+  the words and the refusal), and the spent run against an address nothing listens on (`connection / TLS handshake
+  failed`).
+
 - **A link is no longer installed over the one a handler has just ended (Huly QB-1278).** A reply handler runs
   inside the read dispatch of the client's own link. `disconnect()` called there cannot tear that link down under
   the handler: its teardown -- the failure of what was in flight, `on_disconnected` -- runs when the handler

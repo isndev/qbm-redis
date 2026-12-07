@@ -35,7 +35,8 @@
  *   - R3: a handshake the server refuses (WRONGPASS) is terminal, down with handshake_refused; a transient
  *     refusal (LOADING), a link lost during the handshake and a handshake past its deadline are one more
  *     attempt;
- *   - R4: nothing waits for ever -- held work fails at the terminal state with its reason, or at the command
+ *   - R4: nothing waits for ever -- held work fails at the terminal state with its reason (a spent run's naming how
+ *     its last attempt ended, Huly QB-1283), or at the command
  *     timeout; work submitted when no run is armed fails at once;
  *   - R8: state() walks idle -> connecting -> handshaking -> ready -> reconnecting -> ... -> down, and
  *     on_connected / on_disconnected strictly alternate, on_down closing the sequence;
@@ -691,10 +692,44 @@ TEST_F(ReconnectContract, HeldWorkFailsWhenTheRunIsSpent) {
     Outcome held;
     client.command<std::string>(held.sink(), "PING");
     ASSERT_TRUE(run_until([&] { return held.calls == 1; }, 5000ms));
-    EXPECT_EQ(held.error, "reconnection attempts exhausted");
+    EXPECT_EQ(held.error, "reconnection attempts exhausted -- the last attempt: connection / TLS handshake failed");
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::retries_exhausted);
     EXPECT_EQ(journal.events, (std::vector<std::string>{"connected", "disconnected:peer", "down:retries_exhausted"}));
+}
+
+// Huly QB-1283: a spent run says how its last attempt ended -- here the server's transient refusal (-LOADING) of each
+// attempt's AUTH: work held during the run and work submitted after it fail with the run's words and that refusal,
+// never the words alone.
+TEST_F(ReconnectContract, ASpentRunCarriesTheLastAttemptsWords) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    bool done = false, ok = true;
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        ok   = co_await client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(2).with_initial_delay(1ms).with_jitter(false));
+        done = true;
+    });
+    Outcome                            held;
+    std::vector<std::unique_ptr<Peer>> peers; // kept open: the client ends each link itself, on the refusal
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        peers.push_back(server.accept());
+        ASSERT_TRUE(peers.back()) << "attempt " << attempt << " never came";
+        ASSERT_EQ(peers.back()->expect(1).size(), 1u) << "attempt " << attempt << " sent no AUTH";
+        if (attempt == 1)
+            client.command<std::string>(held.sink(), "PING"); // held: the run is in progress
+        peers.back()->send("-LOADING Redis is loading the dataset in memory\r\n");
+    }
+    ASSERT_TRUE(run_until([&] { return done; }));
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::retries_exhausted);
+    const std::string spent = "reconnection attempts exhausted -- the last attempt: LOADING Redis is loading the dataset in memory";
+    ASSERT_TRUE(run_until([&] { return held.calls == 1; }));
+    EXPECT_EQ(held.error, spent);
+    Outcome after;
+    client.command<std::string>(after.sink(), "PING");
+    ASSERT_TRUE(run_until([&] { return after.calls == 1; }));
+    EXPECT_EQ(after.error, spent) << "work submitted to the spent client";
 }
 
 TEST_F(ReconnectContract, WorkSubmittedBeforeAnyConnectFails) {

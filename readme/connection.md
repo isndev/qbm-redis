@@ -513,8 +513,10 @@ that brand-new command being failed by the same loop. Where it goes then depends
 
 - **`connecting`, `handshaking`, `reconnecting` -- held.** The command is serialized apart and waits; once the client
   is ready it leaves, in submission order, after the handshake. It fails once with the reason if the client goes
-  `down` instead (`"disconnected"`, `"reconnection attempts exhausted"`, `"handshake refused: …"`), or with
-  `"command timed out"` once it waited `set_command_timeout()`.
+  `down` instead (`"disconnected"`, `"reconnection attempts exhausted -- the last attempt: …"` -- how that attempt
+  ended: `"connection / TLS handshake failed"`, `"disconnected"`, the server's `-LOADING` and the like, `"handshake timed
+  out"`; the words alone for a policy of zero attempts --, `"handshake refused: …"`), or with `"command timed out"`
+  once it waited `set_command_timeout()`.
 - **`idle` or `down` -- failed.** Nothing will send it: it fails on the next loop pass with `"not connected"` or the
   down reason -- never inside the call, so a failure handler that submits again cannot recurse.
 
