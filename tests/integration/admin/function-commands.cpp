@@ -47,7 +47,7 @@ protected:
     void
     SetUp() override {
         ProtocolModesTestBase::SetUp();
-        if (::testing::Test::IsSkipped())
+        if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
             return;
         // FUNCTION exists since Redis 7.0. Only Redis' native unknown-command
         // diagnostic means the feature is absent; all other failures are real.

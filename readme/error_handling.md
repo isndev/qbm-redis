@@ -309,7 +309,9 @@ re-establishes the connection and its handshake -- a consumer's confirmed subscr
 replay in-flight commands — those callers already saw `Reply{ok=false}`, and your application must re-send (see
 [connection.md](./connection.md)).
 A command submitted while the client reconnects is held, not failed; one submitted to a client that is `down` fails
-with the reason (`"disconnected"`, `"reconnection attempts exhausted"`, `"handshake refused: …"`).
+with the reason (`"disconnected"` after a ready session's loss, `"reconnection attempts exhausted -- the last attempt:
+…"` after a spent run and `"connect failed -- the attempt: …"` after a `connect()` whose one attempt failed, each with
+how that attempt ended, `"handshake refused: …"`).
 
 ### Resource limits that produce a fault
 
