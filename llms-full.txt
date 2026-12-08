@@ -402,8 +402,11 @@ if (!r.ok()) {
   `connecting`, `handshaking`, `ready`, `reconnecting`, `down`. A loss fails every
   in-flight reply once, with `"disconnected"`; the unsent bytes go with them. Work
   submitted while `connecting` / `handshaking` / `reconnecting` is HELD and leaves
-  after the handshake; at `down` it fails with the reason (`"disconnected"`,
-  `"reconnection attempts exhausted"`, `"handshake refused: …"`), on an idle or down
+  after the handshake; at `down` it fails with the reason (`"disconnected"` for a
+  ready session's loss, `"reconnection attempts exhausted -- the last attempt: …"` for a
+  spent run -- how it ended, the words alone for zero attempts --, `"connect failed --
+  the attempt: …"` for a `connect()` / `setup_connection()` whose one attempt failed,
+  `"handshake refused: …"`), on an idle or down
   client on the next loop pass. `disconnect()` has failed what was in flight by the
   time it returns, and it is terminal -- from a failure callback the loss runs, too (a
   `connect()` there owns the client). No link is installed while the last link's
@@ -647,9 +650,9 @@ Inherited connector methods: see **connector** below.
 
 | Method | Signature | Purpose / reply | Usage |
 |---|---|---|---|
-| `connect` (coro) | `connect_awaiter connect(); connect_awaiter connect(qb::io::uri); connect_awaiter connect(qb::duration timeout); connect_awaiter connect(qb::io::uri, qb::duration timeout)` | co_awaitable connect then handshake; `await_resume()` returns `bool`: `true` once the client is ready. `false` at once while a connection, a handshake or a run is in progress. **timeout is qb::duration** (default 3s), and bounds the handshake too. | `bool ok = co_await c.connect(uri, 3s);` |
+| `connect` (coro) | `connect_awaiter connect(); connect_awaiter connect(qb::io::uri); connect_awaiter connect(qb::duration timeout); connect_awaiter connect(qb::io::uri, qb::duration timeout)` | co_awaitable connect then handshake; `await_resume()` returns `bool`: `true` once the client is ready. `false` at once while a connection, a handshake or a run is in progress. One attempt: when it fails the client is `down` for the link's cause (`peer`, `protocol`), held and later work failing with `connect failed -- the attempt: <how it ended>` (Huly QB-1283; `setup_connection()`'s handshake the same). **timeout is qb::duration** (default 3s), and bounds the handshake too. | `bool ok = co_await c.connect(uri, 3s);` |
 | `connect` (callback) | `template<std::invocable<bool> Func> void connect(Func&&, qb::io::uri, qb::duration timeout=3s); void connect(Func&&, qb::duration timeout=3s)` | Callback connect; invokes `func(bool ready)` from the loop, never inside the call. **qb::duration** (default 3s). | `c.connect([](bool ok){...}, uri);` |
-| `connect_with_retry` | `qb::io::async::task<bool> connect_with_retry(RetryPolicy policy={}); qb::io::async::task<bool> connect_with_retry(qb::io::uri, RetryPolicy policy={})` | The policy's attempts, each a transport connect and a handshake; a refused handshake ends it (`handshake_refused`), a spent policy too (`retries_exhausted`). | `bool ok = co_await c.connect_with_retry(pol);` |
+| `connect_with_retry` | `qb::io::async::task<bool> connect_with_retry(RetryPolicy policy={}); qb::io::async::task<bool> connect_with_retry(qb::io::uri, RetryPolicy policy={})` | The policy's attempts, each a transport connect and a handshake; a refused handshake ends it (`handshake_refused`), a spent policy too (`retries_exhausted`: held and later work fail with `reconnection attempts exhausted -- the last attempt: <how it ended>`, Huly QB-1283). | `bool ok = co_await c.connect_with_retry(pol);` |
 | `set_uri` | `void set_uri(qb::io::uri) noexcept` | Set endpoint URI for subsequent connects. | `c.set_uri(uri);` |
 | `uri` | `qb::io::uri const& uri() const noexcept` | Current endpoint URI. | `auto& u = c.uri();` |
 | `set_verify_peer` / `verify_peer` | `void set_verify_peer(bool) noexcept; bool verify_peer() const noexcept` | TLS server cert + hostname verification for `rediss://` (stcp). Default true; set before `connect()`. | `c.set_verify_peer(false);` |
