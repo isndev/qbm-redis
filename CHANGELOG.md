@@ -60,7 +60,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `pending_reply_count()`, a destroyed seed drops it, a destroyed pool disconnects its nodes first (the command fails
   `"disconnected"`), a throwing resolver hands the redirection to the caller, and "inside MULTI" is read from what was
   submitted; `parse_redirection` reads a bracketed IPv6 host inside its brackets and refuses a host made only of
-  colons. Eight more loopback cases (17) and three parser ones, each fix with its mutant caught. A second review found
+  colons. Eight more loopback cases (17) and three parser ones, each fix with its mutant caught. Another review found
   three more, fixed too: a node client of one's own resolver destroyed with a command on it left the seed's `await()`
   waiting forever -- the hold now ends with the command, however it ends; a redirection to a client with a `multi()`
   submitted was queued inside that transaction -- it is the caller's now, as is a command inside the seed's own; and

@@ -603,7 +603,7 @@ TEST_F(OnewayBatch, AHandshakeLinkLostWhileAMultiIsHeldKeepsTheGateClosed) {
 
 TEST_F(OnewayBatch, AResetThroughAViewClosesAMulti) {
     // reset() through retrying() or following_redirects() went to the client as a plain command: the marker stayed,
-    // every later batch refused until the link was lost (Huly QB-902, second review).
+    // every later batch refused until the link was lost (Huly QB-902).
     FakeServer server;
     Client     client{server.uri()};
     auto       peer = connect(client, server);

@@ -442,7 +442,7 @@ TEST_F(CommandRetry, ACommandBehindASubmittedMultiIsNeverRetried) {
 
 TEST_F(CommandRetry, ARetryPendingAcrossAMultiIsNotIssuedInsideIt) {
     // A multi() submitted while a retry waited for its backoff: the retry went out behind the MULTI, was queued
-    // (+QUEUED came back as the value) and joined the EXEC (Huly QB-129 lot, second review).
+    // (+QUEUED came back as the value) and joined the EXEC (Huly QB-129).
     FakeRedis server;
     Client    client{server.uri()};
     auto      peer = connect(client, server);
