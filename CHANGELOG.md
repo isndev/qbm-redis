@@ -13,7 +13,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   there is written down (Huly QB-1246).** `exit()` destroys the main thread's event loop, a thread-local, before the
   objects with static storage, so a `static` client is destroyed after the loop it ran on, where a request for the
   loop stops the process on qb-io's named line. Nothing in this module's destructors asks for it, and
-  `qbm-redis-test-system-client-static-exit` now holds that: the plain client, the retrying view, the
+  `qbm-redis-test-system-client-static-exit` holds that: the plain client, the retrying view, the
   redirect-following view, `node_pool`, `cb_consumer` and `co_consumer`, each with static storage, run to the end of
   a child process. The client: never connected, a connect in flight, a handshake in flight, ready, a command in
   flight with its callback pending or a coroutine parked on it, a command a cluster redirected in flight on another
@@ -24,7 +24,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `main`, from a callback of the loop, from a reply's callback and from a coroutine. Each child must print its
   judge's line and nothing else; the judge, an `atexit` handler registered before the client, asserts that the client
   was destroyed after the loop, reads the end of the peer's stream (a clean EOF, never a reset) and asks
-  LeakSanitizer. The 59 cases pass on the code as it was: no product line changes. The peer is a scripted server, so the binary needs no daemon;
+  LeakSanitizer. The peer is a scripted server, so the binary needs no daemon;
   `qbm-redis-test-integration-client-static-exit` is the same source with the relay in front of the live
   redis-server. The contract is stated where it lives -- a client destroyed is not disconnected, what was in flight
   or held is discarded and no callback runs; a pool destroyed disconnects its nodes first, and what was in flight on
@@ -47,25 +47,16 @@ All notable changes to the qbm-redis module are documented here. The format is b
   another node costs one MOVED round trip per command (a client that routes by slot is Huly QB-130). Every redirection
   followed counts in `stats().redirects` (`qb_redis_redirects_total`). `qb::redis::error_type(error)` now produces
   `ReplyErrorType`, and `qb::redis::parse_redirection(error)` reads the slot, the host and the port of a redirection
-  (an unbracketed IPv6 host, an empty one, `?`; a slot past 16383, a port 0 or a trailing word are no redirection).
-  Proven against a local Redis 8.10.2 cluster of three nodes, a slot migrating between two of them (a key on the seed:
-  no redirection; on another node: one MOVED per command; in the migrating slot: MOVED then ASK, and the value landed
-  on the importing node), by `qbm-redis-test-system-cluster-redirects` (9 cases on loopback nodes) and
-  `qbm-redis-test-unit-redirection`, green under ASan+UBSan and TSan, and by twelve mutants of the view, the pool and
-  the parser, all caught. An independent review then found five defects, fixed before the lot landed: a callback
-  delivered after the seed was destroyed, where every other path of the client drops it; a node pool destroyed with a
-  command in flight on one of its nodes, the command then vanishing uncalled; `await()` returning while a command
-  waited on another node; a resolver that throws losing the callback; and a command pipelined behind a `multi()` not
-  yet answered followed out of the transaction. A command on another node is now the seed's for `await()` and
-  `pending_reply_count()`, a destroyed seed drops it, a destroyed pool disconnects its nodes first (the command fails
-  `"disconnected"`), a throwing resolver hands the redirection to the caller, and "inside MULTI" is read from what was
-  submitted; `parse_redirection` reads a bracketed IPv6 host inside its brackets and refuses a host made only of
-  colons. Eight more loopback cases (17) and three parser ones, each fix with its mutant caught. A second review found
-  three more, fixed too: a node client of one's own resolver destroyed with a command on it left the seed's `await()`
-  waiting forever -- the hold now ends with the command, however it ends; a redirection to a client with a `multi()`
-  submitted was queued inside that transaction -- it is the caller's now, as is a command inside the seed's own; and
-  a redirection back to the seed itself counted its command twice. Five more loopback cases (22), `await()` itself
-  exercised, each with its mutant caught.
+  (an unbracketed IPv6 host, an empty one, `?`; a slot past 16383, a port 0 or a trailing word are no redirection);
+  it reads a bracketed IPv6 host inside its brackets and refuses a host made only of colons. A command the view sends
+  to another node is the seed's until it ends, however it ends: `await()` waits for it and `pending_reply_count()`
+  counts it, once, a redirection back to the seed itself included; a destroyed seed drops it, as it drops its own
+  queue; a destroyed pool disconnects its nodes first, and a command in flight on one fails `"disconnected"`; a node
+  client of one's own resolver destroyed with a command on it ends the seed's hold with that command. A resolver that
+  throws hands the redirection to the caller. "Inside MULTI" is read from what was submitted: a command pipelined
+  behind a `multi()` not yet answered reaches the caller unfollowed, and so does a redirection to a client with a
+  `multi()` submitted. Held by `qbm-redis-test-system-cluster-redirects` (loopback nodes) and
+  `qbm-redis-test-unit-redirection`.
 - **Commands sent without their replies: `qb::redis::oneway_batch` and `redis.send_oneway(std::move(batch))` (Huly
   QB-902).** `client_reply("OFF")` and `"SKIP"` fail locally since 3.3.0 -- Redis answers nothing to them, not even to
   the mode command, and a `Reply<status>` could prove nothing -- which left no way to send a command without paying
@@ -74,34 +65,24 @@ All notable changes to the qbm-redis module are documented here. The format is b
   on Redis 8.10.2: a `CLIENT REPLY` after `MULTI` is queued, `HELLO 3` and `RESET` change the connection unseen, a
   `SUBSCRIBE` confirmation is pushed regardless) -- ACL, ASKING, AUTH, CLIENT, HELLO, MONITOR, PSYNC, QUIT, READONLY,
   READWRITE, REPLCONF, RESET, SELECT, SYNC, the transaction and subscription commands --, every blocking command, and
-  an argument that cannot be serialized. `send_oneway` writes `CLIENT REPLY OFF`, the batch and `CLIENT REPLY ON` in
+  an argument that cannot be serialized; ACL because an `ACL SETUSER` in a batch could revoke the batch's own
+  `CLIENT REPLY ON`. `send_oneway` writes `CLIENT REPLY OFF`, the batch and `CLIENT REPLY ON` in
   one piece, behind every command submitted before it and ahead of every one after, and completes at the ON's `+OK`
   with a `Reply<oneway_result>`: the server processed every command, and sent none of their replies -- errors
   included. It is refused while MONITOR owns the connection and after a `multi()` whose `exec()` or `discard()` has
-  not been submitted (the transaction commands now track a submitted MULTI, which a lost link clears); held while the
-  client connects; failed when the link is lost first, at the command timeout, or when the server answers the ON
-  otherwise than `+OK` -- it did not honour OFF (a proxy, an ACL, a raw `command("MULTI")`), so the link is dropped
-  and the commands behind the batch fail as on a lost connection instead of taking its replies. `stats().oneway`
-  (`qb_redis_oneway_total`) counts the commands of the batches the server confirmed. A `CLIENT REPLY SKIP` per command
-  was measured and set aside: one million `SET`s through `redis-cli --pipe` took 0.34--0.36 s with their replies,
-  0.30--0.31 s between OFF and ON, and 0.55--0.56 s each behind its own SKIP (Redis 8.10.2, Apple M4, three runs each,
-  the host not quiet). On the client, `qbm-redis-bench-oneway-batch` (client + loopback + an in-process peer) counts
-  2.07--2.31 allocations per SET sent the usual way and 0.03--0.25 per SET of a batch (256 and 16 SETs: the batch's
-  completion handler and buffers, once), and times a batch at 5.94 us for 16 SETs against 7.10 us for the same SETs
-  sent the usual way (-16 %), 22.3 us for 256 against 39.6 us (-44 %) -- the median of ten processes, i9-12900K,
-  WSL2, g++ 14, Release. An independent review then found the MULTI marker able to stick -- a MULTI
-  that never left, one the server refused, a `reset()` -- and to be wiped under a MULTI held for the next link; it now
-  clears on the MULTI's own failure (never the nested-MULTI error, never for a MULTI submitted after it), on RESET and
-  on the loss of the link it was sent on, and ACL joined the refused verbs, an `ACL SETUSER` in a batch being able to
-  revoke its own `CLIENT REPLY ON`. Proven by `qbm-redis-test-unit-oneway-batch` (4 cases),
-  `qbm-redis-test-system-oneway-batch` (22, a scripted loopback server) and `qbm-redis-test-integration-oneway-batch`
-  (9 against the server, RESP2 and RESP3: a thousand INCRs and the commands around them each answered once, rejected
-  commands inside the batch desynchronizing nothing, the same commands sent the usual way leaving the same data, a
-  batch inside MULTI refused, a reconnection, a RESP3 invalidation pushed while replies are off, with a raw-connection
-  witness that the server does push it), green under ASan+UBSan and TSan, and by 23 mutants of the batch, the gates,
-  the framing and the transaction marker, then sixteen of the review's fixes, all caught. A server that rejects the ON
-  after applying the OFF (`-BUSY` while another client's script outlasts `lua-time-limit`) sends that rejection under
-  replies off: only `set_command_timeout()` recovers the silent link, which the docs say.
+  not been submitted; held while the client connects; failed when the link is lost first, at the command timeout, or
+  when the server answers the ON otherwise than `+OK` -- it did not honour OFF (a proxy, an ACL, a raw
+  `command("MULTI")`), so the link is dropped and the commands behind the batch fail as on a lost connection instead
+  of taking its replies. The transaction commands now also track a submitted MULTI: that marker clears on the
+  MULTI's own failure (never on the nested-MULTI error, never for a MULTI submitted after it), on RESET -- the
+  client's own or through a view -- and on the loss of the link the MULTI was sent on; a MULTI held for the next link
+  keeps it. `stats().oneway` (`qb_redis_oneway_total`) counts the commands of the batches the server confirmed.
+  `qbm-redis-bench-oneway-batch` (client, loopback and an in-process peer) counts 2.07--2.31 allocations per SET sent
+  the usual way and 0.03--0.25 per SET of a batch of 256 or 16 (the batch's completion handler and buffers, once),
+  and times both. A server that rejects the ON after applying the OFF (`-BUSY` while another client's script outlasts
+  `lua-time-limit`) sends that rejection under replies off: only `set_command_timeout()` recovers the silent link,
+  which the docs say. Held by `qbm-redis-test-unit-oneway-batch`, `qbm-redis-test-system-oneway-batch` (a scripted
+  loopback server) and `qbm-redis-test-integration-oneway-batch` (against the server, RESP2 and RESP3).
 
 ### Changed
 
@@ -118,13 +99,9 @@ All notable changes to the qbm-redis module are documented here. The format is b
   (`stream_entry_list` 219 -> 113 instructions, `score_member` 118 -> 82, the string parser 40 instructions and
   inlined into its callers); counted on g++ 14 under callgrind, per reply: JSON map of 100 fields 143 118 -> 141 545
   instructions (-1.1 %), score-member vector of 100 36 272 -> 35 365 (-2.5 %), four stream lists 77 811 -> 75 181
-  (-3.4 %). The +6.3 % of `BM_ReplyParse_JsonWideMap/fields:100` between 3.2.1 and 3.3.0 on MSVC that opened the
-  ticket is not this code's: the same 3.3.0 library objects linked with the 3.2.1 benchmark TU measure at the 3.2.1
-  level (`dev/bench/LAYOUT-FAMILIES.md`, second application). Measured against the frozen 3.3.0 in one quiet
-  session per host (three physical copies a side, seeded order, four rounds, 95 % bootstrap interval of the ratio
-  of medians): MSVC 19.51 `ReplyParse_JsonWideMap/100` -1.5 %, `MapStreamEntryList/4` -1.6 %,
-  `ScoreMemberVector/100` -7.0 %, `PubSubMessage/16` -13.1 %, `TReply_SuccessDispatch` -1.1 %, the untouched
-  `ReplySerialize_MultiBulk/100` witness level; g++ 14 `JsonWideMap/100` -2.4 %, `MapStreamEntryList/4` -4.3 %,
+  (-3.4 %). On the module's reply benchmarks, against 3.3.0: MSVC 19.51 `ReplyParse_JsonWideMap/100` -1.5 %,
+  `MapStreamEntryList/4` -1.6 %, `ScoreMemberVector/100` -7.0 %, `PubSubMessage/16` -13.1 %,
+  `TReply_SuccessDispatch` -1.1 %; g++ 14 `JsonWideMap/100` -2.4 %, `MapStreamEntryList/4` -4.3 %,
   `ScoreMemberVector/100` and `PubSubMessage/16` level.
 
 - **A client that ends its connection keeps no half-closed descriptor (qb-io, Huly QB-1270).** Since 3.3 a
@@ -148,15 +125,10 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `"MASTERDOWN ..."`), `"handshake timed out"` (the attempt's deadline) -- and the work fails with those words: a
   spent run's with `"reconnection attempts exhausted -- the last attempt: <those words>"`, the words alone for a policy
   of zero attempts, which makes none; a failed connect()'s with `"connect failed -- the attempt: <those words>"`. A
-  ready session's loss still fails it with `"disconnected"`. `down_reason()` stays `retries_exhausted` for the run and
-  the link's cause (`peer`, `protocol`) for the connect, as qbm-pgsql's spent run carries its last attempt's error.
-  `qbm-redis-test-system-reconnect-contract` holds it: a run of two attempts whose AUTH the server answers `-LOADING`
-  each time (the held command and one submitted after the run, both failing with the words and the refusal), the spent
-  run against an address nothing listens on (`connection / TLS handshake failed`); a connect() to that address, one
-  whose AUTH the server answers `-LOADING`, one whose link the server closes or sends bytes the parser refuses under
-  the handshake, one past its deadline, an adopted socket whose AUTH the server answers `-LOADING` -- each one's held
-  work failing with `"connect failed -- the attempt: ..."` -- and a ready session reached by a run whose first attempt
-  failed, whose loss says `"disconnected"`.
+  ready session's loss still fails it with `"disconnected"`. Code that compared a spent run's error with the bare
+  words must compare its beginning now, and a failed connect()'s error no longer reads `"disconnected"`. `down_reason()`
+  stays `retries_exhausted` for the run and the link's cause (`peer`, `protocol`) for the connect, as qbm-pgsql's spent
+  run carries its last attempt's error. `qbm-redis-test-system-reconnect-contract` holds it.
 
 - **A link is no longer installed over the one a handler has just ended (Huly QB-1278).** A reply handler runs
   inside the read dispatch of the client's own link. `disconnect()` called there cannot tear that link down under
@@ -164,9 +136,10 @@ All notable changes to the qbm-redis module are documented here. The format is b
   returns. Two ways of beginning the next connection from the same handler installed its link before that:
   `setup_connection()`, which installed the socket it was given at once; and `connect()`, when the handler then ran
   the loop itself (a synchronous wait on other work), because the attempt's transport completed under it. The new
-  link took the place of the old one under the dispatch that was still reading it: a reply of the ended link was
-  still delivered, the command in flight was never failed, `on_disconnected` never fired and the new link answered
-  nothing -- and a build with assertions stopped in qb-io (`io::reset_io_state() while a disconnect() is pending`).
+  link took the place of the old one under the dispatch that was still reading it, and installing it reset the io
+  state the pending disconnect was kept in: the teardown never ran, so the command in flight was never failed and
+  `on_disconnected` never fired -- and a build with assertions stopped in qb-io
+  (`io::reset_io_state() while a disconnect() is pending`).
   The same held for a link the peer closed, when a failure callback connected again and ran the loop: the new link
   was installed inside the teardown of the old one, which then stopped its watcher and ended its transport. Now no
   link is installed while the last link's teardown is owed or running. An attempt that finds one waits for its end
@@ -188,33 +161,28 @@ All notable changes to the qbm-redis module are documented here. The format is b
   policy the same failure callback or `on_disconnected` hook armed then started a run, and the client came back by
   itself. `disconnect()` on a client that is `down` now keeps it down until the next `connect()`.
   The client stays `down` with the reason the loss gave it.
-  `tests/system/connection/lifecycle-in-reply-handler.cpp` holds the three entries: twelve cases, nine of them
-  failing on the code as it was.
+  `qbm-redis-test-system-lifecycle-in-reply-handler` holds the three entries.
 - **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
   consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
   every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler
   asked meanwhile was lost, and the main loop went on. Both now pump through `detail::pump_while()`, which ends with
   qb-io's `listener::relay_break()` (qb 3.4): the main loop ends when the handler that awaited returns. Called from a
-  deferred callback `await()` needed nothing: there qb's loop says a kept break again by itself. Proved by
-  `CommandRetry.ABreakAskedWhileAwaitSpinsEndsTheLoopItWasAskedOf`, which waits for its watchdog without the relay.
+  deferred callback `await()` needed nothing: there qb's loop says a kept break again by itself. Held by
+  `CommandRetry.ABreakAskedWhileAwaitSpinsEndsTheLoopItWasAskedOf`.
 
 - **The reconnect suite's in-flight disconnect case holds its reply instead of racing it, and the command-timeout
   case sizes its stall from the fastest of five probes (Huly QB-1272).** `DISCONNECT_WITH_SLOW_COMMAND_IN_FLIGHT`
-  went red on a host loaded by parallel builds: it needed a Lua `EVAL` busy-loop's reply not to arrive within a 50 ms
-  send-flush settle, and the stall was sized from one probe timed on the test's clock -- a descheduled test process
-  reads the probe slow, the stall comes out short (the band's floor allowed an eighth of a probe, ~9 ms here) and the
-  reply beats the disconnect. The case sends a `BLPOP` on a key nobody pushes now and waits until a second
-  connection's `CLIENT LIST` shows the server holding it blocked (`flags=b`, `cmd=blpop`): in flight by construction,
-  answered only by the disconnect (`"disconnected"`). `COMMAND_TIMEOUT_DROPS_CONNECTION` keeps the stall -- the
-  client deadline applies to `EVAL`, not to `BLPOP` -- sized from the fastest of five small probes and never fewer
-  than 2e7 iterations, and a stall that comes out under the 50 ms deadline fails with how long the command took and
-  what sized it. Measured on one macOS host (Redis 8.10): with one probe read ten times slow, the old calibration
-  failed both cases in 10 runs out of 10 and the new one passes; a steady load slows the probe and the stall alike,
-  and 32 runs of the old code at load averages of 20 to 60 stayed green; the whole binary, 20 runs in series, 400/400
-  tests.
+  could go red on a loaded host: it needed a Lua `EVAL` busy-loop's reply not to arrive within a 50 ms send-flush
+  settle, and the stall was sized from one probe timed on the test's clock -- a descheduled test process reads the
+  probe slow, the stall comes out short and the reply beats the disconnect. The case sends a `BLPOP` on a key nobody
+  pushes now and waits until a second connection's `CLIENT LIST` shows the server holding it blocked (`flags=b`,
+  `cmd=blpop`): in flight by construction, answered only by the disconnect (`"disconnected"`).
+  `COMMAND_TIMEOUT_DROPS_CONNECTION` keeps the stall -- the client deadline applies to `EVAL`, not to `BLPOP` -- sized
+  from the fastest of five small probes and never fewer than 2e7 iterations, and a stall that comes out under the
+  50 ms deadline fails with how long the command took and what sized it.
 
 - **The retrying view: `await()` waits for a retry in its backoff, and a command behind an unanswered `multi()` is
-  never retried (Huly QB-129 review).** A retry waiting for its backoff sat outside the client's queues, so `await()`
+  never retried (Huly QB-129).** A retry waiting for its backoff sat outside the client's queues, so `await()`
   returned before the command was done and `pending_reply_count()` said 0; it is the client's now, for both. "Inside
   MULTI" was read from MULTI's reply, so a read pipelined behind `multi()` before its `+OK` was retried outside the
   transaction; it is read from what was submitted. A retry waiting for its backoff when a `multi()` is submitted is
@@ -223,18 +191,16 @@ All notable changes to the qbm-redis module are documented here. The format is b
   client's transaction marker, as the client's own `reset()` does. `is_in_multi()` is set by a MULTI's `+OK` only when
   no EXEC, DISCARD or RESET was submitted after it (`multi(); reset();` pipelined left it `true`). `stats().retries`
   counts the commands issued again -- a retry a `multi()` cancels is not one -- and `on_retry` announces each one
-  scheduled. Six loopback cases (`qbm-redis-test-system-command-retry`, 12), each caught by its mutant.
+  scheduled. Held by `qbm-redis-test-system-command-retry` (a scripted loopback server).
 - **A completion delivered after the thread's loop is destroyed is dropped (Huly QB-1246).** The three completions
   of the client (`redis.h`: the connect slot, the transport connect, `redis_awaiter`) resumed their coroutine through
   `coro_scheduler().schedule_resume()`; from the destructor of a client with static storage, after the main thread's
   `listener::current`, that reached the destroyed listener. They go through
   `qb::io::async::resume_via_current()`: queued on the thread's current scheduler while the loop lives -- the rule
   of qb-io's own wakers; it was the thread's listener's scheduler, which is the same one on a core -- and dropped
-  once it is gone. A client with
-  static storage that never connected -- the two unit tests `empty-arg-guards` and `transaction-args-validation` hold
-  one -- is also released without reading the destroyed listener (`listener::release()`, in qb): under this train's
-  sanitize lane, which poisons the destroyed listener, both tests were a use-after-poison at exit before it; on
-  3.3.0 the same read was silent. Requires the qb of the same train.
+  once it is gone. A client with static storage that never connected -- the two unit tests `empty-arg-guards` and
+  `transaction-args-validation` hold one -- is also released without reading the destroyed listener
+  (`listener::release()`, in qb), a read that was silent on 3.3.0. Requires qb of the same version.
 
 ## [3.3.0] - 2026-10-26
 
