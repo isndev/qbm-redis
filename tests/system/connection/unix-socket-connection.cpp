@@ -31,7 +31,7 @@ protected:
     SetUp() override {
         const auto *configured = std::getenv("REDIS_UNIX_SOCKET");
         if (!configured || !*configured)
-            GTEST_SKIP() << "QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE: REDIS_UNIX_SOCKET is unset";
+            GTEST_SKIP() << "REDIS_UNIX_SOCKET is unset: no Unix-socket daemon is configured for this run";
         path = configured;
         ASSERT_TRUE(std::filesystem::path(path).is_absolute());
         ASSERT_TRUE(std::filesystem::is_socket(path)) << "Configured Redis Unix socket is absent: " << path;
