@@ -22,7 +22,7 @@
  * Migrated from `test-subscription-commands.cpp` (the two `PIPELINED_*` tests and the
  * throwing-message-callback containment test). These are the framework-specific,
  * deterministic core of the pub/sub suite — isolated here, away from the
- * timing-fragile delivery tests (spec §1/§2 split, dossier c11 rationale).
+ * timing-fragile delivery tests (the source file was split by subject: subscribe, receive, desync).
  *
  * What they prove:
  *   1. A single (P)SUBSCRIBE of N channels makes Redis emit N confirmation frames,
@@ -40,7 +40,7 @@
  *      pending command and desync the reply/command FIFO): the consumer survives and
  *      keeps serving commands.
  *
- * Defect fixed (spec §7.C): the throwing-callback test's fixed `sleep(100ms)` "let
+ * Defect fixed (flaky timing): the throwing-callback test's fixed `sleep(100ms)` "let
  * the cb fire" gate is replaced by a delivery-driven wait on a pre-throw counter.
  */
 

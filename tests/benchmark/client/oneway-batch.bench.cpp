@@ -56,9 +56,9 @@ std::atomic<std::uint64_t> allocations{0};
 
 // Not under clang's Thread-, Memory- or DataFlowSanitizer, nor its LeakSanitizer alone: each runtime is a static
 // archive that defines every new/delete form strong, so a replaced one is a duplicate definition at the link (Huly
-// QB-1283, review 54 m3: the sanitize-thread preset with QB_BUILD_BENCHMARKS, as the perf-bench skill builds a bench,
-// did not link this one -- the gate of the tests that replace them, qb/tests/io/system/CMakeLists.txt; review 55 m1:
-// LeakSanitizer alone, libclang_rt.lsan -- with Address- or HWAddressSanitizer it is theirs, whose forms are weak).
+// QB-1283: built under the sanitize-thread preset with QB_BUILD_BENCHMARKS on, this bench did not link; qb's tests
+// that replace the forms are left out under these sanitizers, qb/tests/io/system/CMakeLists.txt. LeakSanitizer alone is
+// libclang_rt.lsan -- with Address- or HWAddressSanitizer it is theirs, whose forms are weak).
 // Compiled out there rather than the bench left out of the build: it still runs under the sanitizer's
 // instrumentation, and reports no `allocations_per_command`, which nothing counts.
 #if defined(__clang__) && defined(__has_feature)

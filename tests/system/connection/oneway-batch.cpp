@@ -475,7 +475,7 @@ TEST_F(OnewayBatch, TheCoroutineFormCompletesTheSameWay) {
     EXPECT_EQ(refused.rfind("error:a MULTI is open", 0), 0u) << refused;
 }
 
-// ---- The MULTI marker never sticks (the QB-902 lot's review) -------------------------------------------------
+// ---- The MULTI marker never sticks ---------------------------------------------------------------------------
 
 TEST_F(OnewayBatch, AMultiThatNeverLeftDoesNotKeepTheGateClosed) {
     Client   client{qb::io::uri{"tcp://127.0.0.1:1"}}; // idle: the MULTI fails on the next loop pass, unsent
@@ -602,8 +602,8 @@ TEST_F(OnewayBatch, AHandshakeLinkLostWhileAMultiIsHeldKeepsTheGateClosed) {
 }
 
 TEST_F(OnewayBatch, AResetThroughAViewClosesAMulti) {
-    // reset() through retrying() or following_redirects() went to the client as a plain command: the marker stayed,
-    // every later batch refused until the link was lost (Huly QB-902, second review).
+    // reset() through retrying() or following_redirects() clears the MULTI marker as the client's own does: sent as a
+    // plain command, it would leave the marker set and every later batch refused until the link was lost (Huly QB-902).
     FakeServer server;
     Client     client{server.uri()};
     auto       peer = connect(client, server);

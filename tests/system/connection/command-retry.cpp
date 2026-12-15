@@ -400,8 +400,8 @@ TEST_F(CommandRetry, ARetryPendingWhenTheClientIsDestroyedIsDropped) {
 }
 
 TEST_F(CommandRetry, ARetryWaitingForItsBackoffIsPendingOnTheClient) {
-    // The retry sat outside the client's queues during its backoff: await() returned and pending_reply_count() said
-    // 0 with the command not done (the QB-129 lot's review).
+    // A retry waiting for its backoff is the client's: outside its queues, await() would return and
+    // pending_reply_count() say 0 with the command not done (Huly QB-129).
     FakeRedis server;
     Client    client{server.uri()};
     auto      peer = connect(client, server);
@@ -441,8 +441,8 @@ TEST_F(CommandRetry, ACommandBehindASubmittedMultiIsNeverRetried) {
 }
 
 TEST_F(CommandRetry, ARetryPendingAcrossAMultiIsNotIssuedInsideIt) {
-    // A multi() submitted while a retry waited for its backoff: the retry went out behind the MULTI, was queued
-    // (+QUEUED came back as the value) and joined the EXEC (Huly QB-129 lot, second review).
+    // A multi() submitted while a retry waits for its backoff: issued, the retry would go out behind the MULTI, be
+    // queued (+QUEUED coming back as its value) and join the EXEC; it is not issued, its last failure is the outcome.
     FakeRedis server;
     Client    client{server.uri()};
     auto      peer = connect(client, server);

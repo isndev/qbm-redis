@@ -24,7 +24,7 @@
  * then `co_await receive()` yielding `message{pattern, channel, payload}` for plain
  * and pattern subscriptions, in order, across N messages.
  *
- * Defects fixed (spec §7.C):
+ * Defects fixed (a fixed sleep as a delivery gate: flaky timing):
  *   - The publisher's fixed `sleep(50ms)` pre-delay is removed: `receive()` parks on
  *     an internal channel (it does not busy-spin), so the receiver task is spawned
  *     first and simply suspends until delivery; `run_coro_test_until` pumps the loop

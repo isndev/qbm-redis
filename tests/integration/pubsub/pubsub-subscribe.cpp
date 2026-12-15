@@ -25,15 +25,15 @@
  * delivery, subscription lifecycle, and client-side argument validation for the
  * empty-channel / empty-vector edges.
  *
- * Defects fixed (spec §7.C / §7.D / §3):
+ * Defects fixed (fixed sleeps, under-constrained assertions, duplicated cases):
  *   - Every fixed `sleep(30-100ms)` delivery gate replaced by `pubsub_wait_*` pumps
  *     (flaky-timing — dominant defect).
  *   - `UNSUBSCRIBE_ALL_CHANNELS` / `PUNSUBSCRIBE_ALL_PATTERNS` now assert the
- *     resulting `num == 0` (were `.ok()`-only — under-constrained, §7.D), mirroring
+ *     resulting `num == 0` (were `.ok()`-only — under-constrained), mirroring
  *     the pipelined variant.
  *   - The two `*_MANAGEMENT` cases (which restated the subscribe-confirmation shape
  *     already covered by the channel/pattern subscribe tests) are folded into those
- *     tests rather than duplicated (spec §3 subscription overlaps).
+ *     tests rather than kept as duplicates of them.
  *
  * The co_consumer.receive() pull-API tests live in pubsub-coconsumer-receive.cpp;
  * the pipelined-desync + throwing-callback tests live in pubsub-pipeline-desync.cpp.
@@ -300,7 +300,7 @@ TEST_P(PubSubSubscribeTest, PsubscribeMultiplePatternsDeliverEach) {
 
 // =============== UNSUBSCRIBE-ALL (coro empty-string form) -> num == 0 ===============
 //
-// Spec §7.D: the source asserted only `.ok()`. After unsubscribe-all the final
+// Under-constrained in the source, which asserted only `.ok()`. After unsubscribe-all the final
 // confirmation must report num == 0 (no channels remaining), mirroring the
 // pipelined desync test.
 

@@ -485,7 +485,7 @@ TEST_F(ReconnectContract, AHandshakePastItsDeadlineFailsTheConnect) {
     EXPECT_FALSE(**verdict);
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
-    // Huly QB-1283 (review 62 d9): the work it held says how the attempt ended, as a spent run's does.
+    // Huly QB-1283: the work it held says how the attempt ended, as a spent run's does.
     EXPECT_EQ(held.error, "connect failed -- the attempt: handshake timed out");
 }
 
@@ -739,7 +739,7 @@ TEST_F(ReconnectContract, ASpentRunCarriesTheLastAttemptsWords) {
     EXPECT_EQ(after.error, spent) << "work submitted to the spent client";
 }
 
-// Huly QB-1283 (review 62 d9): a plain connect() is one attempt, and when it fails the work it held -- and the work
+// Huly QB-1283: a plain connect() is one attempt, and when it fails the work it held -- and the work
 // submitted after it -- says how that attempt ended, as a spent run's does: "connect failed -- the attempt: <words>",
 // never "disconnected", which named a loss for a link that was never there. down_reason() stays the link's cause.
 TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedWhenNothingAnswers) {

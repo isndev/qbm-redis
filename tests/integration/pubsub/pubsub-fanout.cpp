@@ -23,12 +23,12 @@
  * receiver-count semantics and end-to-end message delivery to one / many / pattern
  * subscribers, plus the PUBSUB introspection commands (CHANNELS / NUMSUB).
  *
- * Defects fixed vs the source (spec §7.C / §3):
+ * Defects fixed vs the source (fixed sleeps as delivery gates; a weaker duplicate case):
  *   - Every fixed `co_await sleep(100ms)` delivery gate replaced by `pubsub_wait_*`
  *     predicate pumps (flaky-timing — the dominant defect of this cluster).
  *   - `PUBLISH_INTEGER` deleted (weaker `>=0` duplicate of the exact receiver-count
  *     assertion in PublishDeliversToSingleSubscriber).
- * Added (spec §1/§2):
+ * Added (behaviours the source did not test):
  *   - unsubscribe-then-publish: after UNSUBSCRIBE the callback must no longer fire.
  *   - PUBSUB CHANNELS / NUMSUB introspection (raw `command<qb::json>` — no dedicated
  *     wrapper exists in publish_commands.h).

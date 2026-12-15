@@ -15,7 +15,7 @@
  * synchronously, but the MESSAGE frame to each subscriber is delivered on a later
  * loop turn. The legacy subscription/publish tests gated on a fixed
  * `co_await sleep(50-100ms)` then asserted exact counts — the single dominant
- * flaky-timing defect of this module (spec §7.C): under load the window closes
+ * flaky-timing defect of this module's pub/sub tests: under load the window closes
  * before delivery and the test spuriously reds, while on a fast box it just wastes
  * 100 ms per case.
  *

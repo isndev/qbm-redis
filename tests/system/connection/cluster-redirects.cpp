@@ -423,7 +423,7 @@ TEST_F(ClusterRedirects, TheCoroutineFormFollowsTheSameWay) {
     EXPECT_EQ(got, "ok:co");
 }
 
-// ---- What an independent review found (the QB-129 lot's review) ----------------------------------------------
+// ---- A redirected command stays the origin's until it ends; transactions, resolvers and the bound ------------
 
 TEST_F(ClusterRedirects, ARedirectedCommandIsPendingOnTheOriginAndItsCallbackIsCalledOnce) {
     FakeNode a, b;
