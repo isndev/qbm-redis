@@ -79,7 +79,9 @@ qredis_test(system reconnect-disconnected-callback system/connection/reconnect-d
 qredis_test(system monitor-stream system/connection/monitor-stream.cpp)
 # Huly QB-1246: a client with static storage -- destroyed after the main thread's event loop -- ends cleanly at process
 # exit, one child process per client and per state, against a scripted peer. The relay and the judge's tools are qb's
-# (static_exit_support.h).
+# (static_exit_support.h). Every case is a death test, 59 of them (28 TEST_P at two exit sites, 3 TEST_F), each a child
+# process: about 1 s on Linux, where a child is a fork, and 22-23 s on Windows, where it is the binary started again --
+# the daemon has no part in it (the integration copy below takes the same time; QB-1283 round 58's gate).
 qredis_test(system client-static-exit system/connection/client-static-exit.cpp EXTRA_LABELS coroutine)
 if (TARGET qbm-redis-test-system-client-static-exit)
     target_include_directories(qbm-redis-test-system-client-static-exit PRIVATE "${QB_ROOT_DIR}/tests/io/shared")
