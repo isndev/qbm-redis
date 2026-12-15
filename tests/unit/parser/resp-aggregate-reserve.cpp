@@ -83,8 +83,18 @@ struct AllocScope {
 // `allocation_counter_is_live()` returns false and the byte-budget cases self-skip exactly as
 // they already do on any toolchain that intercepts first. Keeping the test in the lane keeps the
 // RESP parser under TSan's actual instrumentation, which excluding the binary would forfeit.
+// clang's MemorySanitizer runtime defines the forms the same way (libclang_rt.msan_cxx; Huly
+// QB-1283, review 53 d6): it takes this branch too, and so do clang's DataFlowSanitizer
+// (libclang_rt.dfsan) and its LeakSanitizer alone (libclang_rt.lsan; review 55 m1) -- with
+// Address- or HWAddressSanitizer, LeakSanitizer is theirs, whose forms are weak.
 #if defined(__has_feature)
-#if __has_feature(thread_sanitizer)
+#if __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define QB_TEST_TSAN_ACTIVE 1
+#endif
+#endif
+#if defined(__clang__) && defined(__has_feature)
+#if __has_feature(dataflow_sanitizer) \
+    || (__has_feature(leak_sanitizer) && !__has_feature(address_sanitizer) && !__has_feature(hwaddress_sanitizer))
 #define QB_TEST_TSAN_ACTIVE 1
 #endif
 #endif

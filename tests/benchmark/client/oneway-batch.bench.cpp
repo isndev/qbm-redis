@@ -13,7 +13,9 @@
  * oracle) and sends its replies only once the requests they answer are consumed. After every batch, outside timing:
  * the exact wire bytes, one callback per command (or one for the batch) and each one `ok()`, an empty reply FIFO,
  * and for a batch the `stats().oneway` delta. `allocations_per_command` counts the global `operator new` calls of one
- * more batch run after the measured loop, outside timing, divided by N. No Redis process or server thread is used.
+ * more batch run after the measured loop, outside timing, divided by N -- not under clang's Thread- or
+ * MemorySanitizer, where the replacement that counts them is compiled out (below). No Redis process or server thread is
+ * used.
  *
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -52,6 +54,24 @@ std::atomic<std::uint64_t> allocations{0};
 
 } // namespace redis_oneway_batch_bench
 
+// Not under clang's Thread-, Memory- or DataFlowSanitizer, nor its LeakSanitizer alone: each runtime is a static
+// archive that defines every new/delete form strong, so a replaced one is a duplicate definition at the link (Huly
+// QB-1283, review 54 m3: the sanitize-thread preset with QB_BUILD_BENCHMARKS, as the perf-bench skill builds a bench,
+// did not link this one -- the gate of the tests that replace them, qb/tests/io/system/CMakeLists.txt; review 55 m1:
+// LeakSanitizer alone, libclang_rt.lsan -- with Address- or HWAddressSanitizer it is theirs, whose forms are weak).
+// Compiled out there rather than the bench left out of the build: it still runs under the sanitizer's
+// instrumentation, and reports no `allocations_per_command`, which nothing counts.
+#if defined(__clang__) && defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(dataflow_sanitizer) \
+    || (__has_feature(leak_sanitizer) && !__has_feature(address_sanitizer) && !__has_feature(hwaddress_sanitizer))
+#define QB_ONEWAY_BATCH_COUNTS_ALLOCATIONS 0
+#endif
+#endif
+#if !defined(QB_ONEWAY_BATCH_COUNTS_ALLOCATIONS)
+#define QB_ONEWAY_BATCH_COUNTS_ALLOCATIONS 1
+#endif
+
+#if QB_ONEWAY_BATCH_COUNTS_ALLOCATIONS
 void *
 operator new(std::size_t size) {
     redis_oneway_batch_bench::allocations.fetch_add(1, std::memory_order_relaxed);
@@ -79,6 +99,7 @@ void
 operator delete[](void *p, std::size_t) noexcept {
     std::free(p);
 }
+#endif
 
 namespace redis_oneway_batch_bench {
 
@@ -373,8 +394,12 @@ BM_RedisClient_SetBatch(benchmark::State &state) {
             state.SkipWithError("benchmark counters would overflow");
             return;
         }
-        state.counters["commands_per_batch"]      = static_cast<double>(commands);
+        state.counters["commands_per_batch"] = static_cast<double>(commands);
+#if QB_ONEWAY_BATCH_COUNTS_ALLOCATIONS
         state.counters["allocations_per_command"] = static_cast<double>(allocs) / static_cast<double>(commands);
+#else
+        static_cast<void>(allocs); // nothing counts them under this sanitizer (above)
+#endif
         state.SetItemsProcessed(state.iterations() * items);
         state.SetLabel(oneway ? "one-way batch: OFF + N SET + ON, one +OK; client+loopback+fixture"
                               : "typed SET callbacks: N +OK; client+loopback+fixture");

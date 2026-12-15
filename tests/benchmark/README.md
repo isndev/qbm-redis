@@ -54,8 +54,10 @@ commands is inside the timed region in both modes. The peer matches every byte a
 everything unlocked in one send in both modes. Outside timing, after every batch: the exact wire bytes, one callback
 per SET or one per batch and each `ok()`, an empty reply FIFO, and the `stats().oneway` delta.
 `allocations_per_command` counts the process's global `operator new` calls (this binary replaces it) during one more
-batch run after the measured loop, outside timing, divided by N. `items_per_second` counts SETs. It is client +
-loopback + fixture, like `client-roundtrip`, and no baseline or performance claim is created by adding it.
+batch run after the measured loop, outside timing, divided by N. It is absent under clang's Thread-, Memory- and
+DataFlowSanitizer and its LeakSanitizer alone, whose static runtimes define the allocation functions themselves (the
+replacement is compiled out there). `items_per_second` counts SETs. It is client + loopback + fixture, like
+`client-roundtrip`, and no baseline or performance claim is created by adding it.
 
 ## Build and smoke
 
