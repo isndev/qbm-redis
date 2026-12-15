@@ -441,8 +441,11 @@ TEST_P(ListProtocolModesTest, BLOCKING_IMMEDIATE) {
 // blocked pop wakes with that value. Proves the await actually blocks server-side rather than
 // returning nil immediately.
 TEST_P(ListProtocolModesTest, BLPOP_BLOCKS_THEN_WOKEN_BY_SECOND_CLIENT) {
+    // The fixture's client connected: a second one that does not is a failure with its own message, never the
+    // daemon-unreachable sentinel -- which marks the whole binary skipped, this failure with it.
     qb::redis::tcp::client pusher{redis_test_uri()};
-    ASSERT_TRUE(redis_try_connect(pusher)) << kDaemonUnreachableSentinel;
+    ASSERT_TRUE(redis_try_connect(pusher)) << "a second client did not connect to " << redis_test_uri()
+                                           << ", which the fixture's client reached";
     const long long blocked_before = blocked_clients(pusher);
     ASSERT_GE(blocked_before, 0) << "could not read blocked_clients before BLPOP";
 
@@ -672,8 +675,10 @@ TEST_P(ListProtocolModesTest, BLMOVE) {
 // TRUE blocking: BRPOPLPUSH parks on an empty source, woken by a push from a second client; the
 // popped value lands at the head of dest.
 TEST_P(ListProtocolModesTest, BRPOPLPUSH_BLOCKS_THEN_WOKEN_BY_SECOND_CLIENT) {
+    // the fixture's client connected: a second one that does not is a failure (BLPOP's case above says why)
     qb::redis::tcp::client pusher{redis_test_uri()};
-    ASSERT_TRUE(redis_try_connect(pusher)) << kDaemonUnreachableSentinel;
+    ASSERT_TRUE(redis_try_connect(pusher)) << "a second client did not connect to " << redis_test_uri()
+                                           << ", which the fixture's client reached";
     const long long blocked_before = blocked_clients(pusher);
     ASSERT_GE(blocked_before, 0) << "could not read blocked_clients before BRPOPLPUSH";
 

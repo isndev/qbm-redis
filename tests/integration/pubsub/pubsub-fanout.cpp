@@ -80,7 +80,7 @@ protected:
     void
     SetUp() override {
         ProtocolModesTestBase::SetUp();
-        if (IsSkipped())
+        if (IsSkipped() || HasFatalFailure())
             return;
         ASSERT_TRUE(qb::io::async::run_sync(publisher.connect())) << "publisher connection failed";
     }

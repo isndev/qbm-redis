@@ -134,13 +134,17 @@ redis_peer() {
 #ifdef QB_STATIC_EXIT_DAEMON
 /// The daemon serves the cases: it answers a client connected as the cases connect theirs, to its host and port
 /// alone, which is what the tier's own fixture asks (`redis_try_connect`). Asked once, by the process that runs the
-/// cases.
+/// cases; why it does not, in the client's own words, kept in `g_daemon_unserved` for the skip to say.
+std::string g_daemon_unserved = "asked by an earlier process";
+
 [[nodiscard]] bool
 daemon_serves() {
     return asked_once("QB_STATIC_EXIT_REDIS_SERVES", [] {
         const auto daemon = daemon_address();
         client     probe{qb::io::uri{"tcp://" + daemon.first + ":" + std::to_string(daemon.second)}};
-        return qb::redis::test::redis_try_connect(probe);
+        const auto outcome = qb::redis::test::redis_connect(probe);
+        g_daemon_unserved  = outcome.why;
+        return outcome.ok;
     });
 }
 #endif
@@ -156,8 +160,8 @@ protected:
 #ifdef QB_STATIC_EXIT_DAEMON
         if (!daemon_serves()) {
             const auto daemon = daemon_address();
-            GTEST_SKIP() << qb::redis::test::kDaemonUnreachableSentinel << " (redis at " << daemon.first << ":" << daemon.second
-                         << " not reachable)";
+            GTEST_SKIP() << qb::redis::test::kDaemonUnreachableSentinel << " (redis at " << daemon.first << ":" << daemon.second << ": "
+                         << g_daemon_unserved << ")";
         }
 #endif
     }

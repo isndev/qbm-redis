@@ -46,8 +46,8 @@ protected:
     void
     SetUp() override {
         ProtocolModesTestBase::SetUp();
-        if (::testing::Test::IsSkipped())
-            return; // daemon unreachable — base already skipped.
+        if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+            return; // daemon unreachable — base already skipped; or the base FAILED (a daemon gone, refusing).
         // ACL WHOAMI exists since Redis 6.0. Only Redis' native unknown-command
         // diagnostic means the feature is absent; all other failures are real.
         auto probe = qb::io::async::run_sync(redis.acl_whoami());
