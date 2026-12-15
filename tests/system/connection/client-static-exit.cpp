@@ -133,9 +133,13 @@ redis_peer() {
 
 #ifdef QB_STATIC_EXIT_DAEMON
 /// The daemon serves the cases: it answers a client connected as the cases connect theirs, to its host and port
-/// alone, which is what the tier's own fixture asks (`redis_connect`). Asked once, by the process that runs the
-/// cases; why it does not, in the client's own words, kept in `g_daemon_unserved` for the skip to say.
+/// alone. Asked once, by the process that runs the cases, as the tier's own fixture asks (`redis_connect()`, read as
+/// QB_REDIS_CONNECT_OR_SKIP reads it): why it does not, in the client's own words, kept in `g_daemon_unserved`, and
+/// whether a client connected to it -- FLUSHALL then refused, or never answered -- in `g_daemon_answered`. A child of a
+/// case inherits a yes only (asked_once()): a case whose daemon does not serve skips or fails in the parent, no child.
 std::string g_daemon_unserved = "asked by an earlier process";
+bool        g_daemon_answered = false;
+bool        g_daemon_failed   = false; ///< a case of this process failed for it: the binary's one failure
 
 [[nodiscard]] bool
 daemon_serves() {
@@ -144,13 +148,15 @@ daemon_serves() {
         client     probe{qb::io::uri{"tcp://" + daemon.first + ":" + std::to_string(daemon.second)}};
         const auto outcome = qb::redis::test::redis_connect(probe);
         g_daemon_unserved  = outcome.why;
+        g_daemon_answered  = outcome.connected || outcome.reached_before;
         return outcome.ok;
     });
 }
 #endif
 
-/// The fixture of the cases here: the integration tier's copy skips, it does not fail, without a daemon that serves
-/// it.
+/// The fixture of the cases here. The integration tier's copy, without a daemon that serves it: a daemon no client of
+/// this process reached skips every case, with the sentinel; one a client connected to fails the first case with the
+/// client's words, and the others skip, naming that failure -- one failure for the binary, never one per case.
 template <typename Base>
 class with_peer : public Base {
 protected:
@@ -160,6 +166,14 @@ protected:
 #ifdef QB_STATIC_EXIT_DAEMON
         if (!daemon_serves()) {
             const auto daemon = daemon_address();
+            if (g_daemon_answered) {
+                if (g_daemon_failed)
+                    GTEST_SKIP() << "redis at " << daemon.first << ":" << daemon.second
+                                 << ", which a client reached, does not serve the cases: an earlier case failed, with its words";
+                g_daemon_failed = true;
+                FAIL() << "redis at " << daemon.first << ":" << daemon.second
+                       << ", which a client reached, does not serve the cases: " << g_daemon_unserved;
+            }
             GTEST_SKIP() << qb::redis::test::kDaemonUnreachableSentinel << " (redis at " << daemon.first << ":" << daemon.second << ": "
                          << g_daemon_unserved << ")";
         }

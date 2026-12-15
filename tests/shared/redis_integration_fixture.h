@@ -252,12 +252,12 @@ protected:
     TearDown() override {
         // Best-effort cleanup; ignore the result so teardown never reds an otherwise-green test.
         //
-        // Only on a connected client: one that is not -- a skipped test's, a SetUp that FAILED with no connection
-        // (QB_REDIS_CONNECT_OR_SKIP: a daemon reached before and gone), a test whose client lost its link -- has nothing
-        // this fixture could flush, and FLUSHALL on it is not free. An idle or down client fails it on the next loop
-        // pass (redis.h's submit_unready_); one whose connection or reconnection run is in progress HOLDS it, under the
+        // Nothing after a SetUp that skipped or FAILED, nor after a fatal failure of the body -- `IsSkipped() ||
+        // HasFatalFailure()`, the condition a derived SetUp returns on: the next SetUp flushes first. Nor on a client that
+        // is not connected -- a test whose client lost its link: an idle or down client fails FLUSHALL on the next loop
+        // pass (redis.h's submit_unready_), and one whose connection or reconnection run is in progress HOLDS it, under the
         // unbounded command timeout redis_connect() left (zero: no deadline) -- a run that does not end never answers.
-        if (IsSkipped() || !redis.is_connected())
+        if (IsSkipped() || HasFatalFailure() || !redis.is_connected())
             return;
         (void) qb::io::async::run_sync(redis.flushall());
     }
@@ -296,9 +296,9 @@ protected:
 
     void
     TearDown() override {
-        // Same guard as RedisIntegrationTest::TearDown — a client that is not connected has nothing to flush: idle or
-        // down it fails FLUSHALL on the next loop pass, and in a connection or a run it holds it with no deadline.
-        if (IsSkipped() || !redis.is_connected())
+        // Same guard as RedisIntegrationTest::TearDown -- nothing after a SetUp that skipped or failed or a body's fatal
+        // failure, nor on a client that is not connected (idle or down it fails FLUSHALL, in a run it holds it).
+        if (IsSkipped() || HasFatalFailure() || !redis.is_connected())
             return;
         (void) qb::io::async::run_sync(redis.flushall());
     }

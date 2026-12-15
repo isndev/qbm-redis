@@ -139,7 +139,7 @@ class RedisResilienceTest : public qb::redis::test::RedisIntegrationTest {
 protected:
     void
     TearDown() override {
-        if (!IsSkipped()) {
+        if (!IsSkipped() && !HasFatalFailure()) { // after a SetUp that skipped or failed: no reconnect, no FLUSHALL
             if (!redis.is_connected()) {
                 redis.disconnect();
                 (void) qb::io::async::run_sync(redis.connect());
