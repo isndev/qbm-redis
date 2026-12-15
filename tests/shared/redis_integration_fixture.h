@@ -15,10 +15,10 @@
  * the test-suite conventions mandate (dev/tests-audit/_CONVENTIONS.md §4.5):
  *
  *   - the endpoint is overridable via the `REDIS_URI` environment variable;
- *   - if the daemon is unreachable the test is `GTEST_SKIP`-ped (never thrown / hard-failed),
- *     printing the exact sentinel `QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE` that the CMake
- *     helper wires into CTest's `SKIP_REGULAR_EXPRESSION` (via `REQUIRES live`), so a
- *     daemon-down run reports **Skipped, not Failed** and `ctest -LE live` stays green.
+ *   - a case whose daemon no client of this process ever reached is `GTEST_SKIP`-ped, never thrown
+ *     (a daemon reached before, or one that refuses FLUSHALL, fails it: QB_REDIS_CONNECT_OR_SKIP);
+ *     a binary of which every case skipped exits with qb's no-case-ran code, which its entry's
+ *     `SKIP_RETURN_CODE` reports **Skipped, not Failed**; the sentinel the skip prints decides nothing.
  *
  * Replaces the legacy `ProtocolModesTestBase` behaviour (hardcoded `tcp://localhost:6379`,
  * `throw std::runtime_error` after a 20 s retry).
@@ -48,8 +48,8 @@
 
 namespace qb::redis::test {
 
-/// Exact phrase CTest's SKIP_REGULAR_EXPRESSION matches (set by `REQUIRES live`) to mark a
-/// daemon-down binary as Skipped. Keep in sync with qb/cmake/qbFunctions.cmake.
+/// The phrase a fixture's skip prints when no client of this process ever reached the daemon, for the reader of the
+/// output: no verdict reads it (`REQUIRES live` sets no skip expression; the exit code decides, cmake/qbTestMain.cmake in qb).
 inline constexpr const char *kDaemonUnreachableSentinel = "QBM_INTEGRATION_SKIP_DAEMON_UNREACHABLE";
 
 /// Redis' stable diagnostic for a command the server version does not implement.
@@ -72,8 +72,8 @@ redis_test_uri() {
 /**
  * @brief The URIs a client of this process reached (connected and flushed), process-wide. A fixture whose client
  * cannot reach one of them FAILS -- the daemon was there and went away, or it refuses this client -- and never prints
- * @ref kDaemonUnreachableSentinel, which says "this binary's daemon is unreachable" and would mark the whole binary
- * skipped, every failure in it hidden (QB_REDIS_CONNECT_OR_SKIP).
+ * @ref kDaemonUnreachableSentinel, which says "this binary's daemon is unreachable": a skip there would hide the case's
+ * failure, and a binary every case of which skipped reads Skipped (QB_REDIS_CONNECT_OR_SKIP).
  */
 [[nodiscard]] inline std::set<std::string> &
 redis_reached_uris() {
@@ -130,12 +130,12 @@ redis_connect(qb::redis::tcp::client &redis, std::chrono::seconds budget = std::
     //   connection-commands  16 cases x 20 s = 320 s  -> killed at 300.01 s
     //   pipeline             15 cases x 20 s = 300 s  -> killed at 300.01 s
     // Both were observed as ***Timeout rather than ***Skipped. So latch the verdict: once an
-    // attempt has burned the whole budget WITHOUT EVER CONNECTING, every later fixture in this
-    // process answers false immediately and the suite skips in seconds.
+    // attempt has burned the whole budget WITHOUT EVER CONNECTING to a URI no client of this process reached, every
+    // later fixture in this process returns at once, not ok, and the suite skips in seconds.
     //
     // The retry loop still does the job it was written for. It defends against a server that IS
     // there but is transiently frozen by a prior test's EVAL busy-loop — in that case connect()
-    // succeeds and only the flushall fails, so `ever_connected` is true and the absent latch stays off; once the budget
+    // succeeds and only the flushall fails, so `out.connected` is true and the absent latch stays off; once the budget
     // is spent that is a daemon that answers and refuses, a FAILURE with its answer (-BUSY, -MISCONF, -LOADING, NOAUTH),
     // never the sentinel -- and latched apart (redis_lost_uris), as a daemon this process reached before and that went
     // away: the first fixture spends the budget (it may be back, or thaw), every later one fails at once with its words.
@@ -211,10 +211,10 @@ redis_unreachable(redis_connect_outcome const &outcome) {
 
 /**
  * In a fixture's `SetUp` (GTEST_SKIP and FAIL return from the function they are written in): connect @p client
- * (@ref qb::redis::test::redis_connect), and when it did not, the sentinel -- the binary's daemon is unreachable, the
- * binary Skipped -- only for a daemon no client of this process ever reached and that this client never reached
- * either; a daemon that answered and refused FLUSHALL, or one reached before in this process (gone mid-binary), is a
- * FAILURE with the client's own words, which the sentinel would hide.
+ * (@ref qb::redis::test::redis_connect), and when it did not, the sentinel -- the binary's daemon is unreachable: the
+ * case skips, and a binary every case of which skipped reads Skipped -- only for a daemon no client of this process
+ * ever reached, this client included; a daemon that answered and refused FLUSHALL, or one reached before in this
+ * process (gone mid-binary), is a FAILURE with the client's own words, which a skip would hide.
  */
 #define QB_REDIS_CONNECT_OR_SKIP(client)                                                     \
     do {                                                                                     \
@@ -281,8 +281,8 @@ enum class ProtocolMode { RESP2, RESP3 };
  * @brief Base fixture for RESP2/RESP3 parameterized integration suites.
  *
  * Same API as the legacy `protocol_test_common.h` `ProtocolModesTestBase`, but built on the
- * shared skip-not-throw + env-overridable contract: SetUp connects-or-`GTEST_SKIP`s (it never
- * throws, so a daemon-down run reports Skipped not Failed). Derive, add
+ * shared skip-not-throw + env-overridable contract: SetUp connects, skips or fails as RedisIntegrationTest's does
+ * (QB_REDIS_CONNECT_OR_SKIP; it never throws): a daemon down from the start reports Skipped, not Failed. Derive, add
  * `INSTANTIATE_PROTOCOL_MODES(SuiteName)`, and use `protocol_key()` for per-mode/per-pid keys.
  */
 class ProtocolModesTestBase : public ::testing::TestWithParam<ProtocolMode> {

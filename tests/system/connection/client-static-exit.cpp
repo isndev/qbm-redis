@@ -133,7 +133,7 @@ redis_peer() {
 
 #ifdef QB_STATIC_EXIT_DAEMON
 /// The daemon serves the cases: it answers a client connected as the cases connect theirs, to its host and port
-/// alone, which is what the tier's own fixture asks (`redis_try_connect`). Asked once, by the process that runs the
+/// alone, which is what the tier's own fixture asks (`redis_connect`). Asked once, by the process that runs the
 /// cases; why it does not, in the client's own words, kept in `g_daemon_unserved` for the skip to say.
 std::string g_daemon_unserved = "asked by an earlier process";
 

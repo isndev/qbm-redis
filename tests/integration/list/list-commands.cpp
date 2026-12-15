@@ -442,7 +442,7 @@ TEST_P(ListProtocolModesTest, BLOCKING_IMMEDIATE) {
 // returning nil immediately.
 TEST_P(ListProtocolModesTest, BLPOP_BLOCKS_THEN_WOKEN_BY_SECOND_CLIENT) {
     // The fixture's client connected: a second one that does not is a failure with its own message, never the
-    // daemon-unreachable sentinel -- which marks the whole binary skipped, this failure with it.
+    // daemon-unreachable sentinel, which would say the binary's daemon is unreachable where the fixture reached it.
     qb::redis::tcp::client pusher{redis_test_uri()};
     ASSERT_TRUE(redis_try_connect(pusher)) << "a second client did not connect to " << redis_test_uri()
                                            << ", which the fixture's client reached";
