@@ -138,6 +138,26 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 ### Fixed
 
+- **A run that spends its policy, and a connect() that fails, say how the attempt ended (Huly QB-1283).** A run
+  (`connect_with_retry()`, an armed reconnection run) that spent its policy failed the work it held, and the work
+  submitted after it, with the bare words `"reconnection attempts exhausted"`: a run against a server that kept
+  answering `-LOADING`, or that no connection reached, could not say why. A plain `connect()`, or a
+  `setup_connection()`, whose one attempt failed said `"disconnected"` -- a loss, for a link that was never there too.
+  Every attempt now says how it ended -- `"connection / TLS handshake failed"` (no link), `"disconnected"` (its link
+  lost under the handshake), the server's transient refusal (`"LOADING ..."`, `"BUSY ..."`, `"TRYAGAIN ..."`,
+  `"MASTERDOWN ..."`), `"handshake timed out"` (the attempt's deadline) -- and the work fails with those words: a
+  spent run's with `"reconnection attempts exhausted -- the last attempt: <those words>"`, the words alone for a policy
+  of zero attempts, which makes none; a failed connect()'s with `"connect failed -- the attempt: <those words>"`. A
+  ready session's loss still fails it with `"disconnected"`. `down_reason()` stays `retries_exhausted` for the run and
+  the link's cause (`peer`, `protocol`) for the connect, as qbm-pgsql's spent run carries its last attempt's error.
+  `qbm-redis-test-system-reconnect-contract` holds it: a run of two attempts whose AUTH the server answers `-LOADING`
+  each time (the held command and one submitted after the run, both failing with the words and the refusal), the spent
+  run against an address nothing listens on (`connection / TLS handshake failed`); a connect() to that address, one
+  whose AUTH the server answers `-LOADING`, one whose link the server closes or sends bytes the parser refuses under
+  the handshake, one past its deadline, an adopted socket whose AUTH the server answers `-LOADING` -- each one's held
+  work failing with `"connect failed -- the attempt: ..."` -- and a ready session reached by a run whose first attempt
+  failed, whose loss says `"disconnected"`.
+
 - **A link is no longer installed over the one a handler has just ended (Huly QB-1278).** A reply handler runs
   inside the read dispatch of the client's own link. `disconnect()` called there cannot tear that link down under
   the handler: its teardown -- the failure of what was in flight, `on_disconnected` -- runs when the handler

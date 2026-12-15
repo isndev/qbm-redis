@@ -35,7 +35,10 @@
  *   - R3: a handshake the server refuses (WRONGPASS) is terminal, down with handshake_refused; a transient
  *     refusal (LOADING), a link lost during the handshake and a handshake past its deadline are one more
  *     attempt;
- *   - R4: nothing waits for ever -- held work fails at the terminal state with its reason, or at the command
+ *   - R4: nothing waits for ever -- held work fails at the terminal state with its reason (a spent run's naming how
+ *     its last attempt ended, a failed connect()'s or setup_connection()'s how its one attempt ended -- nothing
+ *     answering, a transient refusal, the link gone under the handshake, the deadline --, a ready session's loss
+ *     "disconnected" whatever an earlier attempt said, Huly QB-1283), or at the command
  *     timeout; work submitted when no run is armed fails at once;
  *   - R8: state() walks idle -> connecting -> handshaking -> ready -> reconnecting -> ... -> down, and
  *     on_connected / on_disconnected strictly alternate, on_down closing the sequence;
@@ -471,14 +474,19 @@ TEST_F(ReconnectContract, AHandshakePastItsDeadlineFailsTheConnect) {
     FakeRedis server;
     Client    client{server.uri()};
     client.with_auth("s3cret");
-    auto verdict = start_connect(client, 200ms);
-    auto peer    = server.accept();
+    auto    verdict = start_connect(client, 200ms);
+    Outcome held;
+    client.command<std::string>(held.sink(), "PING"); // connecting: held
+    auto peer = server.accept();
     ASSERT_TRUE(peer);
     ASSERT_EQ(peer->expect(1).size(), 1u); // AUTH, never answered
-    ASSERT_TRUE(run_until([&] { return verdict->has_value(); }, 3000ms)) << "a handshake that never answers must not hang connect()";
+    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }, 3000ms))
+        << "a handshake that never answers must not hang connect()";
     EXPECT_FALSE(**verdict);
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+    // Huly QB-1283 (review 62 d9): the work it held says how the attempt ended, as a spent run's does.
+    EXPECT_EQ(held.error, "connect failed -- the attempt: handshake timed out");
 }
 
 // ---------------------------------------------------------------------------------------------- R1
@@ -691,10 +699,159 @@ TEST_F(ReconnectContract, HeldWorkFailsWhenTheRunIsSpent) {
     Outcome held;
     client.command<std::string>(held.sink(), "PING");
     ASSERT_TRUE(run_until([&] { return held.calls == 1; }, 5000ms));
-    EXPECT_EQ(held.error, "reconnection attempts exhausted");
+    EXPECT_EQ(held.error, "reconnection attempts exhausted -- the last attempt: connection / TLS handshake failed");
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::retries_exhausted);
     EXPECT_EQ(journal.events, (std::vector<std::string>{"connected", "disconnected:peer", "down:retries_exhausted"}));
+}
+
+// Huly QB-1283: a spent run says how its last attempt ended -- here the server's transient refusal (-LOADING) of each
+// attempt's AUTH: work held during the run and work submitted after it fail with the run's words and that refusal,
+// never the words alone.
+TEST_F(ReconnectContract, ASpentRunCarriesTheLastAttemptsWords) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    bool done = false, ok = true;
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        ok   = co_await client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(2).with_initial_delay(1ms).with_jitter(false));
+        done = true;
+    });
+    Outcome                            held;
+    std::vector<std::unique_ptr<Peer>> peers; // kept open: the client ends each link itself, on the refusal
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        peers.push_back(server.accept());
+        ASSERT_TRUE(peers.back()) << "attempt " << attempt << " never came";
+        ASSERT_EQ(peers.back()->expect(1).size(), 1u) << "attempt " << attempt << " sent no AUTH";
+        if (attempt == 1)
+            client.command<std::string>(held.sink(), "PING"); // held: the run is in progress
+        peers.back()->send("-LOADING Redis is loading the dataset in memory\r\n");
+    }
+    ASSERT_TRUE(run_until([&] { return done; }));
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::retries_exhausted);
+    const std::string spent = "reconnection attempts exhausted -- the last attempt: LOADING Redis is loading the dataset in memory";
+    ASSERT_TRUE(run_until([&] { return held.calls == 1; }));
+    EXPECT_EQ(held.error, spent);
+    Outcome after;
+    client.command<std::string>(after.sink(), "PING");
+    ASSERT_TRUE(run_until([&] { return after.calls == 1; }));
+    EXPECT_EQ(after.error, spent) << "work submitted to the spent client";
+}
+
+// Huly QB-1283 (review 62 d9): a plain connect() is one attempt, and when it fails the work it held -- and the work
+// submitted after it -- says how that attempt ended, as a spent run's does: "connect failed -- the attempt: <words>",
+// never "disconnected", which named a loss for a link that was never there. down_reason() stays the link's cause.
+TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedWhenNothingAnswers) {
+    Client  client{dead_uri()};
+    Journal journal;
+    journal.watch(client);
+    auto    verdict = start_connect(client, 300ms);
+    Outcome held;
+    client.command<std::string>(held.sink(), "PING"); // connecting: held
+    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }, 5000ms));
+    EXPECT_FALSE(**verdict);
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+    const std::string failed = "connect failed -- the attempt: connection / TLS handshake failed";
+    EXPECT_EQ(held.error, failed);
+    Outcome after;
+    client.command<std::string>(after.sink(), "PING");
+    ASSERT_TRUE(run_until([&] { return after.calls == 1; }));
+    EXPECT_EQ(after.error, failed) << "work submitted to the client the failed connect left down";
+    EXPECT_EQ(journal.events, (std::vector<std::string>{"down:peer"}));
+}
+
+// The same for the server's transient refusal (-LOADING) of the connect's AUTH: one attempt, no run to try again.
+TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedOnATransientRefusal) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    auto    verdict = start_connect(client);
+    Outcome held;
+    client.command<std::string>(held.sink(), "PING");
+    auto peer = server.accept(); // kept open: the client ends the link itself, on the refusal
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    peer->send("-LOADING Redis is loading the dataset in memory\r\n");
+    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }));
+    EXPECT_FALSE(**verdict);
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+    EXPECT_EQ(held.error, "connect failed -- the attempt: LOADING Redis is loading the dataset in memory");
+    EXPECT_FALSE(server.has_pending_connection(100ms)) << "a plain connect() makes one attempt";
+}
+
+// The same for a link the server closes under the handshake (the attempt's words: "disconnected"), and for bytes the
+// parser refuses there (the link's cause protocol, the same words).
+TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedWhenTheLinkGoesUnderTheHandshake) {
+    for (const bool garbage : {false, true}) {
+        SCOPED_TRACE(garbage ? "bytes the parser refuses" : "the server closes the link");
+        FakeRedis server;
+        Client    client{server.uri()};
+        client.with_auth("s3cret");
+        auto    verdict = start_connect(client);
+        Outcome held;
+        client.command<std::string>(held.sink(), "PING");
+        auto peer = server.accept();
+        ASSERT_TRUE(peer);
+        ASSERT_EQ(peer->expect(1).size(), 1u);
+        if (garbage)
+            peer->send("%-7\r\n");
+        else
+            peer->sock.disconnect();
+        ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }));
+        EXPECT_FALSE(**verdict);
+        EXPECT_EQ(client.down_reason(), garbage ? qb::io::down_reason::protocol : qb::io::down_reason::peer);
+        EXPECT_EQ(held.error, "connect failed -- the attempt: disconnected");
+    }
+}
+
+// setup_connection() is one attempt on an adopted socket: its failed handshake says how it ended too.
+TEST_F(ReconnectContract, AFailedAdoptionSaysHowItsHandshakeEnded) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    qb::io::tcp::socket fresh;
+    ASSERT_EQ(fresh.connect_v4("127.0.0.1", server.port), 0);
+    ASSERT_TRUE(client.setup_connection(server.uri(), std::move(fresh)));
+    Outcome held;
+    client.command<std::string>(held.sink(), "PING"); // handshaking: held
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    peer->send("-LOADING Redis is loading the dataset in memory\r\n");
+    ASSERT_TRUE(run_until([&] { return held.calls == 1; }));
+    EXPECT_EQ(client.state(), qb::io::connection_state::down);
+    EXPECT_EQ(held.error, "connect failed -- the attempt: LOADING Redis is loading the dataset in memory");
+}
+
+// The control: a READY session's loss says "disconnected", whatever an earlier attempt of its lifecycle said -- here a
+// run whose first attempt the server refused (-LOADING), whose second came up; no policy is armed, so the loss is down.
+TEST_F(ReconnectContract, AReadySessionsLossSaysDisconnectedWhateverAnEarlierAttemptSaid) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    bool done = false, ok = false;
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        ok   = co_await client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(2).with_initial_delay(1ms).with_jitter(false));
+        done = true;
+    });
+    auto first = server.accept();
+    ASSERT_TRUE(first);
+    ASSERT_EQ(first->expect(1).size(), 1u);
+    first->send("-LOADING Redis is loading the dataset in memory\r\n");
+    auto second = server.accept();
+    ASSERT_TRUE(second);
+    ASSERT_EQ(second->expect(1).size(), 1u);
+    second->send(kOk);
+    ASSERT_TRUE(run_until([&] { return done; }));
+    ASSERT_TRUE(ok);
+    second->sock.disconnect();
+    ASSERT_TRUE(run_until([&] { return client.state() == qb::io::connection_state::down; }));
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+    Outcome after;
+    client.command<std::string>(after.sink(), "PING");
+    ASSERT_TRUE(run_until([&] { return after.calls == 1; }));
+    EXPECT_EQ(after.error, "disconnected") << "the ready session's loss read as the earlier attempt's failure";
 }
 
 TEST_F(ReconnectContract, WorkSubmittedBeforeAnyConnectFails) {

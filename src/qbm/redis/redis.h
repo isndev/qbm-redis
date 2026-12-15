@@ -570,6 +570,7 @@ private:
     std::uint64_t _live_handshake  = 0; ///< the id of the handshake writing on the link (0: none)
     std::uint64_t _handshake_seq   = 0;
     std::string   _refusal;       ///< what refused the last handshake, for down_reason::handshake_refused's message
+    std::string   _attempt_error; ///< how the last attempt ended, in the client's words: a spent run's or a failed connect's message carries it
     std::string   _ssl_root_cert; /**< rediss://: private CA (PEM file/dir) added to the trust store. Empty = system store. */
     std::string   _ssl_cert;      /**< rediss://: client certificate (PEM) for mutual TLS. Empty = none. */
     std::string   _ssl_key;       /**< rediss://: client private key (PEM) for mutual TLS. Pairs with _ssl_cert. */
@@ -798,14 +799,23 @@ private:
         notify_(_on_connected, "on_connected");
     }
 
-    /// The message held work fails with when the client goes down for `reason`.
+    /// The message held work fails with when the client goes down for `reason`. A spent run's carries how its last
+    /// attempt ended -- every attempt that ends says it (a link it never had, a loss, a transient refusal, the deadline)
+    /// --, its words alone for a run of zero attempts, which made none; so does a connect() or a setup_connection()
+    /// whose one attempt failed (down for the link's cause, peer or protocol) -- never "disconnected" for a link that was
+    /// never there. A ready link's loss leaves no attempt's words (each attempt and each lifecycle begins with none, and
+    /// a ready session wrote none): "disconnected" (Huly QB-1283).
     [[nodiscard]] std::string
     down_text_(qb::io::down_reason reason) const {
         switch (reason) {
             case qb::io::down_reason::retries_exhausted:
-                return "reconnection attempts exhausted";
+                return _attempt_error.empty() ? std::string{"reconnection attempts exhausted"}
+                                              : "reconnection attempts exhausted -- the last attempt: " + _attempt_error;
             case qb::io::down_reason::handshake_refused:
                 return "handshake refused: " + _refusal;
+            case qb::io::down_reason::peer:
+            case qb::io::down_reason::protocol:
+                return _attempt_error.empty() ? std::string{"disconnected"} : "connect failed -- the attempt: " + _attempt_error;
             default:
                 return "disconnected";
         }
@@ -989,11 +999,13 @@ private:
     /// One attempt: the transport, then the handshake on the new link.
     qb::io::async::task<attempt_outcome>
     attempt_(qb::duration limit, std::shared_ptr<bool> alive, std::uint64_t epoch) {
+        _attempt_error.clear(); // this attempt's own end says how it ended
         auto sock = co_await transport_awaiter{*this, limit};
         if (!*alive || epoch != _epoch)
             co_return attempt_outcome::cancelled; // the socket closes with this frame
         if (!sock.is_open()) {
-            _loss_cause = qb::io::down_reason::peer;
+            _loss_cause    = qb::io::down_reason::peer;
+            _attempt_error = "connection / TLS handshake failed";
             co_return attempt_outcome::transport_failed;
         }
         // Never over a link whose teardown is owed or running: a caller that ended its link from that link's own
@@ -1020,6 +1032,7 @@ private:
         if (!*alive || _live_handshake != id)
             co_return;
         QB_LOG_WARN("[qbm][redis] handshake did not complete within " << qb::detail::to_ev_seconds(limit) << "s; dropping the link");
+        _attempt_error = "handshake timed out";
         drop_link_(qb::io::down_reason::peer);
     }
 
@@ -1044,11 +1057,15 @@ private:
         auto judge = [&](bool ok, bool had_reply, std::string const &error) -> std::optional<attempt_outcome> {
             if (!*alive || epoch != _epoch)
                 return attempt_outcome::cancelled;
-            if (_live_handshake != id || !_link_open)
-                return attempt_outcome::transport_failed; // the link went away under the step
+            if (_live_handshake != id || !_link_open) {
+                if (_attempt_error.empty())
+                    _attempt_error = "disconnected"; // the link went away under the step (the deadline said its own)
+                return attempt_outcome::transport_failed;
+            }
             if (ok)
                 return std::nullopt;
             if (had_reply && is_transient_error_(error)) {
+                _attempt_error = error;
                 drop_link_(qb::io::down_reason::peer);
                 return attempt_outcome::transport_failed;
             }
@@ -1117,6 +1134,7 @@ private:
             return false; // a connection, a handshake or a run is in progress: it owns the state
         ++_epoch;
         _refusal.clear();
+        _attempt_error.clear();
         _stay_down = false;
         _state     = qb::io::connection_state::connecting;
         derived().on_lifecycle_start_();
@@ -1319,7 +1337,9 @@ public:
      * @brief Coroutine awaiter for async connection (`co_await connect()`): `true` once the client is ready.
      * @details Resolves when the connection's handshake is done -- `true`, the client `ready` -- or when the
      *          attempt failed, was refused, or was superseded by `disconnect()` -- `false`, the client `down`
-     *          (or owned by the call that superseded it). Resolves `false` at once when a connection, a
+     *          (or owned by the call that superseded it). A failed attempt leaves it `down` for the link's cause,
+     *          what it held and what is submitted after failing with `connect failed -- the attempt: ` and how
+     *          that attempt ended (Huly QB-1283). Resolves `false` at once when a connection, a
      *          handshake or a reconnection run is already in progress. Neither copyable nor movable: an
      *          awaiter's completion is its own, and a copy would settle the original's (QB-1000).
      */
@@ -1396,7 +1416,9 @@ public:
      *
      * Attempt 1 is immediate; between attempts the run sleeps the policy's `next_delay()` (jittered), and
      * calls `on_retry(attempt, next_delay)` first. A handshake the server refuses ends the run at once,
-     * `down` with `handshake_refused`; a spent policy ends it `down` with `retries_exhausted`. Resolves
+     * `down` with `handshake_refused`; a spent policy ends it `down` with `retries_exhausted`, held and later
+     * work failing with `reconnection attempts exhausted -- the last attempt: ` and how that attempt ended
+     * (Huly QB-1283). Resolves
      * `false` at once when a connection, a handshake or a run is already in progress. Liveness-safe: if the
      * client is destroyed while suspended, the task exits cleanly without touching `*this`.
      *
