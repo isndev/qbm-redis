@@ -181,7 +181,7 @@ public:
      * The buffered bytes are always one run, decoded where they are: no parse moves them, so replies buffered together
      * cost the same drained one parse() at a time or by @ref parse_all(). On @c INCOMPLETE_DATA nothing is consumed
      * and what is decoded of the value is kept: the next call decodes only the bytes after it. It frees and allocates
-     * no storage: a view @ref unparsed_data() gave outlives it, and the next @ref feed() decides the storage.
+     * no storage: a view @ref unparsed_data() gave stays valid until the next @ref feed(), or compact() of held bytes.
      *
      * @return The parsed @ref Value on success; a @ref ParseError with @c INCOMPLETE_DATA if more bytes are required;
      *         or a @ref ParseError with another code on a protocol error.
@@ -281,7 +281,7 @@ public:
         return true;
     }
 
-    /** @brief @return Every byte buffered and not consumed, one run, valid until a call that is not `const`. */
+    /** @brief @return Every byte buffered, one run: valid until the next feed(), or compact() of held bytes. */
     [[nodiscard]] std::span<const char>
     unparsed_data() const {
         return _buffer.readable_span();

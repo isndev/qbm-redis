@@ -146,14 +146,15 @@ All notable changes to the qbm-redis module are documented here. The format is b
   measure, at least the floor; if that allocation fails, the storage is kept and the append goes on. The floor is the
   capacity asked of the constructor, at least `DEFAULT_CAPACITY`: no replacement goes below it, so a buffer
   constructed with 1 MiB takes 1 000 appends of 1 KiB in its one storage, and a move takes the floor with the storage
-  (the source keeps its own). A storage grown for a reply stays through ten
-  decisions without it, so a large reply that comes back among small ones finds it; a need that stays low brings it
-  down in steps to `DEFAULT_CAPACITY`, after a 4 MiB reply within fifty small replies each read alone. Nothing else
-  allocates or frees
-  storage: `consume()`, `reset()`, `compact()`, `parse()`, `parse_all()` and `has_complete_value()` move cursors, and
-  `compact()` of a buffer that holds bytes moves every one of them at each call. A view of the buffered bytes --
-  `readable_span()`, `RespParser::unparsed_data()` -- stays valid until the next append, or a `compact()` of a buffer
-  that holds bytes. `readable_span()` returns every buffered byte and `readable_span_second()` an empty span;
+  (the source keeps its own). A storage grown for a reply stays through ten decisions without it, so a large reply
+  that comes back among small ones finds it; a need that stays low brings it down in steps, never below the floor,
+  and a storage above the floor stays only while it is less than eight times the measure. Nothing else allocates or
+  frees storage: `consume()`, `reset()`, `compact()`, `parse()`, `parse_all()` and `has_complete_value()` move
+  cursors, and `compact()` of a buffer that holds bytes moves every one of them at each call. A view of the buffered
+  bytes -- `readable_span()`, `RespParser::unparsed_data()` -- stays valid until the next append, or a `compact()` of a
+  buffer that holds bytes: an append can move or free what a view named whatever `available()` says, since one the
+  tail cannot take brings the unread bytes back to the start or replaces the storage. `readable_span()` returns every
+  buffered byte and `readable_span_second()` an empty span;
   `parse()` and `parse_all()` no longer call `compact()`. `append()` takes no byte of the buffer's own storage, which
   it may move or free before it copies it, and `RespParser::feed()` none of what `unparsed_data()` shows: a build with
   assertions refuses it.

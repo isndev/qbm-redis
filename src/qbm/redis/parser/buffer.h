@@ -215,7 +215,8 @@ public:
 
     /**
      * @brief Every readable byte, as one contiguous run.
-     * @return A view over the unconsumed bytes (possibly empty), valid until the next call that is not `const`.
+     * @return A view over the unconsumed bytes (possibly empty), valid until the next append, or @ref compact of
+     *         a buffer that holds bytes: an append may move or free them, whatever @ref available said.
      */
     [[nodiscard]] std::span<const char>
     readable_span() const noexcept {
