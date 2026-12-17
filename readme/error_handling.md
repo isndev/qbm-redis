@@ -279,7 +279,7 @@ The streaming `RespParser` separates two failure modes precisely, because confla
 Its result-returning parse methods are templates with a default argument tied to the local `ParseResult<Value>` type.
 A C++20 and a C++23 translation unit therefore use distinct linker symbols while each keeps its own
 `qb::expected` representation. Calls such as `parser.parse()` and `parser::parse(data)` keep their spelling;
-code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1281`).
+code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1302`).
 
 - **`ViewBuffer::consume` saturates at the end.** A skip beyond the remaining bytes, including `SIZE_MAX`,
   never moves the cursor backwards; the byte count is bounded before the cursor advances.

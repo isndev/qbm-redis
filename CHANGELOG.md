@@ -157,8 +157,12 @@ All notable changes to the qbm-redis module are documented here. The format is b
   payload's declared length, how far a line was searched for its CRLF -- and `parse()` and `parse_all()` decode only
   the bytes a read brings: each element is built once, and a read costs in proportion to the bytes it brings, but the
   read that ends a reply in error, which frees what was built. What a reply holds between reads follows the bytes
-  that arrived, not the counts they declare. A reply whole in one read decodes as before; the values and the errors
-  are those of 3.3.0, found at the same byte. `qbm-redis-test-unit-resp-split-reply` holds it.
+  that arrived, not the counts they declare. An aggregate a read continues takes room, when its children's vector is
+  full, for the children that read's bytes can hold -- at most `MAX_AGGREGATE_RESERVE` more, at least twice what it
+  holds, never past the count it declared nor for that count alone --: a reply whose header arrives alone allocates
+  what it allocates whole in one read, and the reserve its header's read drops, as in 3.3.0. A reply whole in one read
+  decodes as before; the values and the errors are those of 3.3.0, found at the same byte.
+  `qbm-redis-test-unit-resp-split-reply` holds it.
 
 - **A moved `RespParser` continues the reply its source held, and the source starts anew (Huly QB-1284).** The move
   constructor and the move assignment take the configuration, the buffered bytes and all that is decoded of a reply

@@ -954,7 +954,7 @@ private:
         }
         while (!done || !_stack.empty()) {
             if (done) {
-                if (!take_child(_stack.back(), std::move(*done))) {
+                if (!take_child(_stack.back(), std::move(*done), view.remaining())) {
                     done.reset();
                     continue;
                 }
@@ -1129,18 +1129,39 @@ private:
         _held = true;
     }
 
-    // Hands a decoded child to an open aggregate; true once the aggregate has every child.
+    /// The fewest bytes a value takes on the wire (`+\r\n`, `_\r\n`): the children a run of bytes can hold, at most.
+    static constexpr size_t MIN_VALUE_BYTES = 3;
+
+    // Room in a kept aggregate's full vector for the child it takes, `owed` with it still to come: for the `fit` more
+    // children the bytes after it can hold too -- never for the declared count alone --, at most
+    // MAX_AGGREGATE_RESERVE of them, and at least twice what it holds, as the vector's own growth would give; never past
+    // the declared count. A reply whose header arrived alone so reserves once for what the next read brings.
+    template <typename Children>
+    static void
+    room_for(Children &children, size_t owed, size_t fit) {
+        if (children.size() < children.capacity()) [[likely]]
+            return;
+        const size_t by_bytes = std::min({owed, 1 + fit, MAX_AGGREGATE_RESERVE});
+        children.reserve(children.size() + std::max(by_bytes, std::min(children.size(), owed)));
+    }
+
+    // Hands a decoded child to an open aggregate, `readable` bytes left after it to decode; true once the aggregate has
+    // every child. A map owes its entries' keys and values (2 a pair), an attribute those and the value it decorates.
     static bool
-    take_child(Frame &frame, Value &&child) {
+    take_child(Frame &frame, Value &&child, size_t readable) {
         auto owned = std::make_unique<Value>(std::move(child));
         if (frame.type == type_id::MAP || (frame.type == type_id::ATTRIBUTE && frame.owed > 1)) {
-            if (frame.pending)
+            if (frame.pending) {
+                const size_t entries = frame.type == type_id::MAP ? (frame.owed + 1) / 2 : frame.owed / 2; // this one's included
+                room_for(frame.entries, entries, readable / (2 * MIN_VALUE_BYTES));
                 frame.entries.emplace_back(std::move(frame.pending), std::move(owned));
-            else
+            } else {
                 frame.pending = std::move(owned);
+            }
         } else if (frame.type == type_id::ATTRIBUTE) {
             frame.pending = std::move(owned); // the value the attribute decorates, after its entries
         } else {
+            room_for(frame.elements, frame.owed, readable / MIN_VALUE_BYTES);
             frame.elements.push_back(std::move(owned));
         }
         return --frame.owed == 0;

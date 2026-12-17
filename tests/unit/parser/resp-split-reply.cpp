@@ -13,9 +13,11 @@
  *     returns. A reply of E elements costs E + 1 at every read size; the count is checked after every read, so a
  *     read that decodes again what an earlier read decoded fails at that read. A standard library whose vector
  *     growth allocates exactly `sizeof(Value)` bytes on the way -- MSVC's, growing by half, at 9 slots of 8 bytes, 72
- *     bytes -- adds one such allocation per aggregate that grows that far while its reply arrives in pieces: the case
- *     measures that growth in its own binary first and allows one per such aggregate, and only there (libstdc++ and
- *     libc++ double a vector's capacity: no allowance, the count stays exact).
+ *     bytes -- could add one such allocation per aggregate filled one push at a time: the case measures that growth in
+ *     its own binary first and allows one per such aggregate, and only there (libstdc++ and libc++ double a vector's
+ *     capacity: no allowance). No vector of the parser starts so: an aggregate decoded whole is reserved for its count
+ *     (up to MAX_AGGREGATE_RESERVE), one its reads continue takes room for the children the bytes can hold (room_for
+ *     in parser.h), and MSVC 19.51 builds exactly E + 1 as well.
  *   - Bytes read again. A case writes into the bytes the parser holds -- its own, non-const storage, which
  *     `unparsed_data()` shows -- what would change the answer of a decode that read them again: a CRLF inside a line
  *     an earlier read searched, another digit in a bulk's length line an earlier read decoded, an invalid type byte
@@ -1432,6 +1434,178 @@ TEST(HeldMemory, AReserveMoreThanTwiceWhatItHoldsIsReplaced) {
     const std::size_t replaced = held(61), kept = held(60);
     std::printf("[ held     ] 30 children of *61 hold %zu bytes, of *60 %zu\n", replaced, kept);
     EXPECT_LT(replaced, kept);
+}
+
+/// The children an aggregate value holds room for, and holds.
+std::pair<std::size_t, std::size_t>
+children_room(const Value &value) {
+    if (value.is_map())
+        return {value.as_map().entries.capacity(), value.as_map().entries.size()};
+    if (value.is_array())
+        return {value.as_array().elements.capacity(), value.as_array().elements.size()};
+    if (value.is_attribute())
+        return {value.as_attribute().data.entries.capacity(), value.as_attribute().data.entries.size()};
+    return {0, 0};
+}
+
+/// The allocations one reply makes through the given reads, parse_all() after each; the value it gives, through `out`.
+std::size_t
+allocations_of_reply(RespParser &parser, const std::vector<std::string> &reads, std::optional<Value> &out) {
+    std::vector<Value> values;
+    values.reserve(2); // allocated before the count starts: the count is the parser's alone
+    std::size_t counted = 0;
+    {
+        CountScope scope(1);
+        for (const auto &read : reads) {
+            EXPECT_TRUE(parser.feed(read));
+            for (auto &value : parser.parse_all())
+                values.push_back(std::move(value));
+        }
+        counted = CountScope::at_least();
+    }
+    EXPECT_FALSE(parser.has_error());
+    EXPECT_EQ(values.size(), 1u);
+    if (!values.empty())
+        out.emplace(std::move(values.front()));
+    return counted;
+}
+
+// An aggregate whose header arrives alone, its children in the next read, allocates what the same reply whole in one
+// read allocates and one block more: the reserve the header's read makes for the declared count and drops, holding no
+// child (3.3.0 made it too). The read that continues it reserves room for the children its bytes can hold, once, as
+// the decode of a whole reply does: its children's vector does not grow one push at a time. Children one a read, it
+// grows at least twofold: at most two blocks more than the bits of its count. The room is never past the declared
+// count. *3, *20, *100 and *1000 of integers and of 8-byte bulks, %4 of keys and integers and of keys and bulks, |4 of
+// the same decorating a simple string: one parser each way, 200 replies, the last 100 counted one by one.
+TEST(HeldMemory, AnAggregateWhoseHeaderArrivesAloneAllocatesAsAWholeReplyAndOneBlock) {
+    if (!counter_is_live())
+        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
+                        "defines operator new): nothing can be counted";
+    struct Shape {
+        std::string              name;
+        std::size_t              count;
+        std::string              header;
+        std::vector<std::string> children; ///< the wire of each child, a map's keys and values each one
+    };
+    std::vector<Shape> shapes;
+    for (const bool bulks : {false, true}) {
+        auto child = [bulks](std::size_t i) {
+            return bulks ? "$8\r\nvalue" + std::to_string(100 + i % 900) + "\r\n" : ":" + std::to_string(i) + "\r\n";
+        };
+        for (const std::size_t count : {3, 20, 100, 1000}) {
+            Shape shape{"*" + std::to_string(count) + (bulks ? " of bulks" : " of integers"), count, "*" + std::to_string(count) + "\r\n", {}};
+            for (std::size_t i = 0; i < count; ++i)
+                shape.children.push_back(child(i));
+            shapes.push_back(std::move(shape));
+        }
+        for (const char type : {type_id::MAP, type_id::ATTRIBUTE}) {
+            Shape map{std::string(1, type) + (bulks ? "4 of keys and bulks" : "4 of keys and integers"), 4, std::string(1, type) + "4\r\n", {}};
+            for (std::size_t i = 0; i < 4; ++i) {
+                map.children.push_back("+k" + std::to_string(i) + "\r\n");
+                map.children.push_back(child(i));
+            }
+            if (type == type_id::ATTRIBUTE)
+                map.children.push_back("+decorated\r\n");
+            shapes.push_back(std::move(map));
+        }
+    }
+    for (const auto &shape : shapes) {
+        SCOPED_TRACE(shape.name);
+        std::string all;
+        for (const auto &child : shape.children)
+            all += child;
+        const std::vector<std::string> whole{shape.header + all}, split{shape.header, all};
+        std::vector<std::string>       one_a_read{shape.header};
+        one_a_read.insert(one_a_read.end(), shape.children.begin(), shape.children.end());
+        std::size_t                     most[3]{}, room[3]{};
+        const std::vector<std::string> *ways[3] = {&whole, &split, &one_a_read};
+        for (int way = 0; way < 3; ++way) {
+            RespParser parser;
+            for (int reply = 0; reply < 200; ++reply) {
+                std::optional<Value> value;
+                const std::size_t    allocations = allocations_of_reply(parser, *ways[way], value);
+                ASSERT_TRUE(value.has_value());
+                if (reply >= 100) {
+                    most[way] = std::max(most[way], allocations);
+                    room[way] = std::max(room[way], children_room(*value).first);
+                }
+            }
+        }
+        std::printf("[ allocs   ] %-22s whole %4zu, header then children %4zu, children one a read %4zu allocations; room for %zu, "
+                    "%zu, %zu children\n",
+                    shape.name.c_str(), most[0], most[1], most[2], room[0], room[1], room[2]);
+        EXPECT_LE(most[1], most[0] + 1) << "the read after the header grew the children's vector";
+        std::size_t bits = 0;
+        for (std::size_t n = shape.count; n != 0; n >>= 1)
+            ++bits;
+        EXPECT_LE(most[2], most[0] + 2 + bits) << "children one a read: a vector that does not grow at least twofold";
+        for (int way = 1; way < 3; ++way) {
+            EXPECT_LE(room[way], shape.count) << "room past the declared count";
+        }
+    }
+}
+
+// A resumed aggregate reserves room for the children the bytes that arrived can hold -- each child takes three bytes at
+// least -- and never for its declared count alone, nor for more than MAX_AGGREGATE_RESERVE at once. After a
+// header alone, a read of one child, of five children, of one child before a 30 000-byte bulk, of a map's five entries:
+// what the read leaves held is its children, and room for them and for the children (entries) the bytes after the
+// first can hold, at most MAX_AGGREGATE_RESERVE; the five children, or entries, take one block of room.
+TEST(HeldMemory, AResumedAggregateReservesForTheBytesThatArrivedNotForItsCount) {
+    if (!counter_is_live())
+        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
+                        "defines operator new): nothing can be counted";
+    const std::string bulk = bulk_of(30000);
+    struct Read {
+        const char *name;
+        std::string header, read;
+        std::size_t children, after_first, payload; ///< after_first: the bytes after the first child (a map: entry)
+        bool        entries = false;                ///< a map's: room per entry, two children of three bytes at least
+    };
+    const Read reads[] = {
+        {"a million declared, one child", "*1000000\r\n", ":1\r\n", 1, 0, 0},
+        {"a thousand declared, five children", "*1000\r\n", ":1\r\n:2\r\n:3\r\n:4\r\n:5\r\n", 5, 16, 0},
+        {"a hundred thousand declared, one child then a 30 000-byte bulk", "*100000\r\n", "+\r\n" + bulk, 2, bulk.size(), 30000},
+        {"a map of 500 declared, five entries", "%500\r\n", "+k\r\n:1\r\n+k\r\n:2\r\n+k\r\n:3\r\n+k\r\n:4\r\n+k\r\n:5\r\n", 10, 32, 0, true},
+    };
+    for (const auto &r : reads) {
+        SCOPED_TRACE(r.name);
+        RespParser parser;
+        ASSERT_TRUE(parser.feed(r.header));
+        ASSERT_TRUE(parser.parse_all().empty());
+        ASSERT_TRUE(parser.feed(r.read));
+        const std::size_t before      = g_live.load(std::memory_order_relaxed);
+        std::size_t       allocations = 0;
+        {
+            CountScope scope(1);
+            ASSERT_TRUE(parser.parse_all().empty());
+            allocations = CountScope::at_least();
+        }
+        const std::size_t held = g_live.load(std::memory_order_relaxed) - before;
+        ASSERT_EQ(parser.state(), State::PARSING_AGGREGATE);
+        std::size_t payload = 0; // what this standard library allocates for a string of the payload's bytes
+        if (r.payload != 0) {
+            const std::size_t          live = g_live.load(std::memory_order_relaxed);
+            std::optional<std::string> copy(std::in_place, std::string_view(bulk).substr(bulk.size() - 2 - r.payload, r.payload));
+            payload = g_live.load(std::memory_order_relaxed) - live;
+        }
+        const std::size_t room = std::min(1 + r.after_first / (r.entries ? 6 : 3), MAX_AGGREGATE_RESERVE);
+        std::size_t       room_bytes; // what this standard library allocates for that room (MSVC adds to a large block)
+        {
+            const std::size_t                                                      live = g_live.load(std::memory_order_relaxed);
+            std::vector<std::unique_ptr<Value>>                                    children;
+            std::vector<std::pair<std::unique_ptr<Value>, std::unique_ptr<Value>>> pairs;
+            if (r.entries) {
+                pairs.reserve(room);
+            } else {
+                children.reserve(room);
+            }
+            room_bytes = g_live.load(std::memory_order_relaxed) - live;
+        }
+        const std::size_t bound = r.children * sizeof(Value) + payload + room_bytes;
+        std::printf("[ held     ] %s: %zu bytes held after the read (at most %zu), %zu allocations\n", r.name, held, bound, allocations);
+        EXPECT_LE(held, bound);
+        EXPECT_LE(allocations, r.children + (r.payload ? 1 : 0) + 1) << "the children's room in one block";
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
