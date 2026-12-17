@@ -81,8 +81,9 @@ std::atomic<bool>        g_counting{false};
 std::atomic<std::size_t> g_value_sized{0}; // allocations of exactly sizeof(Value) bytes
 std::atomic<std::size_t> g_at_least{0};    // allocations of at least g_at_least_size bytes
 std::atomic<std::size_t> g_at_least_size{~std::size_t{0}};
-std::atomic<long>        g_throw_at{0}; // the n-th allocation from now throws std::bad_alloc; 0: none
-std::atomic<std::size_t> g_live{0};     // bytes the non-aligned forms hold now (0 where the replacement is compiled out)
+std::atomic<long>        g_throw_at{0};    // the n-th allocation from now throws std::bad_alloc; 0: none
+std::atomic<std::size_t> g_live{0};        // bytes the non-aligned forms hold now (0 where the replacement is compiled out)
+std::atomic<std::size_t> g_bookkeeping{0}; // blocks of the standard library's own bookkeeping, never counted above
 
 /// Counts from its construction to its destruction.
 struct CountScope {
@@ -90,6 +91,7 @@ struct CountScope {
         g_value_sized.store(0, std::memory_order_relaxed);
         g_at_least.store(0, std::memory_order_relaxed);
         g_at_least_size.store(at_least, std::memory_order_relaxed);
+        g_bookkeeping.store(0, std::memory_order_relaxed);
         g_counting.store(true, std::memory_order_relaxed);
     }
     ~CountScope() {
@@ -105,13 +107,17 @@ struct CountScope {
     at_least() {
         return g_at_least.load(std::memory_order_relaxed);
     }
+    [[nodiscard]] static std::size_t
+    bookkeeping() {
+        return g_bookkeeping.load(std::memory_order_relaxed);
+    }
 };
 } // namespace
 
-// The replacement is the one resp-aggregate-reserve.cpp carries, for the same reasons: ThreadSanitizer's and
-// MemorySanitizer's runtimes (and clang's DataFlowSanitizer and LeakSanitizer alone) define every form strongly,
-// so a definition here does not link on Linux; and the set must be complete, every allocating form paired with
-// its own release.
+// The replacement is the one resp-aggregate-reserve.cpp carries -- this one also sets apart the blocks of the library's
+// bookkeeping, below -- for the same reasons: ThreadSanitizer's and MemorySanitizer's runtimes (and clang's
+// DataFlowSanitizer and LeakSanitizer alone) define every form strongly, so a definition here does not link on Linux;
+// and the set must be complete, every allocating form paired with its own release.
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
 #define QB_TEST_TSAN_ACTIVE 1
@@ -130,8 +136,54 @@ struct CountScope {
 #define QB_TEST_TSAN_ACTIVE 0
 #endif
 
+// MSVC's debug standard library (_ITERATOR_DEBUG_LEVEL above 0) gives every container and string a block of its own, a
+// std::_Container_proxy, allocated by its construction and by each of its moves -- noexcept moves. That block is the
+// library's bookkeeping, not what the code under test allocates, and a release library allocates none: it is not
+// counted, not held, and never made to fail (failed, it terminates inside the noexcept move, whatever the code around
+// it does). A block is one when std::allocator<std::_Container_proxy>::allocate() asked for it: the return address in
+// that function is learned once, from a proxy this file allocates, and looked for on the stack of every block of the
+// proxy's size -- a block of that size the code asks for itself (the room of two children, of one map entry) counts.
+#if defined(_MSVC_STL_VERSION) && _ITERATOR_DEBUG_LEVEL > 0 && (defined(_M_X64) || defined(_M_ARM64))
+#define QB_TEST_LIBRARY_BOOKKEEPING 1
+#else
+#define QB_TEST_LIBRARY_BOOKKEEPING 0
+#endif
+
 #if !QB_TEST_TSAN_ACTIVE
 namespace {
+#if QB_TEST_LIBRARY_BOOKKEEPING
+constexpr std::size_t PROXY_SIZE   = sizeof(std::_Container_proxy);
+constexpr USHORT      PROXY_FRAMES = 12; // this file's frames, operator new's, the allocator's, and its caller's
+std::atomic<bool>     g_learning{false};
+void                 *g_learned[PROXY_FRAMES]{};
+USHORT                g_learned_frames = 0;
+void                 *g_proxy_return   = nullptr; // the return address in std::allocator<_Container_proxy>::allocate()
+
+inline bool
+is_library_bookkeeping(std::size_t n) noexcept {
+    if (n != PROXY_SIZE)
+        return false;
+    if (g_learning.load(std::memory_order_relaxed)) {
+        g_learned_frames = CaptureStackBackTrace(0, PROXY_FRAMES, g_learned, nullptr);
+        return false;
+    }
+    if (g_proxy_return == nullptr)
+        return false;
+    void        *frames[PROXY_FRAMES];
+    const USHORT count = CaptureStackBackTrace(0, PROXY_FRAMES, frames, nullptr);
+    for (USHORT i = 0; i < count; ++i) {
+        if (frames[i] == g_proxy_return)
+            return true;
+    }
+    return false;
+}
+#else
+inline bool
+is_library_bookkeeping(std::size_t) noexcept {
+    return false;
+}
+#endif
+
 inline void
 note_allocation(std::size_t n) noexcept {
     if (!g_counting.load(std::memory_order_relaxed))
@@ -142,16 +194,25 @@ note_allocation(std::size_t n) noexcept {
         g_at_least.fetch_add(1, std::memory_order_relaxed);
 }
 
-// A size header before each block (16 bytes, the default new alignment) gives what a block holds when it is released.
+// A size header before each block (16 bytes, the default new alignment) gives what a block holds when it is released:
+// nothing for the library's bookkeeping, which is not held.
 inline void *
-counted_alloc_nothrow(std::size_t n) noexcept {
-    note_allocation(n);
+stored_alloc(std::size_t n, bool bookkeeping) noexcept {
+    if (!bookkeeping)
+        note_allocation(n);
+    else if (g_counting.load(std::memory_order_relaxed))
+        g_bookkeeping.fetch_add(1, std::memory_order_relaxed);
     auto *block = static_cast<std::size_t *>(std::malloc(n + 16));
     if (!block)
         return nullptr;
-    *block = n;
-    g_live.fetch_add(n, std::memory_order_relaxed);
+    *block = bookkeeping ? 0 : n;
+    g_live.fetch_add(*block, std::memory_order_relaxed);
     return reinterpret_cast<char *>(block) + 16;
+}
+
+inline void *
+counted_alloc_nothrow(std::size_t n) noexcept {
+    return stored_alloc(n, is_library_bookkeeping(n));
 }
 
 inline void
@@ -165,9 +226,10 @@ counted_free(void *p) noexcept {
 
 inline void *
 counted_alloc(std::size_t n) {
-    if (g_throw_at.load(std::memory_order_relaxed) > 0 && g_throw_at.fetch_sub(1, std::memory_order_relaxed) == 1)
+    const bool bookkeeping = is_library_bookkeeping(n);
+    if (!bookkeeping && g_throw_at.load(std::memory_order_relaxed) > 0 && g_throw_at.fetch_sub(1, std::memory_order_relaxed) == 1)
         throw std::bad_alloc(); // the allocation a case made fail
-    void *p = counted_alloc_nothrow(n);
+    void *p = stored_alloc(n, bookkeeping);
     if (!p)
         throw std::bad_alloc();
     return p;
@@ -290,6 +352,31 @@ void
 operator delete[](void *p, std::align_val_t, const std::nothrow_t &) noexcept {
     aligned_storage_free(p);
 }
+
+#if QB_TEST_LIBRARY_BOOKKEEPING
+namespace {
+// A proxy allocated here: on its block's stack, the frame below this function's is allocate()'s.
+__declspec(noinline) void *
+learn_proxy_return() {
+    void *self[1];
+    CaptureStackBackTrace(0, 1, self, nullptr); // an address in this function
+    DWORD64                               base = 0;
+    const auto                           *me   = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(self[0]), &base, nullptr);
+    std::allocator<std::_Container_proxy> allocator;
+    g_learning.store(true, std::memory_order_relaxed);
+    std::_Container_proxy *proxy = allocator.allocate(1);
+    g_learning.store(false, std::memory_order_relaxed);
+    allocator.deallocate(proxy, 1);
+    for (USHORT i = 1; me != nullptr && i < g_learned_frames; ++i) {
+        DWORD64 frame_base = 0;
+        if (RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(g_learned[i]), &frame_base, nullptr) == me)
+            return g_learned[i - 1];
+    }
+    return nullptr;
+}
+const bool g_proxy_learned = (g_proxy_return = learn_proxy_return()) != nullptr;
+} // namespace
+#endif
 #endif // !QB_TEST_TSAN_ACTIVE
 
 namespace {
@@ -559,6 +646,39 @@ INSTANTIATE_TEST_SUITE_P(ReadSizes, EachElementIsBuiltOnce,
                                                               std::size_t{0}),
                                             ::testing::Values(Drive::parse_all, Drive::parse_each, Drive::has_complete_value_then_parse_all)),
                          read_size_case_name);
+
+// The counter counts the blocks the code asks for and only those: an empty std::string is no allocation, a vector's
+// room for two children one, whichever the standard library -- MSVC's debug library gives the string a block of its
+// own bookkeeping, of the size of that room, and the counter sees it as the library's, not as the code's.
+TEST(Counter, CountsTheBlocksTheCodeAsksForNotTheLibrarysBookkeeping) {
+    if (!counter_is_live())
+        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
+                        "defines operator new): nothing can be counted";
+    std::size_t empty_string = 0, its_bookkeeping = 0, two_children = 0, their_bookkeeping = 0;
+    {
+        CountScope        scope(1);
+        const std::string empty;
+        empty_string    = CountScope::at_least();
+        its_bookkeeping = CountScope::bookkeeping();
+    }
+    {
+        std::vector<std::unique_ptr<Value>> room;
+        CountScope                          scope(1);
+        room.reserve(2);
+        two_children      = CountScope::at_least();
+        their_bookkeeping = CountScope::bookkeeping();
+    }
+    EXPECT_EQ(empty_string, 0u);
+    EXPECT_EQ(two_children, 1u);
+    EXPECT_EQ(their_bookkeeping, 0u);
+#if QB_TEST_LIBRARY_BOOKKEEPING
+    EXPECT_TRUE(g_proxy_learned) << "where the library allocates its bookkeeping was not found";
+    EXPECT_EQ(its_bookkeeping, 1u) << "the string's bookkeeping block was not seen as the library's";
+    EXPECT_EQ(2 * sizeof(std::unique_ptr<Value>), PROXY_SIZE) << "the room is not of the bookkeeping block's size";
+#else
+    EXPECT_EQ(its_bookkeeping, 0u);
+#endif
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The bytes an earlier read decoded or searched are not read again.
@@ -2152,8 +2272,9 @@ TEST(ProtocolErrorBetweenReads, HasCompleteValueAnswersOnceTheBytesHoldTheError)
 
 // What has_complete_value() finds -- here the protocol error -- is what the next parse() or parse_all() hands out,
 // without decoding it again: an array declaring 10 001 elements, 10 000 of them in 1 448-byte reads, then `:x` in its
-// own read. The read that brings the error, asked first (twice), makes at most 8 allocations; parse() returns the
-// error and state() reads READY, parse_all() faults on it and state() reads FAULT; the question faults nothing.
+// own read. The read that brings the error, asked first (twice), allocates no more than the same read decodes once in
+// a parser given the same reads and not asked; parse() returns the error and state() reads READY, parse_all() faults
+// on it and state() reads FAULT; the question faults nothing.
 TEST(ProtocolErrorBetweenReads, AnErrorTheQuestionFoundIsHandedOutWithoutASecondDecode) {
     if (!counter_is_live())
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
@@ -2163,11 +2284,28 @@ TEST(ProtocolErrorBetweenReads, AnErrorTheQuestionFoundIsHandedOutWithoutASecond
         wire += ":1\r\n";
     for (const bool all : {false, true}) {
         SCOPED_TRACE(all ? "parse_all()" : "parse()");
-        RespParser parser;
+        RespParser parser, not_asked;
         for (std::size_t at = 0; at < wire.size(); at += 1448) {
-            ASSERT_TRUE(parser.feed(std::string_view(wire).substr(at, 1448)));
-            ASSERT_TRUE(parser.parse_all().empty());
+            for (RespParser *each : {&parser, &not_asked}) {
+                ASSERT_TRUE(each->feed(std::string_view(wire).substr(at, 1448)));
+                ASSERT_TRUE(each->parse_all().empty());
+            }
         }
+        std::size_t once = 0; // the read decoded once
+        {
+            CountScope scope(1);
+            ASSERT_TRUE(not_asked.feed(":x\r\n"));
+            if (all) {
+                EXPECT_TRUE(not_asked.parse_all().empty());
+                EXPECT_TRUE(not_asked.has_error());
+            } else {
+                const auto error = not_asked.parse();
+                ASSERT_FALSE(error.has_value());
+                EXPECT_EQ(error.error().code(), ParseErrorCode::INVALID_INTEGER);
+            }
+            once = CountScope::at_least();
+        }
+        ASSERT_GT(once, 0u) << "a decode of the error that allocates nothing: a second one would not be seen";
         std::size_t allocations = 0;
         {
             CountScope scope(1);
@@ -2188,9 +2326,10 @@ TEST(ProtocolErrorBetweenReads, AnErrorTheQuestionFoundIsHandedOutWithoutASecond
             }
             allocations = CountScope::at_least();
         }
-        std::printf("[ error    ] the read that brings the error, asked first, then %s: %zu allocations\n", all ? "parse_all()" : "parse()",
-                    allocations);
-        EXPECT_LE(allocations, 8u);
+        std::printf("[ error    ] the read that brings the error, asked first, then %s: %zu allocations; decoded once, not "
+                    "asked: %zu\n",
+                    all ? "parse_all()" : "parse()", allocations, once);
+        EXPECT_LE(allocations, once) << "the error the question found was decoded again";
     }
 }
 
