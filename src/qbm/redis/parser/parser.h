@@ -180,8 +180,8 @@ public:
      *
      * The buffered bytes are always one run, decoded where they are: no parse moves them, so replies buffered together
      * cost the same drained one parse() at a time or by @ref parse_all(). On @c INCOMPLETE_DATA nothing is consumed
-     * and what is decoded of the value is kept: the next call decodes only the bytes after it. Once every buffered
-     * byte is consumed the buffer gives storage larger than its default back: no call to @ref compact() is needed.
+     * and what is decoded of the value is kept: the next call decodes only the bytes after it. It frees and allocates
+     * no storage: a view @ref unparsed_data() gave outlives it, and the next @ref feed() decides the storage.
      *
      * @return The parsed @ref Value on success; a @ref ParseError with @c INCOMPLETE_DATA if more bytes are required;
      *         or a @ref ParseError with another code on a protocol error.
@@ -204,9 +204,9 @@ public:
      * the bytes that follow, so each element is decoded once however many reads carry it. Any other error code is a
      * fatal protocol error: the parser is faulted (see @ref has_error) so the driver tears the connection down instead
      * of spinning on the same corrupt byte forever. This holds for every RESP type, nested arrays, maps, sets, pushes
-     * and attributes included. Once every buffered byte is consumed the buffer gives storage larger than its default
-     * back: no call to @ref compact() is needed. Only @ref feed() moves buffered bytes, to make room for a read; below
-     * InputBuffer::MAX_CAPACITY the bytes it moves stay under twice the bytes fed.
+     * and attributes included. It frees and allocates no storage, as parse(). @ref feed() moves buffered bytes to make
+     * room for a read -- below InputBuffer::MAX_CAPACITY under twice the bytes fed --, and @ref compact() of a buffer
+     * that holds bytes moves every one of them at each call; this call moves none.
      *
      * @return The values decoded in this call (possibly empty); trailing
      *         incomplete bytes remain buffered for a later call.
@@ -287,7 +287,7 @@ public:
         return _buffer.readable_span();
     }
 
-    /** @brief InputBuffer::compact(): the bytes to the front; an empty buffer gives storage past the default back. */
+    /** @brief InputBuffer::compact(): every buffered byte to the front, at each call; the storage stays. */
     void
     compact() {
         _buffer.compact();

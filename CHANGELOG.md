@@ -120,9 +120,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
   that `has_complete_value()` decoded and the next `parse()` or `parse_all()` hands out. A program that read
   `is_ready()` as "not faulted" reads `!has_error()`.
 
-- **`RespParser::has_complete_value()` keeps what it finds (Huly QB-1284).** It continues the decode that `parse()`
-  and `parse_all()` continue, and what it finds -- a complete value or the protocol error -- is what they hand out
-  next: asking before each read costs no second decode.
+- **`RespParser::has_complete_value()` keeps what it finds, and answers `true` when the next `parse()` has an answer
+  (Huly QB-1284).** It continues the decode that `parse()` and `parse_all()` continue, and what it finds -- a complete
+  value or the protocol error -- is what they hand out next: asking before each read costs no second decode. It
+  answers `true` once the buffered bytes hold a complete value or a protocol error -- the next `parse()` returns the
+  error, `parse_all()` faults on it -- and asking faults nothing.
 
 - **The parser's buffer holds at most `InputBuffer::MAX_CAPACITY` bytes (Huly QB-1284).** `InputBuffer`'s storage
   grows up to `MAX_CAPACITY` (512 MiB) and no further: a request that fits is granted and one that would take the
@@ -131,15 +133,20 @@ All notable changes to the qbm-redis module are documented here. The format is b
   line, with the `BUFFER_OVERFLOW` a payload past `max_bulk_size` gets. A buffer constructed past `MAX_CAPACITY`
   holds `MAX_CAPACITY`.
 
-- **`InputBuffer` keeps the buffered bytes in one contiguous run (Huly QB-1284).** When the storage's tail cannot
-  take a read, `append()` moves the unread bytes to the front in place if they and the read fill at most half the
-  storage, else it grows the storage to twice what they and the read need; either way as many bytes as it moved fit
-  behind them before the next move, so below `MAX_CAPACITY` the bytes moved stay under twice the bytes appended.
-  `readable_span()` returns every buffered byte and `readable_span_second()` an empty span;
-  `RespParser::unparsed_data()` shows every buffered byte, and a view of them stays valid until a call that is not
-  `const` (`has_complete_value()` moves none). `parse()` and `parse_all()` move no byte and no longer call
-  `compact()`: once every buffered byte is consumed, and on `reset()` or `compact()` of an empty buffer, the buffer
-  gives storage larger than `DEFAULT_CAPACITY` back, a storage it was constructed with included.
+- **`InputBuffer` keeps the buffered bytes in one contiguous run, and decides its storage at an append (Huly
+  QB-1284).** When the storage's tail cannot take a read, `append()` moves the unread bytes to the front in place if
+  they and the read fill at most half the storage, else it grows the storage to twice what they and the read need:
+  right after a growth the storage is at most the larger of `DEFAULT_CAPACITY` and twice the bytes held, the read and
+  one byte. Either way as many bytes as it moved fit behind them before the next move, so below `MAX_CAPACITY` the
+  bytes `append()` moves stay under twice the bytes appended. There, and when an append finds the buffer empty over
+  storage larger than `DEFAULT_CAPACITY`, a storage that held at most an eighth of itself since the last such
+  decision is replaced by twice what it held, at least `DEFAULT_CAPACITY` -- the storage a buffer was constructed with
+  included --; if that allocation fails, the storage is kept and the append goes on. Nothing else allocates or frees
+  storage: `consume()`, `reset()`, `compact()`, `parse()`, `parse_all()` and `has_complete_value()` move cursors, and
+  `compact()` of a buffer that holds bytes moves every one of them at each call. A view of the buffered bytes --
+  `readable_span()`, `RespParser::unparsed_data()` -- stays valid until the next append, or a `compact()` of a buffer
+  that holds bytes. `readable_span()` returns every buffered byte and `readable_span_second()` an empty span;
+  `parse()` and `parse_all()` no longer call `compact()`.
 
 - **`RespParser` continues a reply that arrives in several reads where the last read left it (Huly QB-1284).**
   Between reads it keeps what it decoded of a reply -- the aggregates it opened with the elements they hold, a bulk
@@ -148,10 +155,6 @@ All notable changes to the qbm-redis module are documented here. The format is b
   read that ends a reply in error, which frees what was built. What a reply holds between reads follows the bytes
   that arrived, not the counts they declare. A reply whole in one read decodes as before; the values and the errors
   are those of 3.3.0, found at the same byte. `qbm-redis-test-unit-resp-split-reply` holds it.
-
-- **`has_complete_value()` answers `true` when the next `parse()` has an answer (Huly QB-1284).** It answers `true`
-  once the buffered bytes hold a complete value or a protocol error -- the next `parse()` returns the error,
-  `parse_all()` faults on it -- and asking faults nothing.
 
 - **`parse_all()` releases a call's bytes once every value of the call is in its result (Huly QB-1284).** An
   exception thrown while it hands the values out -- a `std::bad_alloc` -- leaves them buffered, and the next call

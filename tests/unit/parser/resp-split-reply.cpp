@@ -937,11 +937,13 @@ TEST(HeldMemory, AWaitingByteIsMovedInPlaceAtMostOnce) {
     EXPECT_LT(big.grown, 2 * large.size());
 }
 
-// Once the buffer has emptied, the storage a reply larger than the default made is given back, by the buffer itself: a
-// 4 MiB bulk in 1 448-byte reads, then 2 000 small replies, then a 20 KB bulk in 1 448-byte reads -- through parse(),
-// through parse_all(), and through parse_all() with a compact() after each read that gave a value.
-// After each, every value destroyed, the parser holds its default storage and no more than 1 KiB besides.
-TEST(HeldMemory, AnEmptiedBufferGivesALargeReplysStorageBack) {
+// The storage is decided by the appends only. A 4 MiB bulk in 1 448-byte reads, then 2 000 small replies, then a 20 KB
+// bulk in 1 448-byte reads -- through parse(), through parse_all(), and through parse_all() with a compact() after each
+// read that gave a value. The call that consumes the 4 MiB reply frees nothing: its storage is still held after it.
+// The first small read decides on what the buffer held since the last decision -- the 4 MiB reply -- and keeps it;
+// the second decides on what the first brought and gives it back: the parser then holds its default storage and no
+// more than 1 KiB besides, every value destroyed, and after the 20 KB reply at most twice what it needed.
+TEST(HeldMemory, ALargeReplysStorageGoesAtTheSecondReadAfterIt) {
     if (!counter_is_live())
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
@@ -951,7 +953,7 @@ TEST(HeldMemory, AnEmptiedBufferGivesALargeReplysStorageBack) {
     for (int mode = 0; mode < 3; ++mode) {
         SCOPED_TRACE(modes[mode]);
         const std::size_t before = g_live.load(std::memory_order_relaxed);
-        std::size_t       held[3]{};
+        std::size_t       held[5]{};
         {
             RespParser  parser;
             std::size_t values = 0;
@@ -970,18 +972,220 @@ TEST(HeldMemory, AnEmptiedBufferGivesALargeReplysStorageBack) {
             for (std::size_t at = 0; at < large.size(); at += 1448)
                 read(std::string_view(large).substr(at, 1448));
             held[0] = g_live.load(std::memory_order_relaxed) - before;
-            for (int i = 0; i < 2000; ++i)
-                read(":" + std::to_string(i) + "\r\n");
+            read(":0\r\n");
             held[1] = g_live.load(std::memory_order_relaxed) - before;
+            read(":1\r\n");
+            held[2] = g_live.load(std::memory_order_relaxed) - before;
+            for (int i = 2; i < 2000; ++i)
+                read(":" + std::to_string(i) + "\r\n");
+            held[3] = g_live.load(std::memory_order_relaxed) - before;
             for (std::size_t at = 0; at < twenty.size(); at += 1448)
                 read(std::string_view(twenty).substr(at, 1448));
-            held[2] = g_live.load(std::memory_order_relaxed) - before;
+            held[4] = g_live.load(std::memory_order_relaxed) - before;
             EXPECT_EQ(values, 2002u);
         }
-        std::printf("[ held     ] %s: after the 4 MiB reply %zu, after 2 000 small %zu, after the 20 KB reply %zu bytes\n", modes[mode],
-                    held[0], held[1], held[2]);
-        for (const std::size_t bytes : held)
-            EXPECT_LE(bytes, InputBuffer::DEFAULT_CAPACITY + 1024);
+        std::printf("[ held     ] %s: after the 4 MiB reply %zu, the 1st small read %zu, the 2nd %zu, 2 000 small %zu, "
+                    "the 20 KB reply %zu bytes\n",
+                    modes[mode], held[0], held[1], held[2], held[3], held[4]);
+        EXPECT_GT(held[0], large.size()) << "the call that consumed the reply freed its storage";
+        EXPECT_GT(held[1], large.size()) << "the first read decided on the 4 MiB the buffer held before it";
+        EXPECT_LE(held[2], InputBuffer::DEFAULT_CAPACITY + 1024);
+        EXPECT_LE(held[3], InputBuffer::DEFAULT_CAPACITY + 1024);
+        EXPECT_LE(held[4], 2 * (twenty.size() + 1448 + 1) + 1024);
+    }
+}
+
+// A view of the buffered bytes outlives the call that consumes the last of them: a 600 000-byte bulk fed in 1 448-byte
+// reads, the view of the whole reply taken before the call that hands it out -- parse(), parse_all(), and on
+// InputBuffer consume(), reset(), extract_bytes() of every byte -- then read whole: the same bytes.
+TEST(HeldMemory, AViewOutlivesTheCallThatEmptiesTheBuffer) {
+    const std::string reply = "$600000\r\n" + std::string(600000, 'v') + "\r\n";
+    for (int mode = 0; mode < 2; ++mode) {
+        SCOPED_TRACE(mode == 0 ? "parse()" : "parse_all()");
+        RespParser parser;
+        for (std::size_t at = 0; at + 1448 < reply.size(); at += 1448) {
+            ASSERT_TRUE(parser.feed(std::string_view(reply).substr(at, 1448)));
+            ASSERT_FALSE(parser.parse().has_value());
+        }
+        ASSERT_TRUE(parser.feed(std::string_view(reply).substr(reply.size() - reply.size() % 1448)));
+        const auto view = parser.unparsed_data();
+        ASSERT_EQ(view.size(), reply.size());
+        if (mode == 0) {
+            ASSERT_TRUE(parser.parse().has_value());
+        } else {
+            ASSERT_EQ(parser.parse_all().size(), 1u);
+        }
+        EXPECT_TRUE(parser.unparsed_data().empty());
+        EXPECT_EQ(std::string_view(view.data(), view.size()), reply);
+    }
+    const char *calls[] = {"consume()", "reset()", "extract_bytes()"};
+    for (int call = 0; call < 3; ++call) {
+        SCOPED_TRACE(calls[call]);
+        InputBuffer buffer;
+        for (std::size_t at = 0; at < reply.size(); at += 1448)
+            ASSERT_TRUE(buffer.append(std::span<const char>(reply.data() + at, std::min<std::size_t>(1448, reply.size() - at))));
+        const auto view = buffer.readable_span();
+        ASSERT_GT(buffer.capacity(), InputBuffer::DEFAULT_CAPACITY);
+        if (call == 0) {
+            buffer.consume(buffer.size());
+        } else if (call == 1) {
+            buffer.reset();
+        } else {
+            ASSERT_TRUE(buffer.extract_bytes(buffer.size()).has_value());
+        }
+        EXPECT_TRUE(buffer.empty());
+        EXPECT_EQ(std::string_view(view.data(), view.size()), reply);
+    }
+}
+
+// The storage InputBuffer decides for a stream, driven as parse_all() drives it: each read appended (the first of
+// `first` bytes, the others of `read`), then every reply the buffered bytes complete consumed. Allocations counted
+// from the reply `count_from` on; the storage after each reply listed in `points`.
+struct Decided {
+    std::size_t              allocations = 0;
+    std::vector<std::size_t> storage;
+};
+
+Decided
+decide(const std::string &wire, const std::vector<std::size_t> &reply_ends, std::size_t first, std::size_t read, std::size_t count_from,
+       const std::vector<std::size_t> &points) {
+    InputBuffer               buffer;
+    Decided                   out;
+    std::optional<CountScope> scope;
+    std::size_t               fed = 0, consumed = 0, next = 0, point = 0;
+    out.storage.reserve(points.size());
+    while (fed < wire.size()) {
+        const std::size_t n = std::min(fed == 0 ? first : read, wire.size() - fed);
+        EXPECT_TRUE(buffer.append(std::span<const char>(wire.data() + fed, n)));
+        fed += n;
+        while (next < reply_ends.size() && reply_ends[next] <= fed) {
+            buffer.consume(reply_ends[next] - consumed);
+            consumed = reply_ends[next++];
+            if (next == count_from)
+                scope.emplace(1);
+            while (point < points.size() && points[point] == next) {
+                out.storage.push_back(buffer.capacity());
+                ++point;
+            }
+        }
+    }
+    if (scope)
+        out.allocations = CountScope::at_least();
+    return out;
+}
+
+std::string
+bulk_of(std::size_t payload) {
+    return "$" + std::to_string(payload) + "\r\n" + std::string(payload, 'b') + "\r\n";
+}
+
+// A stream of one shape reaches a storage and keeps it: replies of 17 000, 30 000 and 60 000 bytes, in reads of one
+// reply's size, or in 1 448-byte reads, the buffer emptied at each reply (each reply fed on its own) or never in
+// between (one stream whose first read is half a reply, so that every read ends inside one): from the 100th reply to
+// the 300th the buffer allocates nothing (the last of the growths comes at the 51st reply).
+TEST(HeldMemory, AStreamOfOneShapeKeepsItsStorage) {
+    if (!counter_is_live())
+        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
+                        "defines operator new): nothing can be counted";
+    for (const std::size_t payload : {17000, 30000, 60000}) {
+        const std::string reply = bulk_of(payload);
+        for (const bool emptied : {true, false}) {
+            for (const std::size_t read : {reply.size(), std::size_t{1448}}) {
+                SCOPED_TRACE(std::to_string(payload) + (emptied ? " emptied " : " never emptied ") + std::to_string(read));
+                std::size_t allocations = 0;
+                if (emptied) {
+                    InputBuffer buffer;
+                    for (int r = 0; r < 300; ++r) {
+                        std::optional<CountScope> scope;
+                        if (r >= 100)
+                            scope.emplace(1);
+                        for (std::size_t at = 0; at < reply.size(); at += read)
+                            EXPECT_TRUE(buffer.append(std::span<const char>(reply.data() + at, std::min(read, reply.size() - at))));
+                        buffer.consume(buffer.size());
+                        if (scope)
+                            allocations += CountScope::at_least();
+                    }
+                } else {
+                    std::string              wire;
+                    std::vector<std::size_t> ends;
+                    for (int r = 0; r < 300; ++r) {
+                        wire += reply;
+                        ends.push_back(wire.size());
+                    }
+                    wire += "$9"; // the last read ends inside a reply too
+                    allocations = decide(wire, ends, reply.size() / 2 + 3, read, 100, {}).allocations;
+                }
+                std::printf("[ storage  ] %zu-byte replies, %s, %zu-byte reads: %zu allocations from the 100th reply\n", payload,
+                            emptied ? "emptied at each" : "never emptied", read, allocations);
+                EXPECT_EQ(allocations, 0u);
+            }
+        }
+    }
+}
+
+// A storage far above what the stream needs goes: after a 4 MiB reply, 20 000-byte replies or 1 000-byte replies back
+// to back in 1 448-byte reads, the buffer never empty. The decision at the end of the storage's tail keeps it (the
+// buffer held the 4 MiB reply since the previous one); the next, one pass of the storage later, replaces it by twice
+// what the buffer held in between: by the 500th 20 KB reply and the 8 000th 1 KB reply the storage is at most four
+// times one reply and one read, and then it stays.
+TEST(HeldMemory, AStorageFarAboveTheStreamGoesOnAStreamThatNeverEmpties) {
+    if (!counter_is_live())
+        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
+                        "defines operator new): nothing can be counted";
+    for (const std::size_t payload : {20000, 1000}) {
+        const std::size_t        count = payload == 20000 ? 2000 : 12000, at = payload == 20000 ? 500 : 8000;
+        std::string              wire = bulk_of(4194304);
+        std::vector<std::size_t> ends{wire.size()};
+        for (std::size_t r = 0; r < count; ++r) {
+            wire += bulk_of(payload + r % 7);
+            ends.push_back(wire.size());
+        }
+        wire += "$9";
+        const Decided got = decide(wire, ends, 1448, 1448, at + 1, {1, at + 1, count + 1});
+        ASSERT_EQ(got.storage.size(), 3u);
+        std::printf("[ storage  ] 4 MiB, then %zu-byte replies: storage after the 4 MiB reply %zu, after reply %zu %zu, "
+                    "after the last %zu; %zu allocations from reply %zu\n",
+                    payload, got.storage[0], at, got.storage[1], got.storage[2], got.allocations, at);
+        EXPECT_GT(got.storage[0], std::size_t{4194304});
+        const std::size_t bound = 4 * (payload + 6 + 16 + 1448 + 1);
+        EXPECT_LE(got.storage[1], std::max(bound, InputBuffer::DEFAULT_CAPACITY));
+        EXPECT_LE(got.storage[2], std::max(bound, InputBuffer::DEFAULT_CAPACITY));
+        EXPECT_LE(got.allocations, 2u) << "once replaced, the storage stays";
+    }
+}
+
+// The replacement by a smaller storage is an economy: when its allocation fails, the buffer keeps its storage and the
+// append goes on in it. A storage of eight times the default, empty: the first append decides to replace it; that
+// allocation fails; the bytes are appended all the same. Then a parser whose 1 MiB reply grew its storage: the read
+// after the next one decides to replace it, the allocation fails, and the reply that read brings is decoded.
+TEST(AllocationFailure, AFailedReplacementKeepsTheStorage) {
+    if (!counter_is_live())
+        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
+                        "defines operator new): no allocation can be made to fail";
+    {
+        InputBuffer       buffer(8 * InputBuffer::DEFAULT_CAPACITY);
+        const std::string bytes = "+OK\r\n";
+        g_throw_at.store(1, std::memory_order_relaxed);
+        ASSERT_TRUE(buffer.append(bytes));
+        const long left = g_throw_at.exchange(0, std::memory_order_relaxed);
+        EXPECT_EQ(left, 0) << "the append made no allocation: nothing was replaced";
+        EXPECT_EQ(buffer.capacity(), 8 * InputBuffer::DEFAULT_CAPACITY);
+        EXPECT_EQ(std::string(buffer.readable_span().data(), buffer.size()), bytes);
+    }
+    {
+        RespParser parser;
+        ASSERT_TRUE(parser.feed(bulk_of(1 << 20)));
+        ASSERT_TRUE(parser.parse().has_value());
+        ASSERT_TRUE(parser.feed(":1\r\n")); // decides on the 1 MiB it held: kept
+        ASSERT_TRUE(parser.parse().has_value());
+        g_throw_at.store(1, std::memory_order_relaxed);
+        const bool fed  = parser.feed(":2\r\n"); // decides to replace it: the allocation fails
+        const long left = g_throw_at.exchange(0, std::memory_order_relaxed);
+        ASSERT_TRUE(fed);
+        EXPECT_EQ(left, 0) << "the feed made no allocation: nothing was replaced";
+        const auto value = parser.parse();
+        ASSERT_TRUE(value.has_value());
+        EXPECT_EQ(dump(*value), ":2");
     }
 }
 

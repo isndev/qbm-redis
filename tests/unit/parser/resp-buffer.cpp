@@ -351,20 +351,24 @@ TEST_F(InputBufferTest, MovedFromBufferIsAnEmptyRingThatGrowsAgain) {
 }
 
 TEST_F(InputBufferTest, ResetKeepsCapacity) {
-    InputBuffer buf(128);
-    std::string data = "payload";
-    EXPECT_TRUE(buf.append(as_span(data)));
-    const size_t cap = buf.capacity();
+    for (const size_t start : {size_t{128}, 4 * InputBuffer::DEFAULT_CAPACITY}) {
+        SCOPED_TRACE(start);
+        InputBuffer buf(start);
+        std::string data(start / 2, 'p'); // half the storage: the first append's decision keeps a large one
+        EXPECT_TRUE(buf.append(as_span(data)));
+        const size_t cap = buf.capacity();
+        EXPECT_EQ(cap, start);
 
-    buf.reset();
-    EXPECT_TRUE(buf.empty());
-    EXPECT_EQ(buf.size(), 0u);
-    EXPECT_EQ(buf.capacity(), cap); // storage retained
+        buf.reset();
+        EXPECT_TRUE(buf.empty());
+        EXPECT_EQ(buf.size(), 0u);
+        EXPECT_EQ(buf.capacity(), cap); // storage retained, at any size
+    }
 }
 
 // The storage is not filled with zeros, and no byte of it is read before it was written: the readable range is what
-// append() wrote, through a growth, the storage given back and grown again, and a slide. Each stage reads back the
-// pattern it wrote, byte for byte.
+// append() wrote, through a growth, an emptying that keeps the storage, a replacement by the default, a growth again
+// and a slide. Each stage reads back the pattern it wrote, byte for byte.
 TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
     auto pattern = [](size_t n, int seed) {
         std::string bytes(n, '\0');
@@ -378,10 +382,21 @@ TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
     InputBuffer buf;
     const auto  first = pattern(40000, 1); // grows past the default
     ASSERT_TRUE(buf.append(as_span(first)));
-    EXPECT_GT(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
+    const size_t grown = buf.capacity();
+    EXPECT_GT(grown, InputBuffer::DEFAULT_CAPACITY);
     EXPECT_EQ(as_string(buf.readable_span()), first);
-    buf.consume(first.size()); // empty: the storage is given back
+    buf.consume(first.size()); // empty: the storage stays
+    EXPECT_EQ(buf.capacity(), grown);
+    const auto tiny = pattern(2, 5); // decides on the 40 000 bytes held since the last decision: kept
+    ASSERT_TRUE(buf.append(as_span(tiny)));
+    EXPECT_EQ(buf.capacity(), grown);
+    EXPECT_EQ(as_string(buf.readable_span()), tiny);
+    buf.consume(tiny.size());
+    const auto again = pattern(2, 6); // decides on the 2 bytes held since: replaced by the default
+    ASSERT_TRUE(buf.append(as_span(again)));
     EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
+    EXPECT_EQ(as_string(buf.readable_span()), again);
+    buf.consume(again.size());
     const auto second = pattern(50000, 2); // grows again from the default
     ASSERT_TRUE(buf.append(as_span(second)));
     EXPECT_EQ(as_string(buf.readable_span()), second);
@@ -396,40 +411,63 @@ TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
     EXPECT_EQ(as_string(buf.readable_span()), more.substr(more.size() - 10) + last);
 }
 
-// An emptied buffer gives storage larger than DEFAULT_CAPACITY back, whichever call empties it: consume() of every
-// byte, reset(), compact() on a buffer that never held a byte. Storage at the default or under it stays.
-TEST_F(InputBufferTest, AnEmptiedBufferGivesStorageLargerThanTheDefaultBack) {
-    const size_t large = 4 * InputBuffer::DEFAULT_CAPACITY;
-    std::string  data(100, 'q');
+// consume() of every byte, reset() and compact() leave the storage: the next append decides it, on the most the buffer
+// held since the last decision with the request and the free byte. A storage of eight times the default that held an
+// eighth of itself is replaced by twice that; one byte more and it is kept. The default storage is never replaced.
+TEST_F(InputBufferTest, TheStorageIsDecidedByTheNextAppend) {
+    const size_t large = 8 * InputBuffer::DEFAULT_CAPACITY;
     {
         InputBuffer buf(large);
-        ASSERT_TRUE(buf.append(as_span(data)));
-        buf.consume(99);
-        EXPECT_EQ(buf.capacity(), large) << "one byte still waits";
-        buf.consume(1);
-        EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
-    }
-    {
-        InputBuffer buf(large);
-        ASSERT_TRUE(buf.append(as_span(data)));
-        buf.reset();
-        EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
-    }
-    {
-        InputBuffer buf(large);
-        ASSERT_TRUE(buf.append(as_span(data)));
-        buf.compact();
-        EXPECT_EQ(buf.capacity(), large) << "compact() of a buffer that holds bytes moves them, nothing else";
-        buf.consume(50);
-        buf.compact();
+        std::string half(large / 2, 'q');
+        ASSERT_TRUE(buf.append(as_span(half))); // held half the storage: kept
         EXPECT_EQ(buf.capacity(), large);
-        EXPECT_EQ(buf.size(), 50u);
+        buf.consume(buf.size());
+        EXPECT_EQ(buf.capacity(), large) << "consume() of every byte";
+        buf.reset();
+        EXPECT_EQ(buf.capacity(), large) << "reset()";
+        buf.compact();
+        EXPECT_EQ(buf.capacity(), large) << "compact() of an empty buffer";
     }
     {
         InputBuffer buf(large);
-        buf.compact();
+        std::string eighth(InputBuffer::DEFAULT_CAPACITY - 1, 'e'); // with the free byte: large / 8
+        ASSERT_TRUE(buf.append(as_span(eighth)));
+        EXPECT_EQ(buf.capacity(), 2 * InputBuffer::DEFAULT_CAPACITY);
+        EXPECT_EQ(std::string(buf.readable_span().data(), buf.size()), eighth);
+    }
+    {
+        InputBuffer buf(large);
+        std::string above(InputBuffer::DEFAULT_CAPACITY, 'a'); // one byte above the eighth
+        ASSERT_TRUE(buf.append(as_span(above)));
+        EXPECT_EQ(buf.capacity(), large);
+        EXPECT_EQ(std::string(buf.readable_span().data(), buf.size()), above);
+    }
+    {
+        InputBuffer buf;
+        std::string one = "1";
+        for (int i = 0; i < 3; ++i) {
+            ASSERT_TRUE(buf.append(as_span(one)));
+            buf.consume(1);
+        }
         EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
     }
+}
+
+// find_crlf() and extract_line() read the buffered bytes only: a line whose CR is the last buffered byte has no CRLF
+// yet, whatever the storage holds behind it -- here an earlier line's LF, right after that CR.
+TEST_F(InputBufferTest, ALineScanStopsAtTheLastBufferedByte) {
+    InputBuffer buf;
+    std::string whole = "+OK partial\r\n";
+    ASSERT_TRUE(buf.append(as_span(whole)));
+    const auto line = buf.extract_line();
+    ASSERT_TRUE(line.has_value());
+    EXPECT_EQ(*line, "+OK partial");
+    ASSERT_TRUE(buf.empty());
+    std::string partial = "+OK partial\r"; // written over the first line: its LF stays behind in the storage
+    ASSERT_TRUE(buf.append(as_span(partial)));
+    EXPECT_FALSE(buf.find_crlf().has_value());
+    EXPECT_FALSE(buf.extract_line().has_value());
+    EXPECT_EQ(buf.size(), partial.size());
 }
 
 // ============================================================================

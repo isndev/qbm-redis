@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -67,10 +68,12 @@ initial_capacity(size_t requested, size_t limit) noexcept {
  * its tail cannot take a read, @ref append slides the unread bytes to the front in place if they fill at most half
  * of the storage with the read, else grows the storage to twice what they and the read need, up to @ref MAX_CAPACITY
  * (detail::input_capacity_for() says which). Either way at least as many bytes as it moved fit behind them before the
- * next move: below MAX_CAPACITY the bytes moved stay under twice the bytes appended. Once the buffer is empty -- every
- * byte consumed, or @ref reset -- storage larger than @ref DEFAULT_CAPACITY is given back. One byte of the storage
- * stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span stays valid until the
- * next call that is not `const`.
+ * next move: below MAX_CAPACITY the bytes moved stay under twice the bytes appended. The storage is decided there,
+ * and when an append finds the buffer empty over storage larger than @ref DEFAULT_CAPACITY: a storage that held at
+ * most an eighth of itself since the last decision is replaced by twice what it held, at least the default.
+ * Nothing else allocates or frees storage: @ref consume, @ref reset and @ref compact move cursors and bytes only. One
+ * byte of the storage stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span
+ * stays valid until the next append, or @ref compact of a buffer that holds bytes.
  *
  * The type is move-only (non-copyable, movable). Zero storage -- what a moved-from buffer holds -- is a valid empty
  * buffer that the next append grows (Huly QB-631).
@@ -81,17 +84,21 @@ public:
     static constexpr size_t DEFAULT_CAPACITY = 16 * 1024;
     /// Hard upper bound on storage capacity, in bytes (512 MiB).
     static constexpr size_t MAX_CAPACITY = 512 * 1024 * 1024;
+    /// A storage above the default that held at most 1/SHRINK_DIVISOR of itself between two decisions is replaced by
+    /// twice what it held: four times below the growth point (half), so replies within a factor four keep it.
+    static constexpr size_t SHRINK_DIVISOR = 8;
 
     /**
      * @brief Construct a buffer with the given initial storage capacity.
-     * @param initial_capacity Number of bytes to pre-allocate (defaults to @ref DEFAULT_CAPACITY), at least one and
-     *                         at most @ref MAX_CAPACITY.
+     * @param initial_capacity Number of bytes the storage starts with (defaults to @ref DEFAULT_CAPACITY), at least
+     *                         one and at most @ref MAX_CAPACITY; where it starts, not a floor: the appends decide it.
      */
     explicit InputBuffer(size_t initial_capacity = DEFAULT_CAPACITY)
         : _capacity(detail::initial_capacity(initial_capacity, MAX_CAPACITY))
         , _buffer(new char[_capacity])
         , _read_pos(0)
-        , _write_pos(0) {}
+        , _write_pos(0)
+        , _held_most(0) {}
 
     InputBuffer(const InputBuffer &)            = delete;
     InputBuffer &operator=(const InputBuffer &) = delete;
@@ -101,7 +108,8 @@ public:
         : _capacity(std::exchange(other._capacity, 0))
         , _buffer(std::move(other._buffer))
         , _read_pos(std::exchange(other._read_pos, 0))
-        , _write_pos(std::exchange(other._write_pos, 0)) {}
+        , _write_pos(std::exchange(other._write_pos, 0))
+        , _held_most(std::exchange(other._held_most, 0)) {}
 
     /// Take the storage; the source is left empty whatever storage it keeps.
     InputBuffer &
@@ -111,23 +119,22 @@ public:
             _buffer    = std::move(other._buffer);
             _read_pos  = std::exchange(other._read_pos, 0);
             _write_pos = std::exchange(other._write_pos, 0);
+            _held_most = std::exchange(other._held_most, 0);
         }
         return *this;
     }
 
     /**
-     * @brief Discard all buffered data; storage allocated past @ref DEFAULT_CAPACITY is given back.
+     * @brief Discard all buffered data: the cursors go back to the front, the storage stays.
      */
     void
     reset() noexcept {
         _read_pos  = 0;
         _write_pos = 0;
-        if (_capacity > DEFAULT_CAPACITY) [[unlikely]]
-            release_storage();
     }
 
     /**
-     * @brief The storage's size, in bytes: what the bytes may fill, one byte kept free, before the storage grows.
+     * @brief The storage's size, in bytes.
      * @return The size of the storage the buffer holds.
      */
     [[nodiscard]] size_t
@@ -154,8 +161,9 @@ public:
     }
 
     /**
-     * @brief Usable space for appending without growing storage.
-     * @return Free bytes once the unread ones are at the front, the one kept free excluded; 0 without storage.
+     * @brief The storage's free bytes once the unread ones are at the front, the one kept free excluded.
+     * @return That count; 0 without storage. An append of that many bytes may still grow the storage: when the tail
+     *         cannot take it, the unread bytes slide only if they and the append fill at most half of the storage.
      */
     [[nodiscard]] size_t
     available() const noexcept {
@@ -173,15 +181,17 @@ public:
         if (data.empty())
             return true;
 
-        // The tail takes the bytes when one byte of it stays free; otherwise ensure_space() moves the unread bytes to
-        // the front, or grows the storage (zero storage has no tail: it grows, without a branch of its own here).
-        if (data.size() >= _capacity - _write_pos) {
-            if (!ensure_space(data.size())) {
+        // The tail takes the bytes when one byte of it stays free, unless the buffer is empty over storage above the
+        // default; otherwise make_room() decides the storage (zero storage has no tail: it grows, without a branch of
+        // its own here). An empty buffer has both cursors at 0: emptying it put them there.
+        if (data.size() >= _capacity - _write_pos || (_write_pos == 0 && _capacity > DEFAULT_CAPACITY)) [[unlikely]] {
+            if (!make_room(data.size())) {
                 return false;
             }
         }
         std::memcpy(_buffer.get() + _write_pos, data.data(), data.size());
         _write_pos += data.size();
+        _held_most = std::max(_held_most, _write_pos - _read_pos);
         return true;
     }
 
@@ -205,8 +215,8 @@ public:
 
     /**
      * @brief Advance the read position, discarding consumed bytes.
-     * @param bytes Number of bytes to consume; clamped to @ref size(). An emptied buffer starts again at the front and
-     *              gives back storage allocated past @ref DEFAULT_CAPACITY, as @ref reset() does: nothing waits there.
+     * @param bytes Number of bytes to consume; clamped to @ref size(). An emptied buffer starts again at the front; its
+     *              storage stays until the next append decides it.
      */
     void
     consume(size_t bytes) noexcept {
@@ -215,8 +225,6 @@ public:
             return;
         }
         _read_pos = _write_pos = 0;
-        if (_capacity > DEFAULT_CAPACITY) [[unlikely]]
-            release_storage();
     }
 
     /**
@@ -284,31 +292,15 @@ public:
      * @brief Move the unread bytes to the front of the storage.
      *
      * The bytes are one run already: nothing needs it before a read, and neither the parser nor the client calls it.
-     * On an empty buffer it gives storage larger than @ref DEFAULT_CAPACITY back, as emptying the buffer did. A view
-     * from @ref readable_span does not outlive it.
+     * On a buffer that holds bytes it moves every one of them, at every call; on an empty buffer it does nothing. The
+     * storage stays. A view from @ref readable_span of a buffer that holds bytes does not outlive it.
      */
     void
     compact() noexcept {
-        if (empty()) { // both cursors are at 0: emptying the buffer put them there
-            if (_capacity > DEFAULT_CAPACITY) [[unlikely]]
-                release_storage();
-            return;
-        }
         move_to_front();
     }
 
 private:
-    /// The storage allocated past the default, given back once the buffer is empty: a default-sized storage takes its
-    /// place. If that allocation fails, the storage the buffer has is kept.
-    QB_NOINLINE QB_COLD void
-    release_storage() noexcept {
-        try {
-            _buffer.reset(new char[DEFAULT_CAPACITY]); // the old storage is freed once the new one exists
-            _capacity = DEFAULT_CAPACITY;
-        } catch (...) { // nothing to give back without new storage: the buffer keeps what it holds
-        }
-    }
-
     /// The unread bytes, moved in place to the front of the storage.
     void
     move_to_front() noexcept {
@@ -321,32 +313,51 @@ private:
     }
 
     /**
-     * @brief Make room for @p needed more bytes -- the cold half of append(), kept out of line: the unread bytes slide
-     *        to the front in place when they and the read fill at most half the storage, else the storage grows
-     *        (detail::input_capacity_for()).
+     * @brief Decide the storage for @p needed more bytes -- the cold half of append(), kept out of line, entered when
+     *        the tail cannot take them or the buffer is empty over storage above @ref DEFAULT_CAPACITY.
+     *
+     * A storage above the default that held at most 1/@ref SHRINK_DIVISOR of itself since the last decision (the
+     * most it held, the unread bytes with the request and the free byte included) is replaced by twice that, at least
+     * the default; if that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the tail
+     * cannot take the request, the unread bytes slide to the front in place if they and the request fill at most half
+     * the storage, else the storage grows (detail::input_capacity_for()). A new storage receives the unread bytes only.
      * @return @c false if the request would take the storage past @ref MAX_CAPACITY.
      */
     QB_NOINLINE QB_COLD bool
-    ensure_space(size_t needed) {
+    make_room(size_t needed) {
         const size_t grown = detail::input_capacity_for(size(), needed, _capacity, MAX_CAPACITY);
         if (grown == 0) {
             return false; // Exceeds max capacity, whatever capacity the storage has now
         }
-        if (grown == _capacity) {
-            move_to_front();
-            return true;
+        const size_t most = std::max(_held_most, size() + needed + 1);
+        _held_most        = size(); // the measure starts again at every decision
+        if (_capacity > DEFAULT_CAPACITY && most <= _capacity / SHRINK_DIVISOR) {
+            try {
+                replace_storage(std::max(DEFAULT_CAPACITY, 2 * most));
+                return true;
+            } catch (const std::bad_alloc &) { // an economy that cannot be made: the storage stays
+            }
         }
+        if (needed < _capacity - _write_pos)
+            return true; // an empty buffer whose storage stays: the tail takes the request
+        if (grown == _capacity)
+            move_to_front();
+        else
+            replace_storage(grown);
+        return true;
+    }
 
-        // Fresh storage; only the unread bytes are copied, to its front.
-        std::unique_ptr<char[]> storage(new char[grown]);
+    /// New storage of @p capacity bytes takes the unread bytes at its front; on std::bad_alloc nothing changed.
+    void
+    replace_storage(size_t capacity) {
+        std::unique_ptr<char[]> storage(new char[capacity]);
         const size_t            held = size();
         if (held != 0) // memcpy's source must not be null, even for zero bytes
             std::memcpy(storage.get(), _buffer.get() + _read_pos, held);
         _buffer    = std::move(storage);
-        _capacity  = grown;
+        _capacity  = capacity;
         _read_pos  = 0;
         _write_pos = held;
-        return true;
     }
 
     // The storage: _capacity bytes from `new char[]`, default-initialized -- never filled with zeros. No byte of it is
@@ -356,6 +367,7 @@ private:
     std::unique_ptr<char[]> _buffer;
     size_t                  _read_pos;
     size_t                  _write_pos;
+    size_t                  _held_most; ///< The most the buffer held since make_room() last decided the storage.
 };
 
 // ============================================================================
