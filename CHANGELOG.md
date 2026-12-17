@@ -134,11 +134,13 @@ All notable changes to the qbm-redis module are documented here. The format is b
   holds `MAX_CAPACITY`.
 
 - **`InputBuffer` keeps the buffered bytes in one contiguous run, and decides its storage at an append (Huly
-  QB-1284).** When the storage's tail cannot take a read, `append()` moves the unread bytes to the front in place if
-  they and the read fill at most half the storage, else it grows the storage to twice what they and the read need:
-  right after a growth the storage is at most the larger of `DEFAULT_CAPACITY` and twice the bytes held, the read and
-  one byte. Either way as many bytes as it moved fit behind them before the next move, so below `MAX_CAPACITY` the
-  bytes `append()` moves stay under twice the bytes appended. There, and when an append finds the buffer empty over
+  QB-1284).** When the storage's tail cannot take a read, `append()` brings the unread bytes back to the start of the
+  storage if they fit there with the read, else it grows the storage to twice what they and the read need: an append
+  that fits in the storage never grows it, and `available()` keeps its 3.3.0 meaning, an append of at most that many
+  bytes fits. Right after a growth the storage is at most the larger of `DEFAULT_CAPACITY` and twice the bytes held,
+  the read and one byte. A caller that leaves unread bytes close to the capacity pays that move on every append;
+  `parse_all()` after every append, or a larger capacity, avoids it -- the remainder `parse_all()` leaves is an
+  incomplete reply's, taken back to the start once at most. There, and when an append finds the buffer empty over
   storage larger than `DEFAULT_CAPACITY`, the storage is decided on a measure of the most the buffer held that loses
   an eighth of itself at each such decision: a storage whose measure is at most an eighth of it is replaced by twice
   the measure, at least `DEFAULT_CAPACITY` -- the storage a buffer was constructed with included --; if that

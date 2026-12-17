@@ -987,8 +987,9 @@ deliver(const std::string &wire, const std::vector<std::size_t> &reply_ends, std
     return count;
 }
 
-// A byte that waits for the rest of its reply is moved in place at most once: a slide needs more than half the storage
-// consumed since the last move, and the bytes ahead of a slid byte fill less than half. A pipeline of 6 000 small
+// A byte that waits for the rest of its reply is moved in place at most once: a slide takes the unread bytes -- the
+// incomplete reply's, every complete one consumed -- to the front, and the next one needs the read cursor moved, which
+// only that reply's consumption does: until then a read that does not fit grows the storage. A pipeline of 6 000 small
 // replies in 1 448-byte reads, and a reply of 200 000 bytes behind a small one in the same reads: no byte moved twice
 // in place, the bytes moved in place at most the bytes fed, the pipeline's moves allocate nothing, the large reply's
 // growths copy less than twice its size.
@@ -1343,9 +1344,10 @@ TEST(AllocationFailure, AFailedReplacementKeepsTheStorage) {
 // Bytes a RespParser moves while they wait, read from the outside: before and after every call, where the unparsed
 // bytes are; a byte still unparsed whose address changed was moved -- slid to the front or copied by a growth. The
 // storage is followed by the live heap bytes (the replies here allocate nothing that outlives a call): where a read
-// grew it, it is held against twice (the bytes waiting + the read) + the default.
+// grew it, it is held against twice (the bytes waiting + the read) + the default, and the bytes waiting, the read and
+// the free byte must not have fit in the storage before it; the allocations feed() makes are counted.
 struct Moved {
-    std::size_t fed = 0, moved = 0, moved_by_a_parse = 0, storage_past_bound = 0;
+    std::size_t fed = 0, moved = 0, moved_by_a_parse = 0, storage_past_bound = 0, grown_while_fitting = 0, allocations = 0;
 };
 
 Moved
@@ -1356,7 +1358,11 @@ drive(const std::vector<std::string> &reads, bool parse_all) {
     for (const auto &read : reads) {
         const auto        before      = parser.unparsed_data();
         const std::size_t live_before = g_live.load(std::memory_order_relaxed);
-        EXPECT_TRUE(parser.feed(read));
+        {
+            CountScope scope(1);
+            EXPECT_TRUE(parser.feed(read));
+            count.allocations += CountScope::at_least();
+        }
         count.fed += read.size();
         if (!before.empty() && parser.unparsed_data().data() != before.data())
             count.moved += before.size();
@@ -1365,6 +1371,7 @@ drive(const std::vector<std::string> &reads, bool parse_all) {
             const std::size_t storage = live - start + InputBuffer::DEFAULT_CAPACITY;
             const std::size_t bound   = 2 * (before.size() + read.size()) + InputBuffer::DEFAULT_CAPACITY;
             count.storage_past_bound  = std::max(count.storage_past_bound, storage > bound ? storage - bound : 0);
+            count.grown_while_fitting += before.size() + read.size() + 1 <= live_before - start + InputBuffer::DEFAULT_CAPACITY;
         }
         const auto held = parser.unparsed_data();
         if (parse_all) {
@@ -1382,11 +1389,15 @@ drive(const std::vector<std::string> &reads, bool parse_all) {
     return count;
 }
 
-// A waiting byte is moved a bounded number of times: a slide or a growth leaves at least as much room behind the
-// bytes it moved as it moved, so the bytes moved stay under twice the bytes fed, and no parse() or parse_all() moves
-// a byte. Over a backlog of 16 100 bytes of small replies fed in one read, a 100 000-byte bulk behind it in 7-byte
-// reads, one parse() a read and parse_all() a read; and over a consumer that keeps about 16 KiB buffered, one reply in
-// and one out a read. What a read grows stays under twice (the bytes waiting + the read) + the default.
+// A waiting byte is moved a bounded number of times when the parser is driven as the module's client drives it, one
+// read then parse_all(): what is left is an incomplete reply, taken back to the start once at most, and a growth leaves
+// as much room behind the bytes it copied as it copied, so the bytes moved stay under twice the bytes fed. No parse() or
+// parse_all() moves a byte; a read that fits in the storage with the bytes waiting never grows it, and what a read
+// grows stays under twice (the bytes waiting + the read) + the default. Driven one parse() a read, complete replies stay
+// buffered and every read that does not fit behind them takes them all back to the start: what they cost is printed,
+// with no bound, and the storage stays the default for a consumer that keeps about 16 KiB buffered -- no allocation.
+// The shapes: a backlog of 16 100 bytes of small replies in one read with a 100 000-byte bulk behind it in 7-byte reads;
+// that consumer, one reply in and one out a read; 300 bulks of 1 to 40 000 bytes in reads of 1 to 2 048 (seeded).
 TEST(HeldMemory, AWaitingByteIsMovedABoundedNumberOfTimes) {
     std::string backlog;
     while (backlog.size() < 16100)
@@ -1398,19 +1409,44 @@ TEST(HeldMemory, AWaitingByteIsMovedABoundedNumberOfTimes) {
     std::vector<std::string> steady{backlog.substr(0, 16384 - 7 - 8 - (16384 - 7 - 8) % 7)};
     for (int i = 0; i < 20000; ++i)
         steady.push_back(":1234\r\n");
-    const std::pair<const char *, Moved> runs[] = {
-        {"backlog and a bulk, one parse() a read", drive(sevens, false)},
-        {"backlog and a bulk, parse_all() a read", drive(sevens, true)},
-        {"a consumer keeping 16 KiB, one parse() a read", drive(steady, false)},
+    std::vector<std::string> bulks;
+    {
+        std::mt19937 rng(20261217);
+        std::string  wire;
+        for (int i = 0; i < 300; ++i)
+            wire += bulk_of(std::uniform_int_distribution<std::size_t>(1, 40000)(rng));
+        for (std::size_t at = 0; at < wire.size();) {
+            const std::size_t n = std::min(std::uniform_int_distribution<std::size_t>(1, 2048)(rng), wire.size() - at);
+            bulks.push_back(wire.substr(at, n));
+            at += n;
+        }
+    }
+    struct Run {
+        const char *name;
+        bool        parse_all;
+        Moved       count;
     };
-    for (const auto &[name, count] : runs) {
-        std::printf("[ moves    ] %s: %zu bytes fed, %zu moved (%.2f x)%s\n", name, count.fed, count.moved,
-                    double(count.moved) / double(count.fed), counter_is_live() ? "" : " (storage not counted)");
-        EXPECT_LE(count.moved, 2 * count.fed) << name;
+    const Run runs[] = {
+        {"backlog and a bulk, parse_all() a read", true, drive(sevens, true)},
+        {"a consumer keeping 16 KiB, parse_all() a read", true, drive(steady, true)},
+        {"300 bulks, parse_all() a read", true, drive(bulks, true)},
+        {"backlog and a bulk, one parse() a read", false, drive(sevens, false)},
+        {"a consumer keeping 16 KiB, one parse() a read", false, drive(steady, false)},
+    };
+    for (const auto &[name, parse_all, count] : runs) {
+        std::printf("[ moves    ] %s: %zu bytes fed, %zu moved (%.2f x), %zu allocations%s\n", name, count.fed, count.moved,
+                    double(count.moved) / double(count.fed), count.allocations, counter_is_live() ? "" : " (storage not counted)");
+        if (parse_all) {
+            EXPECT_LE(count.moved, 2 * count.fed) << name;
+        }
         EXPECT_EQ(count.moved_by_a_parse, 0u) << name;
         if (counter_is_live()) {
             EXPECT_EQ(count.storage_past_bound, 0u) << name;
+            EXPECT_EQ(count.grown_while_fitting, 0u) << name << ": a read that fit in the storage grew it";
         }
+    }
+    if (counter_is_live()) {
+        EXPECT_EQ(runs[4].count.allocations, 0u) << runs[4].name << ": the storage is the default from the first read on";
     }
 }
 
@@ -2219,17 +2255,19 @@ TEST(LimitsBetweenReads, ABulkThatCannotBeBufferedIsRefusedAtItsLengthLine) {
 }
 
 // detail::input_capacity_for(size, needed, capacity, limit), at small numbers: one byte stays free, so a request fits
-// when size + needed + 1 <= limit, computed without wrapping; the held bytes slide when size + needed + 1 is at most
-// half the storage; else the storage grows to twice size + needed + 1, clamped to the limit.
-TEST(InputBufferCapacity, TheGrowthRefusesPastTheLimitSlidesInHalfTheStorageAndClamps) {
+// when size + needed + 1 <= limit, computed without wrapping; the held bytes slide when size + needed + 1 fits in the
+// storage, the exact fit included; else the storage grows to twice size + needed + 1, clamped to the limit.
+TEST(InputBufferCapacity, TheGrowthRefusesPastTheLimitSlidesWhatFitsAndClamps) {
     using detail::input_capacity_for;
     EXPECT_EQ(input_capacity_for(10, 53, 16, 64), 64u) << "the exact fit, 10 + 53 + 1 = 64: twice it, clamped";
     EXPECT_EQ(input_capacity_for(10, 54, 16, 64), 0u) << "one past is refused";
-    EXPECT_EQ(input_capacity_for(5, 2, 16, 64), 16u) << "5 + 2 + 1 = 8 fills half of 16: the bytes slide";
-    EXPECT_EQ(input_capacity_for(5, 3, 16, 64), 18u) << "5 + 3 + 1 = 9 fills more than half: twice 9";
+    EXPECT_EQ(input_capacity_for(5, 2, 16, 64), 16u) << "5 + 2 + 1 = 8 fits in 16: the bytes slide";
+    EXPECT_EQ(input_capacity_for(5, 10, 16, 64), 16u) << "5 + 10 + 1 = 16 fills 16 exactly: the bytes slide";
+    EXPECT_EQ(input_capacity_for(5, 11, 16, 64), 34u) << "5 + 11 + 1 = 17 does not fit in 16: twice 17";
     EXPECT_EQ(input_capacity_for(0, 5, 0, 64), 12u) << "zero storage grows to twice the request";
     EXPECT_EQ(input_capacity_for(30, 40, 100, 64), 0u) << "past the limit, whatever the capacity";
-    EXPECT_EQ(input_capacity_for(40, 2, 50, 64), 64u) << "twice 43 passes the limit: the storage grows to it";
+    EXPECT_EQ(input_capacity_for(40, 2, 50, 64), 50u) << "40 + 2 + 1 = 43 fits in 50: the bytes slide";
+    EXPECT_EQ(input_capacity_for(40, 12, 50, 64), 64u) << "53 does not fit in 50, twice 53 passes the limit: grown to it";
     EXPECT_EQ(input_capacity_for(60, 2, 64, 64), 64u) << "at the limit the held bytes slide whenever they fit";
     EXPECT_EQ(input_capacity_for(0, ~std::size_t{0}, 16, 64), 0u) << "no wrap at the end of size_t";
     EXPECT_EQ(input_capacity_for(~std::size_t{0}, 1, 16, 64), 0u) << "no wrap at the end of size_t";
@@ -2245,6 +2283,58 @@ TEST(InputBufferCapacity, TheConstructorClampsToTheLimit) {
     EXPECT_EQ(detail::initial_capacity(64, 64), 64u);
     EXPECT_EQ(detail::initial_capacity(65, 64), 64u);
     EXPECT_EQ(detail::initial_capacity(~std::size_t{0}, 64), 64u);
+}
+
+// available() is what the storage holds free once the unread bytes are at the front, the byte kept free excluded: a
+// new buffer's storage less one byte, less the bytes it holds; consumed bytes count as free; zero storage, a moved-from
+// buffer's, has none.
+TEST(InputBufferCapacity, AvailableIsTheStorageLessTheHeldBytesAndTheFreeOne) {
+    InputBuffer buffer(64);
+    EXPECT_EQ(buffer.available(), 63u);
+    ASSERT_TRUE(buffer.append(std::string(10, 'a')));
+    EXPECT_EQ(buffer.available(), 53u);
+    buffer.consume(4);
+    EXPECT_EQ(buffer.available(), 57u) << "consumed bytes are free: the unread ones slide";
+    const InputBuffer moved(std::move(buffer));
+    EXPECT_EQ(moved.available(), 57u);
+    EXPECT_EQ(buffer.capacity(), 0u);
+    EXPECT_EQ(buffer.available(), 0u) << "zero storage has no free byte";
+}
+
+// An append of available() bytes fits the storage as it is: when the tail cannot take it the unread bytes slide to
+// the front, and the storage never grows. A producer that appends available() bytes, then consumes a quarter of what
+// is held, 40 times: the storage stays the default, the bytes read back are the stream's, and the buffer allocates
+// once -- its storage, at construction.
+TEST(InputBufferCapacity, AnAppendOfAvailableBytesKeepsTheStorage) {
+    std::string stream(40 * InputBuffer::DEFAULT_CAPACITY, '\0');
+    for (std::size_t i = 0; i < stream.size(); ++i)
+        stream[i] = static_cast<char>(i % 251);
+    std::size_t                fed = 0, consumed = 0, grown = 0, largest = 0, allocations = 0;
+    std::optional<InputBuffer> buffer;
+    {
+        CountScope scope(1);
+        buffer.emplace();
+        for (int round = 0; round < 40; ++round) {
+            const std::size_t n = std::min(buffer->available(), stream.size() - fed); // a grown storage would ask for more
+            ASSERT_TRUE(buffer->append(std::span<const char>(stream.data() + fed, n)));
+            fed += n;
+            grown += buffer->capacity() != InputBuffer::DEFAULT_CAPACITY;
+            largest                   = std::max(largest, buffer->capacity());
+            const std::size_t quarter = buffer->size() / 4;
+            buffer->consume(quarter);
+            consumed += quarter;
+        }
+        allocations = CountScope::at_least();
+    }
+    std::printf("[ storage  ] 40 appends of available() bytes, a quarter consumed after each: %zu fed, storage %zu at most, "
+                "%zu rounds grown, %zu allocations\n",
+                fed, largest, grown, allocations);
+    EXPECT_EQ(grown, 0u) << "an append of available() bytes grew the storage, to " << largest << " bytes";
+    EXPECT_EQ(buffer->capacity(), InputBuffer::DEFAULT_CAPACITY);
+    EXPECT_EQ(std::string_view(buffer->readable_span().data(), buffer->size()), std::string_view(stream).substr(consumed, fed - consumed));
+    if (counter_is_live()) {
+        EXPECT_EQ(allocations, 1u) << "the storage, at construction, and nothing after";
+    }
 }
 
 // An address range of `n` readable bytes this process never writes: a request built on it that is refused costs no

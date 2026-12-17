@@ -139,8 +139,8 @@ TEST_F(InputBufferTest, PeekBounds) {
 }
 
 // An append the storage's tail cannot take moves the unread bytes to the front, in place, when they and the append
-// fill at most half the storage: the bytes stay one run, readable_span() shows all of them and readable_span_second()
-// none, the storage keeps its capacity.
+// fit in the storage: the bytes stay one run, readable_span() shows all of them and readable_span_second() none, the
+// storage keeps its capacity.
 TEST_F(InputBufferTest, AnAppendPastTheTailMovesTheUnreadBytesToTheFront) {
     InputBuffer buf(16);
     ASSERT_EQ(buf.capacity(), 16u);
@@ -150,7 +150,7 @@ TEST_F(InputBufferTest, AnAppendPastTheTailMovesTheUnreadBytesToTheFront) {
     buf.consume(9); // read_pos -> 9, "J" remains
     EXPECT_EQ(buf.size(), 1u);
 
-    // 6 more bytes: the tail (6 bytes, one kept free) cannot take them; "J", them and the free byte fill 8 of 16, so
+    // 6 more bytes: the tail (6 bytes, one kept free) cannot take them; "J", them and the free byte fit in 16 (8), so
     // "J" moves to the front and "KLMNOP" follows it.
     std::string second = "KLMNOP";
     EXPECT_TRUE(buf.append(as_span(second)));
@@ -409,7 +409,7 @@ TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
     buf.consume(second.size() + more.size() - 10); // ten bytes left near the end of the storage
     const auto last = pattern(6000, 4);            // the tail cannot take it; the ten bytes slide to the front
     ASSERT_TRUE(buf.append(as_span(last)));
-    EXPECT_EQ(buf.capacity(), capacity) << "the ten bytes and the read fill less than half: a slide, no growth";
+    EXPECT_EQ(buf.capacity(), capacity) << "the ten bytes and the read fit in the storage: a slide, no growth";
     EXPECT_EQ(as_string(buf.readable_span()), more.substr(more.size() - 10) + last);
 }
 

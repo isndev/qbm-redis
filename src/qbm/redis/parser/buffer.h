@@ -39,15 +39,15 @@ namespace detail {
  * @brief The storage a request of @p needed more bytes takes when the tail of @p capacity cannot: @p size bytes are
  *        held, one byte stays free, under @p limit.
  * @return 0 if `size + needed + 1 > limit`, computed without wrapping: refused, whatever @p capacity is. @p capacity
- *         -- the held bytes slide to the front -- if `size + needed + 1` is at most half of it. Else twice
- *         `size + needed + 1`, at most @p limit: at the limit the held bytes slide whenever they fit.
+ *         -- the held bytes go back to the start -- if `size + needed + 1` fits in it: a request that fits never grows
+ *         the storage. Else twice `size + needed + 1`, at most @p limit.
  */
 [[nodiscard]] constexpr size_t
 input_capacity_for(size_t size, size_t needed, size_t capacity, size_t limit) noexcept {
     if (needed >= limit || size >= limit - needed)
         return 0;
     const size_t required = size + needed + 1;
-    if (required <= capacity / 2)
+    if (required <= capacity)
         return capacity;
     return required <= limit / 2 ? 2 * required : limit;
 }
@@ -65,14 +65,15 @@ initial_capacity(size_t requested, size_t limit) noexcept {
  *
  * Accumulates inbound bytes across socket reads and exposes them for parsing through @ref readable_span, @ref peek,
  * @ref find_crlf, @ref extract_line and @ref extract_bytes. The bytes never wrap around the end of the storage: when
- * its tail cannot take a read, @ref append slides the unread bytes to the front in place if they fill at most half
- * of the storage with the read, else grows the storage to twice what they and the read need, up to @ref MAX_CAPACITY
- * (detail::input_capacity_for() says which). Either way at least as many bytes as it moved fit behind them before the
- * next move: below MAX_CAPACITY the bytes moved stay under twice the bytes appended. The storage is decided there,
- * and when an append finds the buffer empty over storage larger than @ref DEFAULT_CAPACITY, on a measure of the most
- * the buffer held that loses an eighth at each decision: a storage whose measure is at most an eighth of it is
- * replaced by twice the measure, at least the default. A storage grown for a reply so stays through ten decisions
- * without it, and a need that stays low brings it down in steps.
+ * its tail cannot take a read, @ref append brings the unread bytes back to the start of the storage if they fit there
+ * with the read, else grows the storage to twice what they and the read need, up to @ref MAX_CAPACITY
+ * (detail::input_capacity_for() says which): an append that fits in the storage never grows it. A caller that leaves
+ * unread bytes close to the capacity pays that move on every append; consuming every complete reply after each append
+ * (RespParser::parse_all()), or a larger capacity, avoids it. The storage is decided at an append that does not fit
+ * behind the unread bytes, and when an append finds the buffer empty over storage larger than @ref DEFAULT_CAPACITY,
+ * on a measure of the most the buffer held that loses an eighth at each decision: a storage whose measure is at most
+ * an eighth of it is replaced by twice the measure, at least the default. A storage grown for a reply so stays through
+ * ten decisions without it, and a need that stays low brings it down in steps.
  * Nothing else allocates or frees storage: @ref consume, @ref reset and @ref compact move cursors and bytes only. One
  * byte of the storage stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span
  * stays valid until the next append, or @ref compact of a buffer that holds bytes.
@@ -87,7 +88,7 @@ public:
     /// Hard upper bound on storage capacity, in bytes (512 MiB).
     static constexpr size_t MAX_CAPACITY = 512 * 1024 * 1024;
     /// A storage above the default whose measure (@ref DECAY_DIVISOR) is at most 1/SHRINK_DIVISOR of it is replaced by
-    /// twice the measure: four times below the growth point (half), so replies within a factor four keep it.
+    /// twice the measure: eight times below the point where it grows (full), so replies within a factor eight keep it.
     static constexpr size_t SHRINK_DIVISOR = 8;
     /// At each decision the measure -- the most the buffer held -- loses 1/DECAY_DIVISOR of itself, never below what
     /// the buffer holds then: a storage grown for a reply stays through ten decisions without it (7/8 to the 11th
@@ -168,8 +169,8 @@ public:
 
     /**
      * @brief The storage's free bytes once the unread ones are at the front, the one kept free excluded.
-     * @return That count; 0 without storage. An append of that many bytes may still grow the storage: when the tail
-     *         cannot take it, the unread bytes slide only if they and the append fill at most half of the storage.
+     * @return That count; 0 without storage. An append of at most that many bytes never grows the storage: when the
+     *         tail cannot take it, the unread bytes go back to the start of the storage, which holds them and it.
      */
     [[nodiscard]] size_t
     available() const noexcept {
@@ -326,8 +327,8 @@ private:
      * loses 1/@ref DECAY_DIVISOR of itself at each decision, never below the unread bytes. A storage above the default
      * whose measure is at most 1/@ref SHRINK_DIVISOR of it is replaced by twice the measure, at least the default; if
      * that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the tail
-     * cannot take the request, the unread bytes slide to the front in place if they and the request fill at most half
-     * the storage, else the storage grows (detail::input_capacity_for()). A new storage receives the unread bytes only.
+     * cannot take the request, the unread bytes go back to the start of the storage in place if they and the request
+     * fit there, else the storage grows (detail::input_capacity_for()). A new storage receives the unread bytes only.
      * @return @c false if the request would take the storage past @ref MAX_CAPACITY.
      */
     QB_NOINLINE QB_COLD bool

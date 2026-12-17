@@ -204,9 +204,9 @@ public:
      * the bytes that follow, so each element is decoded once however many reads carry it. Any other error code is a
      * fatal protocol error: the parser is faulted (see @ref has_error) so the driver tears the connection down instead
      * of spinning on the same corrupt byte forever. This holds for every RESP type, nested arrays, maps, sets, pushes
-     * and attributes included. It frees and allocates no storage, as parse(). @ref feed() moves buffered bytes to make
-     * room for a read -- below InputBuffer::MAX_CAPACITY under twice the bytes fed --, and @ref compact() of a buffer
-     * that holds bytes moves every one of them at each call; this call moves none.
+     * and attributes included. It frees and allocates no storage, as parse(), and moves no byte. A remainder it leaves is
+     * an incomplete value's, which @ref feed() takes back to the start at most once, when a read does not fit behind it;
+     * a caller that leaves whole values buffered (one parse() a read) pays that move on every such feed().
      *
      * @return The values decoded in this call (possibly empty); trailing
      *         incomplete bytes remain buffered for a later call.
