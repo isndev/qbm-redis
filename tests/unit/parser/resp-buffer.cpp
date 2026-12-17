@@ -110,6 +110,20 @@ TEST_F(InputBufferTest, FindCrlfExtractLineAndBytes) {
 
     // extract_bytes asking for more than available -> nullopt
     EXPECT_FALSE(buf.extract_bytes(1).has_value());
+
+    // Zero bytes are always there: an empty string, nothing consumed -- from a buffer holding bytes, an empty one, and
+    // one over zero storage (moved from).
+    EXPECT_TRUE(buf.append(as_span(data)));
+    InputBuffer       empty, moved_from;
+    const InputBuffer taker(std::move(moved_from));
+    for (InputBuffer *subject : {&buf, &empty, &moved_from}) {
+        const size_t held  = subject->size();
+        const auto   bytes = subject->extract_bytes(0);
+        ASSERT_TRUE(bytes.has_value());
+        EXPECT_TRUE(bytes->empty());
+        EXPECT_EQ(subject->size(), held);
+    }
+    EXPECT_EQ(buf.size(), data.size());
 }
 
 TEST_F(InputBufferTest, FindCrlfNoneWhenLoneCr) {
@@ -203,18 +217,23 @@ TEST_F(InputBufferTest, CompactKeepsTheOneRun) {
     EXPECT_EQ(std::string(span.data(), span.size()), "EFGHI");
 }
 
+// compact() moves the unread bytes to the front of the storage: where an empty buffer's view starts.
 TEST_F(InputBufferTest, CompactContiguousWithOffset) {
-    InputBuffer buf(64);
-    std::string data = "hello world";
+    InputBuffer       buf(64);
+    const char *const front = buf.readable_span().data(); // empty: the front of the storage
+    std::string       data  = "hello world";
     EXPECT_TRUE(buf.append(as_span(data)));
     buf.consume(6); // read_pos -> 6, "world" remains, contiguous but offset
+    EXPECT_EQ(buf.readable_span().data(), front + 6);
 
     EXPECT_TRUE(buf.readable_span_second().empty());
     buf.compact();
 
     auto span = buf.readable_span();
+    EXPECT_EQ(span.data(), front) << "the bytes did not move to the front";
     ASSERT_EQ(span.size(), 5u);
     EXPECT_EQ(std::string(span.data(), span.size()), "world");
+    EXPECT_EQ(buf.capacity(), 64u);
 }
 
 TEST_F(InputBufferTest, GrowOnLargeAppendDataIntact) {
@@ -348,6 +367,16 @@ TEST_F(InputBufferTest, MovedFromBufferIsAnEmptyRingThatGrowsAgain) {
         ASSERT_TRUE(moved.has_value());
         EXPECT_EQ(*moved, pending);
     }
+}
+
+// append() never takes the buffer's own bytes: a slide or a growth may move or free them before they are copied. A
+// build with assertions refuses it; one without copies them here, where they fit behind themselves.
+TEST(InputBufferDeathTest, AnAppendOfItsOwnBytesIsAsserted) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe"); // a sanitizer's runtime may have a thread running already
+    InputBuffer       buf(64);
+    const std::string data = "abcd";
+    ASSERT_TRUE(buf.append(as_span(data)));
+    EXPECT_DEBUG_DEATH(buf.append(buf.readable_span()), "own bytes");
 }
 
 TEST_F(InputBufferTest, ResetKeepsCapacity) {

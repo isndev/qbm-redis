@@ -17,8 +17,10 @@
 #define QBM_REDIS_PARSER_BUFFER_H
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <new>
 #include <optional>
@@ -91,9 +93,9 @@ public:
     /// A storage above the floor whose measure (@ref DECAY_DIVISOR) is at most 1/SHRINK_DIVISOR of it is replaced by
     /// twice the measure: eight times below the point where it grows (full), so replies within a factor eight keep it.
     static constexpr size_t SHRINK_DIVISOR = 8;
-    /// At each decision the measure -- the most the buffer held -- loses 1/DECAY_DIVISOR of itself, never below what
-    /// the buffer holds then: a storage grown for a reply stays through ten decisions without it (7/8 to the 11th
-    /// power is under 1/4), and a need that stays low brings it down in steps.
+    /// At each decision the measure -- the most the buffer held -- loses 1/DECAY_DIVISOR of itself, and the append it
+    /// makes raises it to what the buffer then holds: a storage grown for a reply stays through ten decisions without
+    /// it (7/8 to the 11th power is under 1/4), and a need that stays low brings it down in steps.
     static constexpr size_t DECAY_DIVISOR = 8;
 
     /**
@@ -184,7 +186,8 @@ public:
 
     /**
      * @brief Append a block of bytes, moving the unread bytes to the front or growing storage as needed.
-     * @param data Bytes to copy into the buffer (may be empty).
+     * @param data Bytes to copy into the buffer (may be empty), never bytes of its own storage -- what @ref
+     *             readable_span gave --: the append may move or free them before it copies them (asserted).
      * @return @c true on success; @c false if the required capacity would
      *         exceed @ref MAX_CAPACITY.
      */
@@ -192,6 +195,9 @@ public:
     append(std::span<const char> data) {
         if (data.empty())
             return true;
+        assert(!(std::less<const char *>{}(data.data(), _buffer.get() + _capacity)
+                 && std::less<const char *>{}(_buffer.get(), data.data() + data.size()))
+               && "InputBuffer::append() of the buffer's own bytes");
 
         // The tail takes the bytes when one byte of it stays free, unless the buffer is empty over storage above its
         // floor; otherwise make_room() decides the storage (zero storage has no tail: it grows, without a branch of
@@ -329,11 +335,12 @@ private:
      *        the tail cannot take them or the buffer is empty over storage above its floor.
      *
      * The measure is the most the buffer held, the unread bytes with the request and the free byte included; it
-     * loses 1/@ref DECAY_DIVISOR of itself at each decision, never below the unread bytes. A storage above the floor
-     * whose measure is at most 1/@ref SHRINK_DIVISOR of it is replaced by twice the measure, at least the floor; if
-     * that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the tail
-     * cannot take the request, the unread bytes go back to the start of the storage in place if they and the request
-     * fit there, else the storage grows (detail::input_capacity_for()). A new storage receives the unread bytes only.
+     * loses 1/@ref DECAY_DIVISOR of itself at each decision, and append() raises it to what the buffer holds after.
+     * A storage above the floor whose measure is at most 1/@ref SHRINK_DIVISOR of it is replaced by twice the measure,
+     * at least the floor; if that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the
+     * tail cannot take the request, the unread bytes go back to the start of the storage in place if they and the
+     * request fit there, else the storage grows (detail::input_capacity_for()). A new storage receives the unread
+     * bytes only.
      * @return @c false if the request would take the storage past @ref MAX_CAPACITY.
      */
     QB_NOINLINE QB_COLD bool
@@ -343,7 +350,7 @@ private:
             return false; // Exceeds max capacity, whatever capacity the storage has now
         }
         const size_t most = std::max(_held_most, size() + needed + 1);
-        _held_most        = std::max(size(), most - most / DECAY_DIVISOR); // the measure decays at every decision
+        _held_most        = most - most / DECAY_DIVISOR; // the measure decays at every decision
         if (_capacity > _floor && most <= _capacity / SHRINK_DIVISOR) {
             try {
                 replace_storage(std::max(_floor, 2 * most));

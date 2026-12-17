@@ -144,7 +144,7 @@ public:
 
     /**
      * @brief Append raw wire bytes to the internal buffer.
-     * @param data Bytes to buffer.
+     * @param data Bytes to buffer, never those @ref unparsed_data() shows (InputBuffer::append()).
      * @return `true` on success, `false` if the parser has faulted or the
      *         buffer could not grow.
      */
@@ -162,7 +162,7 @@ public:
      * the @ref feed(std::string_view) overload.
      *
      * @tparam T Must be `std::span<const char>`.
-     * @param data Bytes to buffer.
+     * @param data Bytes to buffer, never those @ref unparsed_data() shows (InputBuffer::append()).
      * @return `true` on success, `false` if the parser has faulted or the
      *         buffer could not grow.
      */

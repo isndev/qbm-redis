@@ -1787,6 +1787,21 @@ TEST(StateBetweenReads, HasCompleteValueMovesNoByte) {
     }
 }
 
+// parse_all() moves no byte: what it leaves -- here an incomplete reply behind the value it hands out, its bytes off
+// the front of the storage since a parse() handed out a first value -- stays where it was.
+TEST(StateBetweenReads, ParseAllMovesNoByte) {
+    RespParser parser;
+    ASSERT_TRUE(parser.feed("+first\r\n:1\r\n*2\r\n:1\r\n"));
+    ASSERT_TRUE(parser.parse().has_value()); // the first unparsed byte is now off the front
+    const auto held   = parser.unparsed_data();
+    const auto values = parser.parse_all();
+    ASSERT_EQ(values.size(), 1u);
+    EXPECT_EQ(dump(values.front()), ":1");
+    const auto left = parser.unparsed_data();
+    EXPECT_EQ(left.data(), held.data() + 4) << "parse_all() moved the bytes it left";
+    EXPECT_EQ(std::string_view(left.data(), left.size()), "*2\r\n:1\r\n");
+}
+
 // A reply held between reads is continued after the buffer moved its bytes. Each reply starts behind a value that
 // fills the 16 KiB storage to its last free byte, is split at every byte, and the read that brings the rest -- which
 // the storage's tail cannot take -- moves the held bytes to the front, or grows the storage for the large one: the

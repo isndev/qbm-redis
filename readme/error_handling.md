@@ -283,7 +283,7 @@ code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:1
 
 - **`ViewBuffer::consume` saturates at the end.** A skip beyond the remaining bytes, including `SIZE_MAX`,
   never moves the cursor backwards; the byte count is bounded before the cursor advances.
-  <!-- src: qbm/redis/src/qbm/redis/parser/buffer.h:472-474 -->
+  <!-- src: qbm/redis/src/qbm/redis/parser/buffer.h:479-481 -->
 - **`INCOMPLETE_DATA`** is the only retryable code. On it, `parse()`/`parse_all()` consume **zero** bytes, and the
   parser keeps what it decoded of the value: the aggregates it opened, with their elements; a bulk payload's declared
   length, which it then waits for by count; how far a line was searched for its CRLF. The next call decodes only the

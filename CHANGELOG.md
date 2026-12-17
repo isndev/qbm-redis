@@ -154,7 +154,9 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `compact()` of a buffer that holds bytes moves every one of them at each call. A view of the buffered bytes --
   `readable_span()`, `RespParser::unparsed_data()` -- stays valid until the next append, or a `compact()` of a buffer
   that holds bytes. `readable_span()` returns every buffered byte and `readable_span_second()` an empty span;
-  `parse()` and `parse_all()` no longer call `compact()`.
+  `parse()` and `parse_all()` no longer call `compact()`. `append()` takes no byte of the buffer's own storage, which
+  it may move or free before it copies it, and `RespParser::feed()` none of what `unparsed_data()` shows: a build with
+  assertions refuses it.
 
 - **`RespParser` continues a reply that arrives in several reads where the last read left it (Huly QB-1284).**
   Between reads it keeps what it decoded of a reply -- the aggregates it opened with the elements they hold, a bulk
