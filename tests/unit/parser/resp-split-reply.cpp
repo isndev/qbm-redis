@@ -564,22 +564,30 @@ INSTANTIATE_TEST_SUITE_P(ReadSizes, EachElementIsBuiltOnce,
 // The bytes an earlier read decoded or searched are not read again.
 // ---------------------------------------------------------------------------------------------------------------
 
+// A line inside an aggregate an earlier read opened is searched only in the bytes no read searched. A line alone --
+// nothing of its reply decoded -- is searched again from its first byte by the read after the first, once: from the
+// read after that on, only new bytes are searched.
 TEST(BytesAReadDecoded, ALineIsSearchedForItsEndOnlyInBytesNoReadSearched) {
     for (const std::string_view prefix : {std::string_view(""), std::string_view("*2\r\n:1\r\n")}) {
         for (const char type : {type_id::SIMPLE_STRING, type_id::SIMPLE_ERROR}) {
             SCOPED_TRACE(std::string(prefix) + type);
             const std::string line(1000, 'a');
+            const std::string again = prefix.empty() ? "b" : ""; // the read that searches a line alone again, once
             RespParser        parser;
             ASSERT_TRUE(parser.feed(std::string(prefix) + type + line));
             EXPECT_TRUE(parser.parse_all().empty());
-            // A CRLF written into the part of the line the first read searched: a search that starts again from the
+            if (!again.empty()) {
+                ASSERT_TRUE(parser.feed(again));
+                EXPECT_TRUE(parser.parse_all().empty());
+            }
+            // A CRLF written into the part of the line the reads searched: a search that starts again from the
             // line's first byte ends the line there.
             overwrite_held_bytes(parser, prefix.size() + 101, "\r\n");
             ASSERT_TRUE(parser.feed("z\r\n"));
             auto values = parser.parse_all();
             ASSERT_FALSE(parser.has_error()) << "the bytes after the written CRLF were decoded as a reply";
             ASSERT_EQ(values.size(), 1u);
-            std::string expected_line = line + "z";
+            std::string expected_line = line + again + "z";
             expected_line.replace(100, 2, "\r\n");
             const Value *got = &values.front();
             if (!prefix.empty()) {
@@ -593,6 +601,39 @@ TEST(BytesAReadDecoded, ALineIsSearchedForItsEndOnlyInBytesNoReadSearched) {
             else
                 EXPECT_EQ(dump(*got), "-" + expected_line + "|");
         }
+    }
+}
+
+// A line alone cut over many reads is searched again from its first byte by the read after the first, and never again:
+// a CRLF written after each read from the second on, into the bytes the reads searched, is never found. So, every read
+// bringing bytes, no byte is searched more than twice -- once as it arrives, once more by that second read or, for a
+// read's last byte, by the next read (a CR there may begin a CRLF) -- and a line costs at most twice its bytes. Lines of
+// 3 000 bytes in reads of 1, 7 and 100 bytes: the value is the line as the parser held it, every written CRLF inside.
+TEST(BytesAReadDecoded, ALineAloneIsSearchedTwiceAtMost) {
+    for (const std::size_t read : {std::size_t{1}, std::size_t{7}, std::size_t{100}}) {
+        SCOPED_TRACE(read);
+        const std::string  wire = "+" + std::string(3000, 'a') + "\r\n";
+        std::string        held = wire; // the bytes as the parser holds them, the CRLFs written included
+        RespParser         parser;
+        std::vector<Value> values;
+        std::size_t        fed = 0, writes = 0;
+        for (std::size_t r = 0; fed < wire.size() && values.empty(); ++r) {
+            const std::size_t n = std::min(read, wire.size() - fed);
+            ASSERT_TRUE(parser.feed(std::string_view(wire).substr(fed, n)));
+            fed += n;
+            for (auto &value : parser.parse_all())
+                values.push_back(std::move(value));
+            const std::size_t searched = parser.unparsed_data().size(); // the next read searches from its last byte on
+            if (values.empty() && r >= 1 && searched >= 4) {
+                const std::size_t at = 1 + (writes++ * 7) % (searched - 3); // after the type byte, before the last two
+                overwrite_held_bytes(parser, at, "\r\n");
+                held.replace(at, 2, "\r\n");
+            }
+        }
+        ASSERT_FALSE(parser.has_error()) << "a written CRLF was found: the line was searched again from its start";
+        ASSERT_EQ(values.size(), 1u);
+        EXPECT_GT(writes, 0u);
+        EXPECT_EQ(dump(values.front()), "+" + held.substr(1, held.size() - 3));
     }
 }
 
@@ -1823,8 +1864,9 @@ handed_out(RespParser &parser) {
 // moved by construction, by assignment over a parser holding a reply of its own under the other protocol, and onto
 // itself: the target is fed the rest of the reply and a map, and gives what a twin that was never moved gives -- with
 // the bytes the source decoded or searched overwritten in both by bytes that change the answer of a decode that reads
-// them again, so the target continues the reply and does not decode it again; the source stands as a new parser and
-// gives, fed two reads whose first ends inside a reply, what a new parser gives.
+// them again, so the target continues the reply as the source would have (a line alone, decoded again from its first
+// byte by the next read, is decoded so by both); the source stands as a new parser and gives, fed two reads whose first
+// ends inside a reply, what a new parser gives.
 TEST(StateBetweenReads, AMovedParsersTargetContinuesTheReplyAndItsSourceStartsAnew) {
     struct Held {
         const char      *name;
@@ -1931,6 +1973,30 @@ TEST(StateBetweenReads, AValueHasCompleteValueDecodedIsHandedOutNext) {
     ASSERT_EQ(rest.size(), 1u);
     EXPECT_EQ(dump(rest.front()), "+next");
     EXPECT_TRUE(parser.unparsed_data().empty());
+
+    // The same after a line alone that the next read decoded again, and after a reset() that dropped one: what the
+    // question found is handed out as found -- a byte written over it since is not read.
+    for (const bool reset : {false, true}) {
+        SCOPED_TRACE(reset ? "after reset()" : "after a line alone continued");
+        RespParser next;
+        ASSERT_TRUE(next.feed("+O"));
+        ASSERT_TRUE(next.parse_all().empty());
+        if (reset) {
+            next.reset();
+        } else {
+            ASSERT_TRUE(next.feed("K\r\n"));
+            const auto ok = next.parse_all();
+            ASSERT_EQ(ok.size(), 1u);
+            EXPECT_EQ(dump(ok.front()), "+OK");
+        }
+        ASSERT_TRUE(next.feed(":12\r\n"));
+        ASSERT_TRUE(next.has_complete_value());
+        overwrite_held_bytes(next, 1, "9");
+        const auto found = next.parse();
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(dump(*found), ":12") << "the value the question found was decoded again";
+        EXPECT_EQ(next.state(), State::READY);
+    }
 }
 
 TEST(StateBetweenReads, AProtocolErrorFaultsAtTheReplyThatHoldsIt) {

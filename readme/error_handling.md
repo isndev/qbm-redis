@@ -279,7 +279,7 @@ The streaming `RespParser` separates two failure modes precisely, because confla
 Its result-returning parse methods are templates with a default argument tied to the local `ParseResult<Value>` type.
 A C++20 and a C++23 translation unit therefore use distinct linker symbols while each keeps its own
 `qb::expected` representation. Calls such as `parser.parse()` and `parser::parse(data)` keep their spelling;
-code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1306`).
+code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1331`).
 
 - **`ViewBuffer::consume` saturates at the end.** A skip beyond the remaining bytes, including `SIZE_MAX`,
   never moves the cursor backwards; the byte count is bounded before the cursor advances.
@@ -287,7 +287,9 @@ code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:1
 - **`INCOMPLETE_DATA`** is the only retryable code. On it, `parse()`/`parse_all()` consume **zero** bytes, and the
   parser keeps what it decoded of the value: the aggregates it opened, with their elements; a bulk payload's declared
   length, which it then waits for by count; how far a line was searched for its CRLF. The next call decodes only the
-  bytes that follow, so a reply costs its own size whatever the number of reads it arrives in (but the read that ends
+  bytes that follow -- but for a reply nothing of which was decoded, a line alone, which the read after the first
+  decodes again from its first byte, once, as 3.3.0 did at every read: a byte is searched twice at most --, so a
+  reply costs its own size whatever the number of reads it arrives in (but the read that ends
   it in error frees what was built), and each element is built once (`src/qbm/redis/parser/parser.h:313-316`, `src/qbm/redis/parser/parser.h:229-241`, `resume_held()`). Keep
   feeding; this is not an error.
 - **Any other code** is a fatal protocol error. `parse_all()` sets `_state = State::FAULT`, after which `feed()` returns

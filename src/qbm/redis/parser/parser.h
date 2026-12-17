@@ -6,10 +6,10 @@
  * byte stream of RESP2/RESP3 data into typed @ref qb::redis::parser::Value
  * objects. Data is appended with @ref qb::redis::parser::RespParser::feed and
  * decoded with @ref qb::redis::parser::RespParser::parse (one value) or @ref
- * qb::redis::parser::RespParser::parse_all (every buffered value). A value that
- * arrives in several reads is decoded once: its bytes stay buffered until it is
- * whole, what is decoded of it is kept, and each read decodes only the bytes that
- * follow. Also provides @ref qb::redis::parser::ParserConfig (limits and
+ * qb::redis::parser::RespParser::parse_all (every buffered value). A value that arrives in several reads stays buffered
+ * until it is whole, what is decoded of it is kept, and each read decodes only the bytes that follow -- but the read
+ * after the first, which decodes again a value nothing of which was decoded (a line alone), once: a byte is searched
+ * twice at most. Also provides @ref qb::redis::parser::ParserConfig (limits and
  * protocol selection) and the one-shot convenience entry point @ref
  * qb::redis::parser::parse.
  *
@@ -88,13 +88,13 @@ enum class State {
  * @class RespParser
  * @brief Streaming RESP2/RESP3 parser for async I/O.
  *
- * Append bytes with @ref feed(), then decode buffered values with @ref parse()
- * (a single value) or @ref parse_all() (every complete value). A value still
- * incomplete is resumed, never decoded again: the aggregates it opened keep their
- * elements, a bulk payload waits for its declared length, and a line is searched
- * for its CRLF in new bytes only. A fatal protocol error faults the parser (see
- * @ref has_error) so the connection can be torn down rather than spinning on
- * corrupt input. Each @ref Value owns copies of the bytes it decodes.
+ * Append bytes with @ref feed(), then decode buffered values with @ref parse() (a single value) or @ref parse_all()
+ * (every complete value). A value still incomplete is resumed: the aggregates it opened keep their elements, a bulk
+ * payload waits for its declared length, and a line is searched for its CRLF in new bytes only. A value nothing of
+ * which was decoded -- a line alone, as a status or an integer reply -- is decoded again from its first byte by the
+ * next read, once, as 3.3.0 did at every read: a byte is searched twice at most.
+ * A fatal protocol error faults the parser (see @ref has_error) so the connection can be torn down rather than
+ * spinning on corrupt input. Each @ref Value owns copies of the bytes it decodes.
  */
 class RespParser {
 public:
@@ -907,6 +907,23 @@ private:
     resume_value(ViewBuffer &view) {
         ParseResult<Value> result = _held ? resume_held(view) : parse_value(view, 0);
         if (!result.has_value() && !_held && result.error().code() == ParseErrorCode::INCOMPLETE_DATA) [[unlikely]]
+            hold(view, 0, 0, true);
+        return result;
+    }
+
+    // A value nothing of which was decoded -- no aggregate opened, no payload owed: a line, or the few bytes of a
+    // boolean or a null --, continued by the read after the one that left it: decoded again from its first byte, as
+    // 3.3.0 did, its bytes costing less to search again than the state a continuation keeps. Once only: still
+    // incomplete, it is held as any other value is, and the next reads search only the bytes they bring -- a byte is
+    // searched twice at most.
+    template <typename Abi = ParseResult<Value>>
+    [[nodiscard]] QB_NOINLINE ParseResult<Value>
+                              decode_again(ViewBuffer &view) {
+        _again                    = false;
+        _held                     = false;
+        _state                    = State::READY;
+        ParseResult<Value> result = parse_value(view, 0);
+        if (!result.has_value() && result.error().code() == ParseErrorCode::INCOMPLETE_DATA)
             hold(view, 0, 0);
         return result;
     }
@@ -916,6 +933,8 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] QB_NOINLINE auto
     resume_held(ViewBuffer &view) -> ParseResult<Value> try {
+        if (_again) // nothing of the held value decoded: decoded again from its first byte, once
+            return decode_again(view);
         if (_error) [[unlikely]] { // the protocol error has_complete_value() found: handed out, not decoded again
             ParseResult<Value> found = unexpected<ParseError>(std::move(*_error));
             forget_partial_value();
@@ -1101,9 +1120,10 @@ private:
     }
 
     // A value turned out incomplete: the aggregates its decode saved (from `open` on, innermost first) are put
-    // outermost first, and where and what the next call continues is noted. It allocates nothing.
+    // outermost first, and where and what the next call continues is noted. It allocates nothing. `again`: a value
+    // the read that started it left incomplete, decoded again by the next read when nothing of it was decoded.
     void
-    hold(const ViewBuffer &view, size_t open, size_t fallback) noexcept {
+    hold(const ViewBuffer &view, size_t open, size_t fallback, bool again = false) noexcept {
         std::reverse(_stack.begin() + static_cast<std::ptrdiff_t>(open), _stack.end());
         _resume         = _noted != NO_OFFSET ? _noted : fallback;
         _noted          = NO_OFFSET;
@@ -1130,7 +1150,8 @@ private:
                     _state = State::PARSING_SIMPLE;
             }
         }
-        _held = true;
+        _held  = true;
+        _again = again && _stack.empty() && _bulk_type == 0; // nothing decoded: decode_again() takes the next read
     }
 
     /// The fewest bytes a value takes on the wire (`+\r\n`, `_\r\n`): the children a run of bytes can hold, at most.
@@ -1207,6 +1228,7 @@ private:
         _ready.reset();
         _error.reset();
         _held        = false;
+        _again       = false;
         _resume      = 0;
         _line_scan   = 0;
         _line_end    = 0;
@@ -1238,7 +1260,8 @@ public:
         , _noted(other._noted)
         , _bulk_len(other._bulk_len)
         , _bulk_type(other._bulk_type)
-        , _held(other._held) {
+        , _held(other._held)
+        , _again(other._again) {
         other.forget_partial_value();
     }
 
@@ -1264,6 +1287,7 @@ public:
             _bulk_len    = other._bulk_len;
             _bulk_type   = other._bulk_type;
             _held        = other._held;
+            _again       = other._again;
             other.forget_partial_value();
         }
         return *this;
@@ -1289,6 +1313,7 @@ private:
     mutable size_t                    _bulk_len    = 0;
     mutable char                      _bulk_type   = 0;     ///< The type byte of a bulk payload owed; 0 if none.
     mutable bool                      _held        = false; ///< Part of a value is held, or a whole one (COMPLETE).
+    mutable bool                      _again       = false; ///< Nothing of the held value decoded: decode_again() next.
 };
 
 // ============================================================================
