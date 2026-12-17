@@ -138,70 +138,66 @@ TEST_F(InputBufferTest, PeekBounds) {
     EXPECT_FALSE(buf.peek(buf.size()).has_value()); // explicit size()
 }
 
-// Wrap-around: append/consume/append crossing the physical end so the data
-// is split across readable_span() + readable_span_second(); reconstruct it.
-TEST_F(InputBufferTest, WrapAroundSecondSpan) {
-    // capacity 8; sentinel keeps one slot free so usable run is < capacity.
-    InputBuffer buf(8);
-    ASSERT_EQ(buf.capacity(), 8u);
+// An append the storage's tail cannot take moves the unread bytes to the front, in place, when they and the append
+// fill at most half the storage: the bytes stay one run, readable_span() shows all of them and readable_span_second()
+// none, the storage keeps its capacity.
+TEST_F(InputBufferTest, AnAppendPastTheTailMovesTheUnreadBytesToTheFront) {
+    InputBuffer buf(16);
+    ASSERT_EQ(buf.capacity(), 16u);
 
-    std::string first = "ABCDE"; // write_pos -> 5
+    std::string first = "ABCDEFGHIJ"; // write_pos -> 10
     EXPECT_TRUE(buf.append(as_span(first)));
-    buf.consume(4); // read_pos -> 4, "E" remains
+    buf.consume(9); // read_pos -> 9, "J" remains
     EXPECT_EQ(buf.size(), 1u);
 
-    // Append 4 more: "FGH" up to physical end (idx 5,6,7) then "I" wraps to idx 0.
-    std::string second = "FGHI";
+    // 6 more bytes: the tail (6 bytes, one kept free) cannot take them; "J", them and the free byte fill 8 of 16, so
+    // "J" moves to the front and "KLMNOP" follows it.
+    std::string second = "KLMNOP";
     EXPECT_TRUE(buf.append(as_span(second)));
-    EXPECT_EQ(buf.size(), 5u); // "EFGHI"
+    EXPECT_EQ(buf.size(), 7u); // "JKLMNOP"
+    EXPECT_EQ(buf.capacity(), 16u);
 
     auto s1 = buf.readable_span();
-    auto s2 = buf.readable_span_second();
-    EXPECT_FALSE(s2.empty()); // data wrapped, so second span is non-empty
+    EXPECT_TRUE(buf.readable_span_second().empty()); // one run, always
+    EXPECT_EQ(std::string(s1.data(), s1.size()), "JKLMNOP");
 
-    std::string reconstructed(s1.data(), s1.size());
-    reconstructed.append(s2.data(), s2.size());
-    EXPECT_EQ(reconstructed, "EFGHI");
-
-    // peek must traverse the wrap transparently.
     ASSERT_TRUE(buf.peek(0).has_value());
-    EXPECT_EQ(*buf.peek(0), 'E');
-    ASSERT_TRUE(buf.peek(4).has_value());
-    EXPECT_EQ(*buf.peek(4), 'I'); // the wrapped byte
+    EXPECT_EQ(*buf.peek(0), 'J');
+    ASSERT_TRUE(buf.peek(6).has_value());
+    EXPECT_EQ(*buf.peek(6), 'P');
 }
 
-// extract_line across a wrapped buffer must still recover the logical line.
-TEST_F(InputBufferTest, ExtractLineAcrossWrap) {
+// extract_line after the unread bytes moved to the front recovers the line.
+TEST_F(InputBufferTest, ExtractLineAfterTheUnreadBytesMoved) {
     InputBuffer buf(8);
     std::string first = "ABCDE";
     EXPECT_TRUE(buf.append(as_span(first)));
     buf.consume(4); // "E" remains, read_pos near the end
 
-    // Append so that the CRLF and tail wrap around the physical end.
     std::string second = "F\r\nGI";
     EXPECT_TRUE(buf.append(as_span(second)));
-    ASSERT_FALSE(buf.readable_span_second().empty());
+    EXPECT_TRUE(buf.readable_span_second().empty());
 
     auto line = buf.extract_line();
     ASSERT_TRUE(line.has_value());
-    EXPECT_EQ(*line, "EF"); // logical bytes before the wrapped CRLF
+    EXPECT_EQ(*line, "EF");
     auto rest = buf.extract_bytes(2);
     ASSERT_TRUE(rest.has_value());
     EXPECT_EQ(*rest, "GI");
 }
 
-TEST_F(InputBufferTest, CompactWrappedDataBecomesContiguous) {
+// compact() keeps the one run: the bytes are where readable_span() said, moved to the front if they were not there.
+TEST_F(InputBufferTest, CompactKeepsTheOneRun) {
     InputBuffer buf(8);
     std::string first = "ABCDE";
     EXPECT_TRUE(buf.append(as_span(first)));
     buf.consume(4);
     std::string second = "FGHI";
     EXPECT_TRUE(buf.append(as_span(second)));
-    ASSERT_FALSE(buf.readable_span_second().empty()); // wrapped first
 
     buf.compact();
 
-    EXPECT_TRUE(buf.readable_span_second().empty()); // now contiguous
+    EXPECT_TRUE(buf.readable_span_second().empty());
     auto span = buf.readable_span();
     ASSERT_EQ(span.size(), 5u);
     EXPECT_EQ(std::string(span.data(), span.size()), "EFGHI");
@@ -364,6 +360,76 @@ TEST_F(InputBufferTest, ResetKeepsCapacity) {
     EXPECT_TRUE(buf.empty());
     EXPECT_EQ(buf.size(), 0u);
     EXPECT_EQ(buf.capacity(), cap); // storage retained
+}
+
+// The storage is not filled with zeros, and no byte of it is read before it was written: the readable range is what
+// append() wrote, through a growth, the storage given back and grown again, and a slide. Each stage reads back the
+// pattern it wrote, byte for byte.
+TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
+    auto pattern = [](size_t n, int seed) {
+        std::string bytes(n, '\0');
+        for (size_t i = 0; i < n; ++i)
+            bytes[i] = static_cast<char>((i * 31 + static_cast<size_t>(seed)) % 251);
+        return bytes;
+    };
+    auto as_string = [](std::span<const char> view) {
+        return std::string(view.data(), view.size());
+    };
+    InputBuffer buf;
+    const auto  first = pattern(40000, 1); // grows past the default
+    ASSERT_TRUE(buf.append(as_span(first)));
+    EXPECT_GT(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
+    EXPECT_EQ(as_string(buf.readable_span()), first);
+    buf.consume(first.size()); // empty: the storage is given back
+    EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
+    const auto second = pattern(50000, 2); // grows again from the default
+    ASSERT_TRUE(buf.append(as_span(second)));
+    EXPECT_EQ(as_string(buf.readable_span()), second);
+    const size_t capacity = buf.capacity();
+    const auto   more     = pattern(45000, 3); // fits behind: written where nothing was before
+    ASSERT_TRUE(buf.append(as_span(more)));
+    EXPECT_EQ(as_string(buf.readable_span()), second + more);
+    buf.consume(second.size() + more.size() - 10); // ten bytes left near the end of the storage
+    const auto last = pattern(6000, 4);            // the tail cannot take it; the ten bytes slide to the front
+    ASSERT_TRUE(buf.append(as_span(last)));
+    EXPECT_EQ(buf.capacity(), capacity) << "the ten bytes and the read fill less than half: a slide, no growth";
+    EXPECT_EQ(as_string(buf.readable_span()), more.substr(more.size() - 10) + last);
+}
+
+// An emptied buffer gives storage larger than DEFAULT_CAPACITY back, whichever call empties it: consume() of every
+// byte, reset(), compact() on a buffer that never held a byte. Storage at the default or under it stays.
+TEST_F(InputBufferTest, AnEmptiedBufferGivesStorageLargerThanTheDefaultBack) {
+    const size_t large = 4 * InputBuffer::DEFAULT_CAPACITY;
+    std::string  data(100, 'q');
+    {
+        InputBuffer buf(large);
+        ASSERT_TRUE(buf.append(as_span(data)));
+        buf.consume(99);
+        EXPECT_EQ(buf.capacity(), large) << "one byte still waits";
+        buf.consume(1);
+        EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
+    }
+    {
+        InputBuffer buf(large);
+        ASSERT_TRUE(buf.append(as_span(data)));
+        buf.reset();
+        EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
+    }
+    {
+        InputBuffer buf(large);
+        ASSERT_TRUE(buf.append(as_span(data)));
+        buf.compact();
+        EXPECT_EQ(buf.capacity(), large) << "compact() of a buffer that holds bytes moves them, nothing else";
+        buf.consume(50);
+        buf.compact();
+        EXPECT_EQ(buf.capacity(), large);
+        EXPECT_EQ(buf.size(), 50u);
+    }
+    {
+        InputBuffer buf(large);
+        buf.compact();
+        EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
+    }
 }
 
 // ============================================================================

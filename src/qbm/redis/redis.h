@@ -152,9 +152,9 @@ public:
 
             _fed_bytes = current_size;
 
-            // parse_all() compacts the buffer, then uses a non-destructive
-            // ViewBuffer pass.  Incomplete aggregates leave no bytes consumed,
-            // so they are retried intact when more data arrives.
+            // parse_all() continues the reply an earlier read left incomplete:
+            // what it decoded is kept and only the bytes that follow are
+            // decoded; the buffered bytes stay where they are.
             auto parsed = _parser.parse_all();
             for (auto &v : parsed)
                 _pending_messages.push_back(std::move(v));
@@ -201,8 +201,8 @@ public:
             }
         }
 
-        // Reclaim memory from the parser's internal buffer.
-        _parser.compact();
+        // No compact(): the parser's buffer gives storage larger than its
+        // default back by itself, once every buffered byte is consumed.
     }
 
     void

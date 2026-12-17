@@ -113,6 +113,56 @@ All notable changes to the qbm-redis module are documented here. The format is b
   is described in qb's CHANGELOG; this module's sources are untouched and its reference says the new behaviour
   (`llm/qbm-redis.llm.api.md`, `disconnect`).
 
+- **The parser's state queries say where a reply that arrives in several reads stands (Huly QB-1284).**
+  `RespParser::state()` named only `READY` or `FAULT`, and `is_parsing()` was never true. Between two reads of one
+  reply, `state()` now names what the next byte continues -- `PARSING_LENGTH`, `PARSING_SIMPLE`, `PARSING_BULK` or
+  `PARSING_AGGREGATE` --, `is_parsing()` is true and `is_ready()` false; `COMPLETE` and `is_complete()` mark a value
+  that `has_complete_value()` decoded and the next `parse()` or `parse_all()` hands out. A program that read
+  `is_ready()` as "not faulted" reads `!has_error()`.
+
+- **`RespParser::has_complete_value()` keeps what it finds (Huly QB-1284).** It continues the decode that `parse()`
+  and `parse_all()` continue, and what it finds -- a complete value or the protocol error -- is what they hand out
+  next: asking before each read costs no second decode.
+
+- **The parser's buffer holds at most `InputBuffer::MAX_CAPACITY` bytes (Huly QB-1284).** `InputBuffer`'s storage
+  grows up to `MAX_CAPACITY` (512 MiB) and no further: a request that fits is granted and one that would take the
+  storage past the limit is refused. A reply and the bytes buffered with it are received up to 512 MiB less one byte,
+  and a bulk whose payload and CRLF cannot fit there after the bytes of its reply before it is refused at its length
+  line, with the `BUFFER_OVERFLOW` a payload past `max_bulk_size` gets. A buffer constructed past `MAX_CAPACITY`
+  holds `MAX_CAPACITY`.
+
+- **`InputBuffer` keeps the buffered bytes in one contiguous run (Huly QB-1284).** When the storage's tail cannot
+  take a read, `append()` moves the unread bytes to the front in place if they and the read fill at most half the
+  storage, else it grows the storage to twice what they and the read need; either way as many bytes as it moved fit
+  behind them before the next move, so below `MAX_CAPACITY` the bytes moved stay under twice the bytes appended.
+  `readable_span()` returns every buffered byte and `readable_span_second()` an empty span;
+  `RespParser::unparsed_data()` shows every buffered byte, and a view of them stays valid until a call that is not
+  `const` (`has_complete_value()` moves none). `parse()` and `parse_all()` move no byte and no longer call
+  `compact()`: once every buffered byte is consumed, and on `reset()` or `compact()` of an empty buffer, the buffer
+  gives storage larger than `DEFAULT_CAPACITY` back, a storage it was constructed with included.
+
+- **`RespParser` continues a reply that arrives in several reads where the last read left it (Huly QB-1284).**
+  Between reads it keeps what it decoded of a reply -- the aggregates it opened with the elements they hold, a bulk
+  payload's declared length, how far a line was searched for its CRLF -- and `parse()` and `parse_all()` decode only
+  the bytes a read brings: each element is built once, and a read costs in proportion to the bytes it brings, but the
+  read that ends a reply in error, which frees what was built. What a reply holds between reads follows the bytes
+  that arrived, not the counts they declare. A reply whole in one read decodes as before; the values and the errors
+  are those of 3.3.0, found at the same byte. `qbm-redis-test-unit-resp-split-reply` holds it.
+
+- **`has_complete_value()` answers `true` when the next `parse()` has an answer (Huly QB-1284).** It answers `true`
+  once the buffered bytes hold a complete value or a protocol error -- the next `parse()` returns the error,
+  `parse_all()` faults on it -- and asking faults nothing.
+
+- **`parse_all()` releases a call's bytes once every value of the call is in its result (Huly QB-1284).** An
+  exception thrown while it hands the values out -- a `std::bad_alloc` -- leaves them buffered, and the next call
+  decodes them again.
+
+### Removed
+
+- **`src/qbm/redis/parser/README.md` (Huly QB-1284).** It described a `RedisProtocolParser`, a `StreamingParser` and a
+  `<qb/redis/parser.h>` header that the module never had. The parser's reference is `llm/qbm-redis.llm.api.md`
+  (Protocol & parser) and `readme/error_handling.md`.
+
 ### Fixed
 
 - **A run that spends its policy, and a connect() that fails, say how the attempt ended (Huly QB-1283).** A run

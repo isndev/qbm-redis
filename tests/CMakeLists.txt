@@ -191,3 +191,7 @@ qredis_test(system cluster-redirects system/connection/cluster-redirects.cpp EXT
 qredis_test(unit oneway-batch unit/commands/oneway-batch.cpp EXTRA_LABELS commands)
 qredis_test(system oneway-batch system/connection/oneway-batch.cpp EXTRA_LABELS coroutine)
 qredis_itest(oneway-batch integration/connection/oneway-batch.cpp)
+
+# UNIT -- a reply that arrives in several reads is decoded once: the elements each read builds, the bytes it reads
+# again, the state between reads, the limits at the length line, and every chunking of a corpus (Huly QB-1284).
+qredis_test(unit resp-split-reply unit/parser/resp-split-reply.cpp EXTRA_LABELS parser)

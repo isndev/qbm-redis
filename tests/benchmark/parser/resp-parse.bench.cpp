@@ -20,6 +20,8 @@
  *   - 1000-array     *1000 of small ints                (wide aggregate stress)
  *   - 10k-small      10000 pipelined ":i\r\n" frames    (batch parse_all throughput)
  *   - parser-reuse   feed/parse/compact one frame ×N    (reset-free reuse path)
+ *   - 64KiB-reads    *100000 of small ints in 64 KiB reads (one reply read in pieces:
+ *                    parse_all() after each read, as the client does)
  *
  * Daemon-free: every input is built in-process from byte literals/generators; no
  * socket, no event loop. All corpus construction is hoisted out of the timed
@@ -410,6 +412,58 @@ BM_RespParse_ParserReuse(benchmark::State &state) {
     state.SetItemsProcessed(state.iterations());
 }
 
+// ---------------------------------------------------------------------------
+// One reply read in pieces: a 100 000-element array fed in 64 KiB reads (qb-io's
+// read size), parse_all() after each read, as the client's getMessageSize()
+// drives it. A read decodes only the bytes it brings, so each element is built
+// once whatever the number of reads.
+// ---------------------------------------------------------------------------
+
+std::vector<Value>
+decode_in_reads(const std::string &frame, std::size_t read_size, bool &clean) {
+    RespParser         parser(resp3_config());
+    std::vector<Value> values;
+    for (std::size_t at = 0; at < frame.size(); at += read_size) {
+        parser.feed(std::string_view(frame).substr(at, read_size));
+        for (auto &value : parser.parse_all())
+            values.push_back(std::move(value));
+    }
+    clean = !parser.has_error() && parser.unparsed_data().empty();
+    return values;
+}
+
+void
+BM_RespParse_ArrayIn64KiBReads(benchmark::State &state) {
+    static const std::string frame     = make_wide_array(100000);
+    constexpr std::size_t    read_size = 64 * 1024;
+
+    {
+        bool clean  = false;
+        auto values = decode_in_reads(frame, read_size, clean);
+        if (!clean || values.size() != 1 || !values[0].is_array() || values[0].as_array().size() != 100000u) {
+            state.SkipWithError("64KiB-reads parse_all count, type or consumption mismatch");
+            return;
+        }
+        const auto &array = values[0].as_array();
+        for (std::size_t i = 0; i < array.size(); ++i) {
+            if (!array[i] || !array[i]->is_integer() || array[i]->as_integer().value != static_cast<std::int64_t>(i)) {
+                state.SkipWithError("64KiB-reads element type, value or order mismatch");
+                return;
+            }
+        }
+    }
+
+    for (auto _ : state) {
+        bool clean  = false;
+        auto values = decode_in_reads(frame, read_size, clean);
+        benchmark::DoNotOptimize(values);
+        benchmark::DoNotOptimize(clean);
+    }
+
+    state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(frame.size()));
+    state.SetItemsProcessed(state.iterations());
+}
+
 } // namespace
 
 // corpus: 0=+OK 1=:int 2=bulk-small 3=bulk-1MB 4=bulk-10MB 5=array 6=map 7=set
@@ -433,5 +487,7 @@ BENCHMARK(BM_RespParse_WideArray)->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_RespParse_SmallBatch)->Arg(1000)->Arg(10000)->ArgNames({"frames"})->Unit(benchmark::kMicrosecond);
 
 BENCHMARK(BM_RespParse_ParserReuse)->Unit(benchmark::kNanosecond);
+
+BENCHMARK(BM_RespParse_ArrayIn64KiBReads)->Unit(benchmark::kMillisecond);
 
 BENCHMARK_MAIN();

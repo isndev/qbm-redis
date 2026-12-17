@@ -3,9 +3,8 @@
  * @brief Streaming byte buffers for RESP parsing.
  *
  * Provides two complementary buffer types used by the RESP parser:
- *   - @ref qb::redis::parser::InputBuffer : an owning circular (ring) buffer
- *     that accumulates inbound bytes across socket reads and handles data that
- *     wraps around the physical end of its storage.
+ *   - @ref qb::redis::parser::InputBuffer : an owning buffer that accumulates
+ *     inbound bytes across socket reads and keeps them in one contiguous run.
  *   - @ref qb::redis::parser::ViewBuffer : a non-owning cursor over contiguous
  *     external memory, enabling zero-copy line/byte extraction.
  *
@@ -20,37 +19,61 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 #include <qb/utility/branch_hints.h>
 
 namespace qb::redis::parser {
 
 // ============================================================================
-// Circular buffer optimized for streaming RESP data
+// Contiguous buffer for streaming RESP data
 // ============================================================================
+
+namespace detail {
+/**
+ * @brief The storage a request of @p needed more bytes takes when the tail of @p capacity cannot: @p size bytes are
+ *        held, one byte stays free, under @p limit.
+ * @return 0 if `size + needed + 1 > limit`, computed without wrapping: refused, whatever @p capacity is. @p capacity
+ *         -- the held bytes slide to the front -- if `size + needed + 1` is at most half of it. Else twice
+ *         `size + needed + 1`, at most @p limit: at the limit the held bytes slide whenever they fit.
+ */
+[[nodiscard]] constexpr size_t
+input_capacity_for(size_t size, size_t needed, size_t capacity, size_t limit) noexcept {
+    if (needed >= limit || size >= limit - needed)
+        return 0;
+    const size_t required = size + needed + 1;
+    if (required <= capacity / 2)
+        return capacity;
+    return required <= limit / 2 ? 2 * required : limit;
+}
+
+/// The storage a buffer constructed for @p requested bytes takes: at least one byte, at most @p limit.
+[[nodiscard]] constexpr size_t
+initial_capacity(size_t requested, size_t limit) noexcept {
+    return requested == 0 ? 1 : requested < limit ? requested : limit;
+}
+} // namespace detail
 
 /**
  * @class InputBuffer
- * @brief Owning circular (ring) buffer for streaming RESP data ingestion.
+ * @brief Owning buffer for streaming RESP data ingestion: the buffered bytes are always one contiguous run.
  *
- * Accumulates inbound bytes across multiple socket reads and exposes them for
- * parsing through @ref readable_span / @ref readable_span_second, @ref peek,
- * @ref find_crlf, @ref extract_line and @ref extract_bytes. Storage grows on
- * demand up to @ref MAX_CAPACITY and may be reclaimed via @ref compact.
+ * Accumulates inbound bytes across socket reads and exposes them for parsing through @ref readable_span, @ref peek,
+ * @ref find_crlf, @ref extract_line and @ref extract_bytes. The bytes never wrap around the end of the storage: when
+ * its tail cannot take a read, @ref append slides the unread bytes to the front in place if they fill at most half
+ * of the storage with the read, else grows the storage to twice what they and the read need, up to @ref MAX_CAPACITY
+ * (detail::input_capacity_for() says which). Either way at least as many bytes as it moved fit behind them before the
+ * next move: below MAX_CAPACITY the bytes moved stay under twice the bytes appended. Once the buffer is empty -- every
+ * byte consumed, or @ref reset -- storage larger than @ref DEFAULT_CAPACITY is given back. One byte of the storage
+ * stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span stays valid until the
+ * next call that is not `const`.
  *
- * Because the storage is circular, logically contiguous data may physically
- * wrap around the end of the buffer; readers must therefore consult both
- * @ref readable_span and @ref readable_span_second. The implementation
- * deliberately keeps one sentinel slot free so a completely full buffer is
- * never mistaken for an empty one (see @ref ensure_space and @ref compact).
- *
- * The type is move-only (non-copyable, movable). Zero storage -- what a moved-from
- * buffer holds -- is a valid empty ring that the next append grows (Huly QB-631).
+ * The type is move-only (non-copyable, movable). Zero storage -- what a moved-from buffer holds -- is a valid empty
+ * buffer that the next append grows (Huly QB-631).
  */
 class InputBuffer {
 public:
@@ -61,28 +84,30 @@ public:
 
     /**
      * @brief Construct a buffer with the given initial storage capacity.
-     * @param initial_capacity Number of bytes to pre-allocate
-     *                         (defaults to @ref DEFAULT_CAPACITY; zero uses one byte
-     *                         so the ring always has storage for its sentinel).
+     * @param initial_capacity Number of bytes to pre-allocate (defaults to @ref DEFAULT_CAPACITY), at least one and
+     *                         at most @ref MAX_CAPACITY.
      */
     explicit InputBuffer(size_t initial_capacity = DEFAULT_CAPACITY)
-        : _buffer(std::max<size_t>(initial_capacity, 1))
+        : _capacity(detail::initial_capacity(initial_capacity, MAX_CAPACITY))
+        , _buffer(new char[_capacity])
         , _read_pos(0)
         , _write_pos(0) {}
 
     InputBuffer(const InputBuffer &)            = delete;
     InputBuffer &operator=(const InputBuffer &) = delete;
 
-    /// Take the storage; the source is left an empty ring (cursors at zero) over no storage.
+    /// Take the storage; the source is left empty (cursors at zero) over no storage.
     InputBuffer(InputBuffer &&other) noexcept
-        : _buffer(std::move(other._buffer))
+        : _capacity(std::exchange(other._capacity, 0))
+        , _buffer(std::move(other._buffer))
         , _read_pos(std::exchange(other._read_pos, 0))
         , _write_pos(std::exchange(other._write_pos, 0)) {}
 
-    /// Take the storage; the source is left an empty ring whatever storage it keeps.
+    /// Take the storage; the source is left empty whatever storage it keeps.
     InputBuffer &
     operator=(InputBuffer &&other) noexcept {
         if (this != &other) {
+            _capacity  = std::exchange(other._capacity, 0);
             _buffer    = std::move(other._buffer);
             _read_pos  = std::exchange(other._read_pos, 0);
             _write_pos = std::exchange(other._write_pos, 0);
@@ -91,34 +116,32 @@ public:
     }
 
     /**
-     * @brief Discard all buffered data without releasing storage.
+     * @brief Discard all buffered data; storage allocated past @ref DEFAULT_CAPACITY is given back.
      */
     void
     reset() noexcept {
         _read_pos  = 0;
         _write_pos = 0;
+        if (_capacity > DEFAULT_CAPACITY) [[unlikely]]
+            release_storage();
     }
 
     /**
-     * @brief Total physical storage capacity, in bytes.
-     * @return Size of the underlying storage.
+     * @brief The storage's size, in bytes: what the bytes may fill, one byte kept free, before the storage grows.
+     * @return The size of the storage the buffer holds.
      */
     [[nodiscard]] size_t
     capacity() const noexcept {
-        return _buffer.size();
+        return _capacity;
     }
 
     /**
      * @brief Number of bytes currently readable.
-     * @return Count of unconsumed bytes, accounting for ring wrap-around.
+     * @return Count of unconsumed bytes.
      */
     [[nodiscard]] size_t
     size() const noexcept {
-        if (_write_pos >= _read_pos) {
-            return _write_pos - _read_pos;
-        } else {
-            return _buffer.size() - _read_pos + _write_pos;
-        }
+        return _write_pos - _read_pos;
     }
 
     /**
@@ -132,15 +155,15 @@ public:
 
     /**
      * @brief Usable space for appending without growing storage.
-     * @return Free bytes excluding the ring's reserved sentinel slot; 0 without storage.
+     * @return Free bytes once the unread ones are at the front, the one kept free excluded; 0 without storage.
      */
     [[nodiscard]] size_t
     available() const noexcept {
-        return _buffer.empty() ? 0 : capacity() - size() - 1;
+        return _capacity == 0 ? 0 : _capacity - size() - 1;
     }
 
     /**
-     * @brief Append a block of bytes, growing or compacting storage as needed.
+     * @brief Append a block of bytes, moving the unread bytes to the front or growing storage as needed.
      * @param data Bytes to copy into the buffer (may be empty).
      * @return @c true on success; @c false if the required capacity would
      *         exceed @ref MAX_CAPACITY.
@@ -150,84 +173,50 @@ public:
         if (data.empty())
             return true;
 
-        // data.size() > available(), compared with the free bytes so that zero storage -- no
-        // sentinel to keep -- also grows, without a branch of its own on this path.
-        if (data.size() >= _buffer.size() - size()) {
-            // Try to make room or grow
+        // The tail takes the bytes when one byte of it stays free; otherwise ensure_space() moves the unread bytes to
+        // the front, or grows the storage (zero storage has no tail: it grows, without a branch of its own here).
+        if (data.size() >= _capacity - _write_pos) {
             if (!ensure_space(data.size())) {
                 return false;
             }
         }
-
-        // Write data using memcpy for efficiency
-        const size_t cap   = _buffer.size();
-        const size_t space = cap - _write_pos; // bytes until physical end
-
-        if (data.size() <= space) {
-            // Fits without wrapping
-            std::memcpy(_buffer.data() + _write_pos, data.data(), data.size());
-            _write_pos += data.size();
-            // An append may end exactly at the physical boundary with readable
-            // bytes still ahead of the read cursor. Wrap the cursor now so a
-            // later consume() can reach it. The reserved sentinel means the
-            // wrapped cursor cannot equal _read_pos while data remains.
-            if (_write_pos == cap)
-                _write_pos = 0;
-        } else {
-            // Split across the end of the physical buffer
-            std::memcpy(_buffer.data() + _write_pos, data.data(), space);
-            const size_t remaining = data.size() - space;
-            std::memcpy(_buffer.data(), data.data() + space, remaining);
-            _write_pos = remaining;
-        }
-
+        std::memcpy(_buffer.get() + _write_pos, data.data(), data.size());
+        _write_pos += data.size();
         return true;
     }
 
     /**
-     * @brief First contiguous run of readable bytes.
-     *
-     * When buffered data wraps around the physical end of storage, this returns
-     * only the portion up to that end; call @ref readable_span_second for the
-     * remainder.
-     *
-     * @return A view over the leading contiguous readable bytes (possibly empty).
+     * @brief Every readable byte, as one contiguous run.
+     * @return A view over the unconsumed bytes (possibly empty), valid until the next call that is not `const`.
      */
     [[nodiscard]] std::span<const char>
     readable_span() const noexcept {
-        if (_read_pos <= _write_pos) {
-            return std::span<const char>(_buffer.data() + _read_pos, _write_pos - _read_pos);
-        } else {
-            return std::span<const char>(_buffer.data() + _read_pos, _buffer.size() - _read_pos);
-        }
+        return std::span<const char>(_buffer.get() + _read_pos, _write_pos - _read_pos);
     }
 
     /**
-     * @brief Second contiguous run of readable bytes when data wraps.
-     * @return The wrapped-around portion of readable data, or an empty span if
-     *         the data is contiguous.
+     * @brief The bytes after the first run when data wraps: since 3.4 the bytes are always one run.
+     * @return An empty span, always: a caller that reads both runs reads every byte through @ref readable_span.
      */
     [[nodiscard]] std::span<const char>
     readable_span_second() const noexcept {
-        if (_read_pos > _write_pos && _write_pos > 0) {
-            return std::span<const char>(_buffer.data(), _write_pos);
-        }
         return {};
     }
 
     /**
      * @brief Advance the read position, discarding consumed bytes.
-     * @param bytes Number of bytes to consume; clamped to @ref size().
+     * @param bytes Number of bytes to consume; clamped to @ref size(). An emptied buffer starts again at the front and
+     *              gives back storage allocated past @ref DEFAULT_CAPACITY, as @ref reset() does: nothing waits there.
      */
     void
     consume(size_t bytes) noexcept {
-        // Clamp first: an empty ring -- zero storage included -- has nothing to consume, and
-        // no modulo of a zero capacity may follow.
-        bytes = std::min(bytes, size());
-        if (bytes == 0)
+        if (bytes < size()) {
+            _read_pos += bytes;
             return;
-
-        _read_pos = (_read_pos + bytes) % _buffer.size();
+        }
+        _read_pos = _write_pos = 0;
+        if (_capacity > DEFAULT_CAPACITY) [[unlikely]]
+            release_storage();
     }
 
     /**
@@ -240,7 +229,7 @@ public:
         if (offset >= size())
             return std::nullopt;
 
-        return _buffer[(_read_pos + offset) % _buffer.size()];
+        return _buffer[_read_pos + offset];
     }
 
     /**
@@ -250,14 +239,10 @@ public:
      */
     [[nodiscard]] std::optional<size_t>
     find_crlf() const noexcept {
-        size_t sz = size();
-        for (size_t i = 0; i < sz; ++i) {
-            char c1 = _buffer[(_read_pos + i) % _buffer.size()];
-            if (c1 == '\r' && i + 1 < sz) {
-                char c2 = _buffer[(_read_pos + i + 1) % _buffer.size()];
-                if (c2 == '\n') {
-                    return i; // Position of CR
-                }
+        const auto bytes = readable_span();
+        for (size_t i = 0; i + 1 < bytes.size(); ++i) {
+            if (bytes[i] == '\r' && bytes[i + 1] == '\n') {
+                return i; // Position of CR
             }
         }
         return std::nullopt;
@@ -274,17 +259,8 @@ public:
         if (!crlf_pos)
             return std::nullopt;
 
-        // Extract data excluding CRLF
-        std::string result;
-        result.reserve(*crlf_pos);
-
-        for (size_t i = 0; i < *crlf_pos; ++i) {
-            result.push_back(_buffer[(_read_pos + i) % _buffer.size()]);
-        }
-
-        // Consume line + CRLF
-        consume(*crlf_pos + 2);
-
+        std::string result(readable_span().data(), *crlf_pos);
+        consume(*crlf_pos + 2); // the line and its CRLF
         return result;
     }
 
@@ -299,132 +275,87 @@ public:
         if (n > size())
             return std::nullopt;
 
-        std::string result;
-        result.reserve(n);
-
-        for (size_t i = 0; i < n; ++i) {
-            result.push_back(_buffer[(_read_pos + i) % _buffer.size()]);
-        }
-
+        std::string result = n == 0 ? std::string() : std::string(readable_span().data(), n);
         consume(n);
         return result;
     }
 
     /**
-     * @brief Move buffered data to the front of storage and optionally shrink it.
+     * @brief Move the unread bytes to the front of the storage.
      *
-     * Relocates wrapped or offset data so it becomes contiguous from index 0,
-     * then reclaims storage when the buffer is substantially over-allocated.
-     *
-     * Invariant maintained: @c _write_pos < @c _buffer.size() after this call.
-     * (A circular buffer where @c _write_pos == @c _buffer.size() would make
-     * @ref consume() wrap @c _read_pos back to 0 without reaching @c _write_pos,
-     * causing @ref empty() to return false after consuming all data.)
+     * The bytes are one run already: nothing needs it before a read, and neither the parser nor the client calls it.
+     * On an empty buffer it gives storage larger than @ref DEFAULT_CAPACITY back, as emptying the buffer did. A view
+     * from @ref readable_span does not outlive it.
      */
     void
-    compact() {
-        if (empty()) {
-            reset();
+    compact() noexcept {
+        if (empty()) { // both cursors are at 0: emptying the buffer put them there
+            if (_capacity > DEFAULT_CAPACITY) [[unlikely]]
+                release_storage();
             return;
         }
-
-        if (_read_pos > _write_pos) {
-            // Data is wrapped: [_read_pos..end] + [0.._write_pos)
-            const size_t data_size = size();
-            // Allocate at least data_size + 1 so _write_pos < _buffer.size()
-            const size_t      new_cap = std::max(DEFAULT_CAPACITY, data_size + 1);
-            std::vector<char> temp(new_cap);
-
-            const size_t first_part = _buffer.size() - _read_pos;
-            std::memcpy(temp.data(), _buffer.data() + _read_pos, first_part);
-            std::memcpy(temp.data() + first_part, _buffer.data(), _write_pos);
-
-            _buffer    = std::move(temp);
-            _read_pos  = 0;
-            _write_pos = data_size; // data_size < new_cap ✓
-        } else if (_read_pos > 0) {
-            // Contiguous data at [_read_pos.._write_pos)
-            const size_t data_size = _write_pos - _read_pos;
-            std::memmove(_buffer.data(), _buffer.data() + _read_pos, data_size);
-            _write_pos = data_size;
-            _read_pos  = 0;
-        }
-
-        // Optionally shrink an over-allocated buffer.
-        // Use size() + 1 as the minimum to preserve the _write_pos < _buffer.size() invariant.
-        if (_buffer.size() > DEFAULT_CAPACITY && _buffer.size() / 2 > size()) {
-            const size_t target = std::max(DEFAULT_CAPACITY, size() + 1);
-            _buffer.resize(target);
-        }
+        move_to_front();
     }
 
 private:
+    /// The storage allocated past the default, given back once the buffer is empty: a default-sized storage takes its
+    /// place. If that allocation fails, the storage the buffer has is kept.
+    QB_NOINLINE QB_COLD void
+    release_storage() noexcept {
+        try {
+            _buffer.reset(new char[DEFAULT_CAPACITY]); // the old storage is freed once the new one exists
+            _capacity = DEFAULT_CAPACITY;
+        } catch (...) { // nothing to give back without new storage: the buffer keeps what it holds
+        }
+    }
+
+    /// The unread bytes, moved in place to the front of the storage.
+    void
+    move_to_front() noexcept {
+        if (_read_pos == 0)
+            return;
+        const size_t held = size();
+        std::memmove(_buffer.get(), _buffer.get() + _read_pos, held);
+        _read_pos  = 0;
+        _write_pos = held;
+    }
+
     /**
-     * @brief Ensure at least @p needed bytes of free space, compacting or
-     *        growing storage as required -- the cold half of append(), kept out of line.
-     * @param needed Number of free bytes the caller needs.
-     * @return @c true if the space is now available; @c false if satisfying the
-     *         request would exceed @ref MAX_CAPACITY.
+     * @brief Make room for @p needed more bytes -- the cold half of append(), kept out of line: the unread bytes slide
+     *        to the front in place when they and the read fill at most half the storage, else the storage grows
+     *        (detail::input_capacity_for()).
+     * @return @c false if the request would take the storage past @ref MAX_CAPACITY.
      */
     QB_NOINLINE QB_COLD bool
     ensure_space(size_t needed) {
-        size_t current_available = available();
-
-        if (current_available >= needed) {
+        const size_t grown = detail::input_capacity_for(size(), needed, _capacity, MAX_CAPACITY);
+        if (grown == 0) {
+            return false; // Exceeds max capacity, whatever capacity the storage has now
+        }
+        if (grown == _capacity) {
+            move_to_front();
             return true;
         }
 
-        // Compact first
-        compact();
-
-        if (available() >= needed) {
-            return true;
-        }
-
-        // Need to grow. We reserve one extra sentinel byte so the ring invariant
-        // `_write_pos != _read_pos when non-empty` can be preserved by append()
-        // without wrapping `_write_pos` to zero — which would otherwise make a
-        // completely full buffer indistinguishable from an empty one and
-        // silently drop every subsequent byte. Doubling starts from at least one byte:
-        // zero storage doubles to zero forever (Huly QB-631).
-        size_t new_capacity = std::max<size_t>(_buffer.size(), 1);
-        size_t required     = size() + needed + 1;
-
-        while (new_capacity < required && new_capacity < MAX_CAPACITY) {
-            new_capacity *= 2;
-        }
-
-        if (new_capacity < required) {
-            return false; // Exceeds max capacity
-        }
-
-        // Grown by allocating a fresh vector and swapping it in, rather than by
-        // _buffer.resize(new_capacity), and that is deliberate — do not "simplify" it
-        // back. The two are equivalent (resize() keeps the existing bytes and
-        // value-initialises the tail; so does a value-initialised vector plus a copy of
-        // the old bytes), but GCC 14 at -O3 mis-attributes resize()'s appended range to
-        // the OLD allocation. Inlining parse() -> RespParser ctor -> InputBuffer(16384)
-        // -> feed -> append -> ensure_space makes the old size a compile-time 16384, and
-        // GCC then reports the first appended element as
-        //     error: array subscript 16384 is outside array bounds of 'char [16384]'
-        //            [-Werror=array-bounds=]
-        // against std::_Construct, naming the 16384-byte object the constructor
-        // allocated. It is a false positive — resize() reallocates before it appends —
-        // but QB_TESTS_WERROR defaults to QB_CI, so it is fatal on every runner and
-        // invisible on the maintainer's clang. Guarding the resize() with
-        // `if (new_capacity > _buffer.size())` was tried first and does NOT silence it:
-        // GCC's complaint is about which allocation is written, not about a zero-length
-        // append. Naming the destination separately removes the ambiguity.
-        std::vector<char> grown(new_capacity);
-        if (!_buffer.empty()) // memcpy's source must not be null, even for zero bytes
-            std::memcpy(grown.data(), _buffer.data(), _buffer.size());
-        _buffer.swap(grown);
+        // Fresh storage; only the unread bytes are copied, to its front.
+        std::unique_ptr<char[]> storage(new char[grown]);
+        const size_t            held = size();
+        if (held != 0) // memcpy's source must not be null, even for zero bytes
+            std::memcpy(storage.get(), _buffer.get() + _read_pos, held);
+        _buffer    = std::move(storage);
+        _capacity  = grown;
+        _read_pos  = 0;
+        _write_pos = held;
         return true;
     }
 
-    std::vector<char> _buffer;
-    size_t            _read_pos;
-    size_t            _write_pos;
+    // The storage: _capacity bytes from `new char[]`, default-initialized -- never filled with zeros. No byte of it is
+    // read before it was written: the readable range is [_read_pos, _write_pos), which append() wrote, and a growth or
+    // a slide copies that range only. Zero storage (a moved-from buffer) holds no allocation.
+    size_t                  _capacity;
+    std::unique_ptr<char[]> _buffer;
+    size_t                  _read_pos;
+    size_t                  _write_pos;
 };
 
 // ============================================================================
