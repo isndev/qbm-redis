@@ -167,8 +167,10 @@ All notable changes to the qbm-redis module are documented here. The format is b
   that arrived, not the counts they declare. An aggregate a read continues takes room, when its children's vector is
   full, for the children that read's bytes can hold -- at most `MAX_AGGREGATE_RESERVE` more, at least twice what it
   holds, never past the count it declared nor for that count alone --: a reply whose header arrives alone allocates
-  what it allocates whole in one read, and the reserve its header's read drops, as in 3.3.0. A reply whole in one read
-  decodes as before; the values and the errors are those of 3.3.0, found at the same byte.
+  what it allocates whole in one read, and the reserve its header's read drops, as in 3.3.0. A value a read completes
+  with no aggregate open is handed out as decoded, and the error a read that ends no reply makes builds no string:
+  `ParseError(code)` is a constructor of its own, `noexcept` (`ParseError(code, message)` takes the message). A reply
+  whole in one read decodes as before; the values and the errors are those of 3.3.0, found at the same byte.
   `qbm-redis-test-unit-resp-split-reply` holds it.
 
 - **A moved `RespParser` continues the reply its source held, and the source starts anew (Huly QB-1284).** The move

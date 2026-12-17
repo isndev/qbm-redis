@@ -972,6 +972,10 @@ private:
                     forget_partial_value(); // an error keeps nothing, as when the reply arrives whole
                 return child;
             }
+            if (open == 0) { // the value itself, no aggregate open: handed out as decoded, not moved through `done`
+                forget_partial_value();
+                return child;
+            }
             done.emplace(std::move(*child));
         }
         forget_partial_value();

@@ -65,7 +65,10 @@ enum class ParseErrorCode {
 /** @brief Parser error with code and optional message */
 class ParseError {
 public:
-    ParseError(ParseErrorCode code, std::string_view message = {})
+    /// An error with no message -- INCOMPLETE_DATA's, made at every read a reply does not end: no string is built.
+    ParseError(ParseErrorCode code) noexcept
+        : _code(code) {}
+    ParseError(ParseErrorCode code, std::string_view message)
         : _code(code)
         , _message(message) {}
 
@@ -118,10 +121,15 @@ private:
 template <typename T>
 using ParseResult = expected<T, ParseError>;
 
-// Helper to create parse errors
+// Helpers to create parse errors: with no message (no string built), and with one
 template <typename Abi = unexpected<ParseError>>
 [[nodiscard]] inline unexpected<ParseError>
-make_parse_error(ParseErrorCode code, std::string_view message = {}) {
+make_parse_error(ParseErrorCode code) {
+    return unexpected<ParseError>(ParseError(code));
+}
+template <typename Abi = unexpected<ParseError>>
+[[nodiscard]] inline unexpected<ParseError>
+make_parse_error(ParseErrorCode code, std::string_view message) {
     return unexpected<ParseError>(ParseError(code, message));
 }
 
