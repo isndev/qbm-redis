@@ -224,21 +224,23 @@ public:
                 break;
 
             ViewBuffer view(span);
-            auto       result = resume_value(view);
+            Value      value;
+            const Step step = resume_value(view, value);
 
-            if (!result.has_value()) {
+            if (step != Step::DONE) {
                 // INCOMPLETE_DATA: keep the bytes; the next call resumes the value.
                 // Any other code is a fatal protocol error — fault the parser so
                 // the driver tears the connection down instead of re-parsing the
                 // same corrupt byte forever (a silent permanent stall).
-                if (result.error().code() != ParseErrorCode::INCOMPLETE_DATA) {
+                if (step == Step::FAILED) {
+                    _failure.reset();
                     _state = State::FAULT;
                 }
                 break;
             }
 
             // A value whose push_back throws keeps its bytes buffered: nothing is consumed before the return.
-            results.push_back(std::move(*result));
+            results.push_back(std::move(value));
             taken += view.position();
         }
         _buffer.consume(taken);
@@ -270,11 +272,12 @@ public:
 
         auto      &self = const_cast<RespParser &>(*this);
         ViewBuffer view(_buffer.readable_span());
-        auto       result = self.resume_value(view);
-        if (!result.has_value()) // an error is kept, as a value is
-            return result.error().code() != ParseErrorCode::INCOMPLETE_DATA && keep_error(result);
+        Value      value;
+        const Step step = self.resume_value(view, value);
+        if (step != Step::DONE) // an error is kept, as a value is
+            return step == Step::FAILED && keep_error();
 
-        _ready.emplace(std::move(*result));
+        _ready.emplace(std::move(value));
         _ready_bytes = view.position();
         _held        = true;
         _state       = State::COMPLETE;
@@ -294,6 +297,36 @@ public:
     }
 
 private:
+    // The decode passes a status and writes the value where its caller says; the result type the public calls return
+    // is built once, there. A protocol error is written to _failure, which the public call takes.
+    enum class Step : unsigned char {
+        DONE,  ///< The value is written (or, for expect_crlf(), the CRLF consumed).
+        MORE,  ///< More bytes are needed: INCOMPLETE_DATA at the public calls.
+        FAILED ///< A protocol error, in _failure.
+    };
+
+    QB_NOINLINE QB_COLD Step
+    fail(ParseErrorCode code) noexcept {
+        _failure.emplace(code);
+        return Step::FAILED;
+    }
+
+    QB_NOINLINE QB_COLD Step
+    fail(ParseErrorCode code, std::string_view message) {
+        _failure.emplace(code, message);
+        return Step::FAILED;
+    }
+
+    // The protocol error the decode wrote, handed out: nothing of it stays. Its type is the language mode's, so its
+    // name is too, as the public calls' are.
+    template <typename Abi = unexpected<ParseError>>
+    [[nodiscard]] QB_NOINLINE QB_COLD unexpected<ParseError>
+                                      take_failure() noexcept {
+        unexpected<ParseError> failure(std::move(*_failure));
+        _failure.reset();
+        return failure;
+    }
+
     // Parse one value from the contiguous buffer, where its bytes are, without
     // destroying any bytes on failure. The previous "buffered" fallback path
     // (extract_line/extract_bytes directly off the InputBuffer) consumed bytes
@@ -308,13 +341,16 @@ private:
         }
 
         ViewBuffer view(span1);
-        auto       result = resume_value(view);
-
-        if (result.has_value()) {
+        Value      value;
+        const Step step = resume_value(view, value);
+        if (step == Step::DONE) {
             // Success - consume the value's bytes, from its first.
             _buffer.consume(view.position());
+            return make_parse_result(std::move(value));
         }
-        return result;
+        if (step == Step::MORE)
+            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+        return take_failure();
     }
 
     /**
@@ -327,42 +363,42 @@ private:
      * treating it as incomplete would stall the connection forever waiting for
      * bytes that can never make the terminator valid.
      */
-    [[nodiscard]] static std::optional<ParseError>
+    [[nodiscard]] Step
     expect_crlf(ViewBuffer &view) {
         const auto c0 = view.peek(0);
         const auto c1 = view.peek(1);
         if (!c0 || !c1) {
-            return ParseError(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
         if (*c0 != '\r' || *c1 != '\n') {
-            return ParseError(ParseErrorCode::PROTOCOL_ERROR, "Expected CRLF terminator");
+            return fail(ParseErrorCode::PROTOCOL_ERROR, "Expected CRLF terminator");
         }
         view.consume(2);
-        return std::nullopt;
+        return Step::DONE;
     }
 
     // Parse value from view buffer
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_value(ViewBuffer &view, size_t depth) {
+    [[nodiscard]] Step
+    parse_value(ViewBuffer &view, size_t depth, Value &out) {
         if (depth > _config.max_nesting_depth) {
-            return make_parse_error(ParseErrorCode::NESTING_TOO_DEEP);
+            return fail(ParseErrorCode::NESTING_TOO_DEEP);
         }
 
         auto type_opt = view.peek();
         if (!type_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
         char type = *type_opt;
 
         if (!is_valid_type_prefix(type)) {
-            return make_parse_error(ParseErrorCode::INVALID_TYPE, qb::format_message("Invalid type prefix: ", type));
+            return fail(ParseErrorCode::INVALID_TYPE, qb::format_message("Invalid type prefix: ", type));
         }
 
         // Check RESP3 types in RESP2 mode
         if (_config.protocol_version == ProtocolVersion::RESP2 && is_resp3_type(type)) {
-            return make_parse_error(ParseErrorCode::INVALID_TYPE, qb::format_message("RESP3 type not allowed in RESP2 mode: ", type));
+            return fail(ParseErrorCode::INVALID_TYPE, qb::format_message("RESP3 type not allowed in RESP2 mode: ", type));
         }
 
         view.consume(1); // Consume type byte
@@ -370,19 +406,19 @@ private:
         // Handle simple types that don't have length prefix
         switch (type) {
             case type_id::NULL_:
-                return parse_null(view);
+                return parse_null(view, out);
             case type_id::BOOLEAN:
-                return parse_boolean(view);
+                return parse_boolean(view, out);
             case type_id::SIMPLE_STRING:
-                return parse_simple_string(view);
+                return parse_simple_string(view, out);
             case type_id::SIMPLE_ERROR:
-                return parse_simple_error(view);
+                return parse_simple_error(view, out);
             case type_id::INTEGER:
-                return parse_integer(view);
+                return parse_integer(view, out);
             case type_id::DOUBLE:
-                return parse_double(view);
+                return parse_double(view, out);
             case type_id::BIG_NUMBER:
-                return parse_big_number(view);
+                return parse_big_number(view, out);
             default:
                 // Aggregate or bulk types need length
                 break;
@@ -391,29 +427,30 @@ private:
         // Parse length line
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
-        return parse_bulk_or_aggregate(type, *line_opt, view, depth);
+        return parse_bulk_or_aggregate(type, *line_opt, view, depth, out);
     }
 
     // Parse null: _\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] static ParseResult<Value>
-    parse_null(ViewBuffer &view) {
-        if (auto err = expect_crlf(view)) {
-            return unexpected(std::move(*err));
+    [[nodiscard]] Step
+    parse_null(ViewBuffer &view, Value &out) {
+        if (const Step step = expect_crlf(view); step != Step::DONE) {
+            return step;
         }
-        return make_parse_result(Value(Null{}));
+        out.emplace<Null>();
+        return Step::DONE;
     }
 
     // Parse boolean: #t\r\n or #f\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] static ParseResult<Value>
-    parse_boolean(ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_boolean(ViewBuffer &view, Value &out) {
         auto val_opt = view.peek();
         if (!val_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
         bool value;
@@ -422,37 +459,39 @@ private:
         } else if (*val_opt == 'f') {
             value = false;
         } else {
-            return make_parse_error(ParseErrorCode::INVALID_BOOLEAN, qb::format_message("Invalid boolean value: ", *val_opt));
+            return fail(ParseErrorCode::INVALID_BOOLEAN, qb::format_message("Invalid boolean value: ", *val_opt));
         }
 
         view.consume(1);
 
-        if (auto err = expect_crlf(view)) {
-            return unexpected(std::move(*err));
+        if (const Step step = expect_crlf(view); step != Step::DONE) {
+            return step;
         }
 
-        return make_parse_result(Value(Boolean{value}));
+        out.emplace<Boolean>(Boolean{value});
+        return Step::DONE;
     }
 
     // Parse simple string: +...\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_simple_string(ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_simple_string(ViewBuffer &view, Value &out) {
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
-        return make_parse_result(Value(SimpleString{std::string(*line_opt)}));
+        out.emplace<SimpleString>(SimpleString{std::string(*line_opt)});
+        return Step::DONE;
     }
 
     // Parse simple error: -...\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_simple_error(ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_simple_error(ViewBuffer &view, Value &out) {
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
         // Parse prefix (first word)
@@ -467,54 +506,57 @@ private:
             message = std::string(line_opt->substr(space_pos + 1));
         }
 
-        return make_parse_result(Value(SimpleError{std::move(prefix), std::move(message)}));
+        out.emplace<SimpleError>(SimpleError{std::move(prefix), std::move(message)});
+        return Step::DONE;
     }
 
     // Parse integer: :[+-]?\d+\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_integer(ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_integer(ViewBuffer &view, Value &out) {
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
         int64_t value = 0;
         if (!parse_integer(*line_opt, value)) {
-            return make_parse_error(ParseErrorCode::INVALID_INTEGER, qb::format_message("Invalid integer: ", *line_opt));
+            return fail(ParseErrorCode::INVALID_INTEGER, qb::format_message("Invalid integer: ", *line_opt));
         }
 
-        return make_parse_result(Value(Integer{value}));
+        out.emplace<Integer>(Integer{value});
+        return Step::DONE;
     }
 
     // Parse double: ,[+-]?\d*\.?\d*(e[+-]?\d+)?\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_double(ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_double(ViewBuffer &view, Value &out) {
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
         double value = 0.0;
         if (!parse_double(*line_opt, value)) {
-            return make_parse_error(ParseErrorCode::INVALID_DOUBLE, qb::format_message("Invalid double: ", *line_opt));
+            return fail(ParseErrorCode::INVALID_DOUBLE, qb::format_message("Invalid double: ", *line_opt));
         }
 
-        return make_parse_result(Value(Double{value}));
+        out.emplace<Double>(Double{value});
+        return Step::DONE;
     }
 
     // Parse big number: ([+-]?\d+)\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_big_number(ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_big_number(ViewBuffer &view, Value &out) {
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return Step::MORE;
         }
 
         if (line_opt->empty()) {
-            return make_parse_error(ParseErrorCode::INVALID_BIG_NUMBER, "Empty big number");
+            return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Empty big number");
         }
 
         bool   negative = false;
@@ -530,20 +572,21 @@ private:
         // Validate digits
         for (size_t i = start; i < line_opt->size(); ++i) {
             if (!std::isdigit(static_cast<unsigned char>((*line_opt)[i]))) {
-                return make_parse_error(ParseErrorCode::INVALID_BIG_NUMBER, "Big number contains non-digit characters");
+                return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Big number contains non-digit characters");
             }
         }
 
-        return make_parse_result(Value(BigNumber{std::string(*line_opt), negative}));
+        out.emplace<BigNumber>(BigNumber{std::string(*line_opt), negative});
+        return Step::DONE;
     }
 
     // Parse bulk or aggregate types
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_bulk_or_aggregate(char type, std::string_view length_str, ViewBuffer &view, size_t depth) {
+    [[nodiscard]] Step
+    parse_bulk_or_aggregate(char type, std::string_view length_str, ViewBuffer &view, size_t depth, Value &out) {
         int64_t len = 0;
         if (!parse_integer(length_str, len)) {
-            return make_parse_error(ParseErrorCode::INVALID_LENGTH, qb::format_message("Invalid length: ", length_str));
+            return fail(ParseErrorCode::INVALID_LENGTH, qb::format_message("Invalid length: ", length_str));
         }
 
         // Only a length of exactly -1 denotes a null value (RESP2 $-1 / *-1 and
@@ -551,31 +594,32 @@ private:
         // protocol error, not a silent null — otherwise corrupt input like
         // "%-7\r\n" would be swallowed as a valid reply.
         if (len == -1) {
-            return make_parse_result(Value(Null{}));
+            out.emplace<Null>();
+            return Step::DONE;
         }
         if (len < 0) {
-            return make_parse_error(ParseErrorCode::INVALID_LENGTH, qb::format_message("Negative length is not a valid null marker: ", len));
+            return fail(ParseErrorCode::INVALID_LENGTH, qb::format_message("Negative length is not a valid null marker: ", len));
         }
 
         switch (type) {
             case type_id::BULK_STRING:
-                return parse_bulk_string(len, view);
+                return parse_bulk_string(len, view, out);
             case type_id::BULK_ERROR:
-                return parse_bulk_error(len, view);
+                return parse_bulk_error(len, view, out);
             case type_id::VERBATIM_STRING:
-                return parse_verbatim_string(len, view);
+                return parse_verbatim_string(len, view, out);
             case type_id::ARRAY:
-                return parse_array(static_cast<size_t>(len), view, depth);
+                return parse_array(static_cast<size_t>(len), view, depth, out);
             case type_id::SET:
-                return parse_set(static_cast<size_t>(len), view, depth);
+                return parse_set(static_cast<size_t>(len), view, depth, out);
             case type_id::PUSH:
-                return parse_push(static_cast<size_t>(len), view, depth);
+                return parse_push(static_cast<size_t>(len), view, depth, out);
             case type_id::MAP:
-                return parse_map(static_cast<size_t>(len), view, depth);
+                return parse_map(static_cast<size_t>(len), view, depth, out);
             case type_id::ATTRIBUTE:
-                return parse_attribute(static_cast<size_t>(len), view, depth);
+                return parse_attribute(static_cast<size_t>(len), view, depth, out);
             default:
-                return make_parse_error(ParseErrorCode::INVALID_TYPE);
+                return fail(ParseErrorCode::INVALID_TYPE);
         }
     }
 
@@ -587,15 +631,16 @@ private:
 
     // Parse bulk string: $N\r\n<data>\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_bulk_string(int64_t len, ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_bulk_string(int64_t len, ViewBuffer &view, Value &out) {
         if (len < 0) {
             // Null bulk string in RESP2 mode
-            return make_parse_result(Value(Null{}));
+            out.emplace<Null>();
+            return Step::DONE;
         }
 
         if (bulk_payload_exceeds_limit(len, view.position())) {
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Bulk string too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Bulk string too large");
         }
 
         auto data_opt = view.extract_bytes_view(static_cast<size_t>(len));
@@ -603,23 +648,24 @@ private:
             return owe_payload(type_id::BULK_STRING, len, view.position());
         }
 
-        if (auto err = expect_crlf(view)) {
-            return owe_payload_or(std::move(*err), type_id::BULK_STRING, len, view.position() - static_cast<size_t>(len));
+        if (const Step step = expect_crlf(view); step != Step::DONE) {
+            return owe_payload_or(step, type_id::BULK_STRING, len, view.position() - static_cast<size_t>(len));
         }
 
-        return make_parse_result(Value(BulkString{std::string(*data_opt)}));
+        out.emplace<BulkString>(BulkString{std::string(*data_opt)});
+        return Step::DONE;
     }
 
     // Parse bulk error: !N\r\n<error>\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_bulk_error(int64_t len, ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_bulk_error(int64_t len, ViewBuffer &view, Value &out) {
         if (len < 0) {
-            return make_parse_error(ParseErrorCode::INVALID_LENGTH, "Negative bulk error length");
+            return fail(ParseErrorCode::INVALID_LENGTH, "Negative bulk error length");
         }
 
         if (bulk_payload_exceeds_limit(len, view.position())) {
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Bulk error payload too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Bulk error payload too large");
         }
 
         auto data_opt = view.extract_bytes_view(static_cast<size_t>(len));
@@ -627,8 +673,8 @@ private:
             return owe_payload(type_id::BULK_ERROR, len, view.position());
         }
 
-        if (auto err = expect_crlf(view)) {
-            return owe_payload_or(std::move(*err), type_id::BULK_ERROR, len, view.position() - static_cast<size_t>(len));
+        if (const Step step = expect_crlf(view); step != Step::DONE) {
+            return owe_payload_or(step, type_id::BULK_ERROR, len, view.position() - static_cast<size_t>(len));
         }
 
         // Parse prefix and message
@@ -643,19 +689,20 @@ private:
             message = data_opt->substr(space_pos + 1);
         }
 
-        return make_parse_result(Value(BulkError{std::move(prefix), std::move(message)}));
+        out.emplace<BulkError>(BulkError{std::move(prefix), std::move(message)});
+        return Step::DONE;
     }
 
     // Parse verbatim string: =N\r\n<encoding>:<data>\r\n
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_verbatim_string(int64_t len, ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_verbatim_string(int64_t len, ViewBuffer &view, Value &out) {
         if (len < 4) { // Minimum: "xxx:" (3 chars encoding + colon + at least 1 char)
-            return make_parse_error(ParseErrorCode::INVALID_VERBATIM_FORMAT, "Verbatim string too short");
+            return fail(ParseErrorCode::INVALID_VERBATIM_FORMAT, "Verbatim string too short");
         }
 
         if (bulk_payload_exceeds_limit(len, view.position())) {
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Verbatim string too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Verbatim string too large");
         }
 
         auto data_opt = view.extract_bytes_view(static_cast<size_t>(len));
@@ -663,115 +710,119 @@ private:
             return owe_payload(type_id::VERBATIM_STRING, len, view.position());
         }
 
-        if (auto err = expect_crlf(view)) {
-            return owe_payload_or(std::move(*err), type_id::VERBATIM_STRING, len, view.position() - static_cast<size_t>(len));
+        if (const Step step = expect_crlf(view); step != Step::DONE) {
+            return owe_payload_or(step, type_id::VERBATIM_STRING, len, view.position() - static_cast<size_t>(len));
         }
 
         // Find colon separator
         auto colon_pos = data_opt->find(':');
         if (colon_pos != 3) {
-            return make_parse_error(ParseErrorCode::INVALID_VERBATIM_FORMAT, "Verbatim string encoding must be 3 characters");
+            return fail(ParseErrorCode::INVALID_VERBATIM_FORMAT, "Verbatim string encoding must be 3 characters");
         }
 
         VerbatimString result;
         std::memcpy(result.encoding, data_opt->data(), 3);
         result.value = data_opt->substr(4);
 
-        return make_parse_result(Value(std::move(result)));
+        out.emplace<VerbatimString>(std::move(result));
+        return Step::DONE;
     }
 
     // Parse array: *N\r\n<elements...>
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_array(size_t count, ViewBuffer &view, size_t depth) {
+    [[nodiscard]] Step
+    parse_array(size_t count, ViewBuffer &view, size_t depth, Value &out) {
         if (count > _config.max_array_size) {
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Array too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Array too large");
         }
 
         Array result;
         result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
+        Value elem;
         for (size_t i = 0; i < count; ++i) {
-            auto elem = parse_child(view, depth + 1);
-            if (!elem.has_value()) {
-                return keep_elements(type_id::ARRAY, depth, count - i, result.elements, elem);
+            if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
+                return keep_elements(type_id::ARRAY, depth, count - i, result.elements, step);
             }
-            result.elements.push_back(std::make_unique<Value>(std::move(*elem)));
+            result.elements.push_back(std::make_unique<Value>(std::move(elem)));
         }
 
-        return make_parse_result(Value(std::move(result)));
+        out.emplace<Array>(std::move(result));
+        return Step::DONE;
     }
 
     // Parse set: ~N\r\n<elements...>
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_set(size_t count, ViewBuffer &view, size_t depth) {
+    [[nodiscard]] Step
+    parse_set(size_t count, ViewBuffer &view, size_t depth, Value &out) {
         if (count > _config.max_array_size) {
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Set too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Set too large");
         }
 
         Set result;
         result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
+        Value elem;
         for (size_t i = 0; i < count; ++i) {
-            auto elem = parse_child(view, depth + 1);
-            if (!elem.has_value()) {
-                return keep_elements(type_id::SET, depth, count - i, result.elements, elem);
+            if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
+                return keep_elements(type_id::SET, depth, count - i, result.elements, step);
             }
-            result.elements.push_back(std::make_unique<Value>(std::move(*elem)));
+            result.elements.push_back(std::make_unique<Value>(std::move(elem)));
         }
 
-        return make_parse_result(Value(std::move(result)));
+        out.emplace<Set>(std::move(result));
+        return Step::DONE;
     }
 
     // Parse push: >N\r\n<elements...>
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_push(size_t count, ViewBuffer &view, size_t depth) {
+    [[nodiscard]] Step
+    parse_push(size_t count, ViewBuffer &view, size_t depth, Value &out) {
         if (count > _config.max_array_size) {
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Push too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Push too large");
         }
 
         Push result;
         result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
+        Value elem;
         for (size_t i = 0; i < count; ++i) {
-            auto elem = parse_child(view, depth + 1);
-            if (!elem.has_value()) {
-                return keep_elements(type_id::PUSH, depth, count - i, result.elements, elem);
+            if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
+                return keep_elements(type_id::PUSH, depth, count - i, result.elements, step);
             }
-            result.elements.push_back(std::make_unique<Value>(std::move(*elem)));
+            result.elements.push_back(std::make_unique<Value>(std::move(elem)));
         }
 
-        return make_parse_result(Value(std::move(result)));
+        out.emplace<Push>(std::move(result));
+        return Step::DONE;
     }
 
     // Parse map: %N\r\n<key1><value1><key2><value2>...
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_map(size_t count, ViewBuffer &view, size_t depth) {
+    [[nodiscard]] Step
+    parse_map(size_t count, ViewBuffer &view, size_t depth, Value &out) {
         if (count > _config.max_array_size / 2) { // N pairs = 2N elements; bound by the element cap
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Map too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Map too large");
         }
 
         Map result;
         result.entries.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
+        Value key, val;
         for (size_t i = 0; i < count; ++i) {
-            auto key = parse_child(view, depth + 1);
-            if (!key.has_value()) {
-                return keep_entries(type_id::MAP, depth, 2 * (count - i), result.entries, nullptr, key);
+            if (const Step step = parse_child(view, depth + 1, key); step != Step::DONE) {
+                return keep_entries(type_id::MAP, depth, 2 * (count - i), result.entries, nullptr, step);
             }
 
-            auto val = parse_child(view, depth + 1);
-            if (!val.has_value()) {
-                return keep_entries(type_id::MAP, depth, 2 * (count - i) - 1, result.entries, &key, val);
+            if (const Step step = parse_child(view, depth + 1, val); step != Step::DONE) {
+                return keep_entries(type_id::MAP, depth, 2 * (count - i) - 1, result.entries, &key, step);
             }
 
-            result.entries.emplace_back(std::make_unique<Value>(std::move(*key)), std::make_unique<Value>(std::move(*val)));
+            result.entries.emplace_back(std::make_unique<Value>(std::move(key)), std::make_unique<Value>(std::move(val)));
         }
 
-        return make_parse_result(Value(std::move(result)));
+        out.emplace<Map>(std::move(result));
+        return Step::DONE;
     }
 
     // Parse attribute: |N\r\n<key1><value1>...<keyN><valueN><actual-reply>
@@ -780,25 +831,24 @@ private:
     // We must parse both the N metadata pairs AND the following value so
     // that the whole thing is returned as a single logical Value.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_attribute(size_t count, ViewBuffer &view, size_t depth) {
+    [[nodiscard]] Step
+    parse_attribute(size_t count, ViewBuffer &view, size_t depth, Value &out) {
         if (count > _config.max_array_size / 2) { // N pairs = 2N elements; bound by the element cap
-            return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW, "Attribute too large");
+            return fail(ParseErrorCode::BUFFER_OVERFLOW, "Attribute too large");
         }
 
         Attribute result;
         result.data.entries.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
+        Value key, val;
         for (size_t i = 0; i < count; ++i) {
-            auto key = parse_child(view, depth + 1);
-            if (!key.has_value())
-                return keep_entries(type_id::ATTRIBUTE, depth, 2 * (count - i) + 1, result.data.entries, nullptr, key);
+            if (const Step step = parse_child(view, depth + 1, key); step != Step::DONE)
+                return keep_entries(type_id::ATTRIBUTE, depth, 2 * (count - i) + 1, result.data.entries, nullptr, step);
 
-            auto val = parse_child(view, depth + 1);
-            if (!val.has_value())
-                return keep_entries(type_id::ATTRIBUTE, depth, 2 * (count - i), result.data.entries, &key, val);
+            if (const Step step = parse_child(view, depth + 1, val); step != Step::DONE)
+                return keep_entries(type_id::ATTRIBUTE, depth, 2 * (count - i), result.data.entries, &key, step);
 
-            result.data.entries.emplace_back(std::make_unique<Value>(std::move(*key)), std::make_unique<Value>(std::move(*val)));
+            result.data.entries.emplace_back(std::make_unique<Value>(std::move(key)), std::make_unique<Value>(std::move(val)));
         }
 
         // Parse the actual reply that the attribute decorates. Recurse at depth+1
@@ -807,12 +857,12 @@ private:
         // max_nesting_depth. Recursing at the same depth here let an attribute chain
         // bypass the depth guard entirely and exhaust the stack (DoS from a hostile
         // or MITM'd server).
-        auto actual = parse_child(view, depth + 1);
-        if (!actual.has_value())
-            return keep_entries(type_id::ATTRIBUTE, depth, 1, result.data.entries, nullptr, actual);
-        result.value = std::make_unique<Value>(std::move(*actual));
+        if (const Step step = parse_child(view, depth + 1, key); step != Step::DONE)
+            return keep_entries(type_id::ATTRIBUTE, depth, 1, result.data.entries, nullptr, step);
+        result.value = std::make_unique<Value>(std::move(key));
 
-        return make_parse_result(Value(std::move(result)));
+        out.emplace<Attribute>(std::move(result));
+        return Step::DONE;
     }
 
     // Helper: parse integer from string
@@ -903,12 +953,12 @@ private:
 
     // The next top-level value: continued if the parser holds part of one, decoded from the view's first byte if not.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    resume_value(ViewBuffer &view) {
-        ParseResult<Value> result = _held ? resume_held(view) : parse_value(view, 0);
-        if (!result.has_value() && !_held && result.error().code() == ParseErrorCode::INCOMPLETE_DATA) [[unlikely]]
+    [[nodiscard]] Step
+    resume_value(ViewBuffer &view, Value &out) {
+        const Step step = _held ? resume_held(view, out) : parse_value(view, 0, out);
+        if (step == Step::MORE && !_held) [[unlikely]]
             hold(view, 0, 0, true);
-        return result;
+        return step;
     }
 
     // A value nothing of which was decoded -- no aggregate opened, no payload owed: a line, or the few bytes of a
@@ -917,48 +967,51 @@ private:
     // incomplete, it is held as any other value is, and the next reads search only the bytes they bring -- a byte is
     // searched twice at most.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] QB_NOINLINE ParseResult<Value>
-                              decode_again(ViewBuffer &view) {
-        _again                    = false;
-        _held                     = false;
-        _state                    = State::READY;
-        ParseResult<Value> result = parse_value(view, 0);
-        if (!result.has_value() && result.error().code() == ParseErrorCode::INCOMPLETE_DATA)
+    [[nodiscard]] QB_NOINLINE Step
+    decode_again(ViewBuffer &view, Value &out) {
+        _again          = false;
+        _held           = false;
+        _state          = State::READY;
+        const Step step = parse_value(view, 0, out);
+        if (step == Step::MORE)
             hold(view, 0, 0);
-        return result;
+        return step;
     }
 
     // The held value, continued: the value has_complete_value() decoded, or the owed bulk payload or the line not ended,
     // then the children each open aggregate owes, innermost first; _resume moves to where each child starts.
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] QB_NOINLINE auto
-    resume_held(ViewBuffer &view) -> ParseResult<Value> try {
+    resume_held(ViewBuffer &view, Value &out) -> Step try {
         if (_again) // nothing of the held value decoded: decoded again from its first byte, once
-            return decode_again(view);
+            return decode_again(view, out);
         if (_error) [[unlikely]] { // the protocol error has_complete_value() found: handed out, not decoded again
-            ParseResult<Value> found = unexpected<ParseError>(std::move(*_error));
+            _failure.emplace(std::move(*_error));
             forget_partial_value();
-            return found;
+            return Step::FAILED;
         }
         if (_state == State::COMPLETE) {
             view.consume(_ready_bytes);
-            ParseResult<Value> ready = make_parse_result(std::move(*_ready));
+            out = std::move(*_ready);
             forget_partial_value();
-            return ready;
+            return Step::DONE;
         }
         view.consume(_resume);
         std::optional<Value> done; // a value this call completed, for the innermost open aggregate
         if (_bulk_type != 0) {
             // Owed by count: nothing of the payload is read before all of it and its CRLF are buffered.
             if (view.remaining() < _bulk_len + 2)
-                return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
-            auto payload = parse_owed_payload(view);
-            if (!payload.has_value()) { // a wrong terminator: nothing kept, as when the reply arrives whole
-                forget_partial_value();
-                return payload;
+                return Step::MORE;
+            const bool alone = _stack.empty(); // the value itself: decoded where the caller wants it
+            if (const Step step = parse_owed_payload(view, alone ? out : done.emplace()); step != Step::DONE) {
+                forget_partial_value(); // a wrong terminator: nothing kept, as when the reply arrives whole
+                return step;
             }
             _bulk_type = 0;
-            done.emplace(std::move(*payload));
+            if (alone) {
+                forget_partial_value();
+                return Step::DONE;
+            }
         } else if (const auto type = view.peek(); type && *type != type_id::BOOLEAN && *type != type_id::NULL_ && is_valid_type_prefix(*type)
                                                   && !(_config.protocol_version == ProtocolVersion::RESP2 && is_resp3_type(*type))) {
             // A line not ended: its CRLF is searched in bytes no call searched; a refused type byte waits for none.
@@ -967,7 +1020,7 @@ private:
             const auto crlf = unsearched.find_crlf();
             if (!crlf) {
                 _line_scan = view.size() - 1;
-                return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+                return Step::MORE;
             }
             _line_end = unsearched.position() + *crlf; // the decode below takes the line without searching it again
         }
@@ -983,22 +1036,23 @@ private:
             }
             const size_t open = _stack.size();
             _resume           = view.position();
-            auto child        = parse_value(view, open == 0 ? 0 : _stack.back().depth + 1);
-            if (!child.has_value()) {
-                if (child.error().code() == ParseErrorCode::INCOMPLETE_DATA)
+            // The value itself, no aggregate open, is decoded where the caller wants it, not moved through `done`.
+            const Step step = parse_value(view, open == 0 ? 0 : _stack.back().depth + 1, open == 0 ? out : done.emplace());
+            if (step != Step::DONE) {
+                if (step == Step::MORE)
                     hold(view, open, _resume);
                 else
                     forget_partial_value(); // an error keeps nothing, as when the reply arrives whole
-                return child;
+                return step;
             }
-            if (open == 0) { // the value itself, no aggregate open: handed out as decoded, not moved through `done`
+            if (open == 0) {
                 forget_partial_value();
-                return child;
+                return Step::DONE;
             }
-            done.emplace(std::move(*child));
         }
+        out = std::move(*done);
         forget_partial_value();
-        return make_parse_result(std::move(*done));
+        return Step::DONE;
     } catch (...) {
         forget_partial_value();
         throw;
@@ -1023,25 +1077,25 @@ private:
 
     // An aggregate's child. Where it starts is noted when it is the innermost value found incomplete.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_child(ViewBuffer &view, size_t depth) {
-        const size_t at     = view.position();
-        auto         result = parse_value(view, depth);
-        if (!result.has_value() && _noted == NO_OFFSET && result.error().code() == ParseErrorCode::INCOMPLETE_DATA) [[unlikely]]
+    [[nodiscard]] Step
+    parse_child(ViewBuffer &view, size_t depth, Value &out) {
+        const size_t at   = view.position();
+        const Step   step = parse_value(view, depth, out);
+        if (step == Step::MORE && _noted == NO_OFFSET) [[unlikely]]
             _noted = at;
-        return result;
+        return step;
     }
 
     // A child of an array, a set or a push is incomplete: the aggregate is kept with the children it has.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] QB_NOINLINE QB_COLD ParseResult<Value>
-    keep_elements(char type, size_t depth, size_t owed, std::vector<std::unique_ptr<Value>> &elements, ParseResult<Value> &child) try {
-        if (child.error().code() == ParseErrorCode::INCOMPLETE_DATA) {
+    [[nodiscard]] QB_NOINLINE QB_COLD Step
+    keep_elements(char type, size_t depth, size_t owed, std::vector<std::unique_ptr<Value>> &elements, Step child) try {
+        if (child == Step::MORE) {
             Frame frame{type, depth, owed, {}, {}, nullptr};
             keep_children(elements, frame.elements);
             _stack.push_back(std::move(frame));
         }
-        return std::move(child);
+        return child;
     } catch (...) {
         forget_partial_value();
         throw;
@@ -1049,15 +1103,15 @@ private:
 
     // A child of a map or an attribute is incomplete: the aggregate is kept with its entries and a key that waits.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] QB_NOINLINE QB_COLD ParseResult<Value>
+    [[nodiscard]] QB_NOINLINE QB_COLD Step
     keep_entries(char type, size_t depth, size_t owed, std::vector<std::pair<std::unique_ptr<Value>, std::unique_ptr<Value>>> &entries,
-                 ParseResult<Value> *key, ParseResult<Value> &child) try {
-        if (child.error().code() == ParseErrorCode::INCOMPLETE_DATA) {
-            Frame frame{type, depth, owed, {}, {}, key ? std::make_unique<Value>(std::move(**key)) : nullptr};
+                 Value *key, Step child) try {
+        if (child == Step::MORE) {
+            Frame frame{type, depth, owed, {}, {}, key ? std::make_unique<Value>(std::move(*key)) : nullptr};
             keep_children(entries, frame.entries);
             _stack.push_back(std::move(frame));
         }
-        return std::move(child);
+        return child;
     } catch (...) {
         forget_partial_value();
         throw;
@@ -1090,33 +1144,32 @@ private:
     }
 
     // A bulk payload not all buffered: its type and length are kept; a later call waits for it by count.
-    template <typename Abi = unexpected<ParseError>>
-    [[nodiscard]] QB_NOINLINE QB_COLD auto
-    owe_payload(char type, int64_t len, size_t at) -> unexpected<ParseError> {
+    QB_NOINLINE QB_COLD Step
+    owe_payload(char type, int64_t len, size_t at) noexcept {
         _bulk_type = type;
         _bulk_len  = static_cast<size_t>(len);
         _noted     = at;
-        return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+        return Step::MORE;
     }
 
-    template <typename Abi = unexpected<ParseError>>
-    [[nodiscard]] QB_NOINLINE QB_COLD auto
-    owe_payload_or(ParseError &&error, char type, int64_t len, size_t at) -> unexpected<ParseError> {
-        if (error.code() == ParseErrorCode::INCOMPLETE_DATA)
+    // The payload is all there but its CRLF is not (MORE: owed by count), or the CRLF is wrong (FAILED, as written).
+    QB_NOINLINE QB_COLD Step
+    owe_payload_or(Step crlf, char type, int64_t len, size_t at) noexcept {
+        if (crlf == Step::MORE)
             return owe_payload(type, len, at);
-        return unexpected<ParseError>(std::move(error));
+        return crlf;
     }
 
     // The owed payload, now buffered with its CRLF.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] ParseResult<Value>
-    parse_owed_payload(ViewBuffer &view) {
+    [[nodiscard]] Step
+    parse_owed_payload(ViewBuffer &view, Value &out) {
         const auto len = static_cast<int64_t>(_bulk_len);
         if (_bulk_type == type_id::BULK_ERROR)
-            return parse_bulk_error(len, view);
+            return parse_bulk_error(len, view, out);
         if (_bulk_type == type_id::VERBATIM_STRING)
-            return parse_verbatim_string(len, view);
-        return parse_bulk_string(len, view);
+            return parse_verbatim_string(len, view, out);
+        return parse_bulk_string(len, view, out);
     }
 
     // A value turned out incomplete: the aggregates its decode saved (from `open` on, innermost first) are put
@@ -1215,8 +1268,9 @@ private:
 
     // The protocol error has_complete_value() found, kept for the next parse() or parse_all() to hand out.
     bool
-    keep_error(ParseResult<Value> &result) const noexcept {
-        _error.emplace(std::move(result.error()));
+    keep_error() const noexcept {
+        _error.emplace(std::move(*_failure));
+        _failure.reset();
         _held = true;
         return true;
     }
@@ -1254,6 +1308,7 @@ public:
         , _stack(std::move(other._stack))
         , _ready(std::move(other._ready))
         , _error(std::move(other._error))
+        , _failure(std::move(other._failure))
         , _ready_bytes(other._ready_bytes)
         , _line_scan(other._line_scan)
         , _line_end(other._line_end)
@@ -1280,6 +1335,7 @@ public:
             _stack       = std::move(other._stack);
             _ready       = std::move(other._ready);
             _error       = std::move(other._error);
+            _failure     = std::move(other._failure);
             _ready_bytes = other._ready_bytes;
             _line_scan   = other._line_scan;
             _line_end    = other._line_end;
@@ -1306,6 +1362,7 @@ private:
     mutable std::vector<Frame>        _stack;
     mutable std::optional<Value>      _ready;           ///< A value has_complete_value() decoded, not handed out yet.
     mutable std::optional<ParseError> _error;           ///< A protocol error it found, not handed out yet.
+    mutable std::optional<ParseError> _failure;         ///< The protocol error a decode wrote, taken by the public call it ran in.
     mutable size_t                    _ready_bytes = 0; ///< Its bytes, from the first buffered byte.
     mutable size_t                    _line_scan   = 0; ///< The line at _resume holds no CRLF before this offset.
     mutable size_t                    _line_end    = 0; ///< Where that line's CRLF was found; 0 if it was not.
