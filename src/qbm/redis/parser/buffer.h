@@ -70,10 +70,11 @@ initial_capacity(size_t requested, size_t limit) noexcept {
  * (detail::input_capacity_for() says which): an append that fits in the storage never grows it. A caller that leaves
  * unread bytes close to the capacity pays that move on every append; consuming every complete reply after each append
  * (RespParser::parse_all()), or a larger capacity, avoids it. The storage is decided at an append that does not fit
- * behind the unread bytes, and when an append finds the buffer empty over storage larger than @ref DEFAULT_CAPACITY,
- * on a measure of the most the buffer held that loses an eighth at each decision: a storage whose measure is at most
- * an eighth of it is replaced by twice the measure, at least the default. A storage grown for a reply so stays through
- * ten decisions without it, and a need that stays low brings it down in steps.
+ * behind the unread bytes, and when an append finds the buffer empty over storage larger than its floor -- the
+ * capacity asked of the constructor, at least @ref DEFAULT_CAPACITY --, on a measure of the most the buffer held that
+ * loses an eighth at each decision: a storage whose measure is at most an eighth of it is replaced by twice the
+ * measure, at least the floor. No replacement takes the storage below the floor; a storage grown for a reply stays
+ * through ten decisions without it, and a need that stays low brings it down in steps.
  * Nothing else allocates or frees storage: @ref consume, @ref reset and @ref compact move cursors and bytes only. One
  * byte of the storage stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span
  * stays valid until the next append, or @ref compact of a buffer that holds bytes.
@@ -87,7 +88,7 @@ public:
     static constexpr size_t DEFAULT_CAPACITY = 16 * 1024;
     /// Hard upper bound on storage capacity, in bytes (512 MiB).
     static constexpr size_t MAX_CAPACITY = 512 * 1024 * 1024;
-    /// A storage above the default whose measure (@ref DECAY_DIVISOR) is at most 1/SHRINK_DIVISOR of it is replaced by
+    /// A storage above the floor whose measure (@ref DECAY_DIVISOR) is at most 1/SHRINK_DIVISOR of it is replaced by
     /// twice the measure: eight times below the point where it grows (full), so replies within a factor eight keep it.
     static constexpr size_t SHRINK_DIVISOR = 8;
     /// At each decision the measure -- the most the buffer held -- loses 1/DECAY_DIVISOR of itself, never below what
@@ -98,27 +99,30 @@ public:
     /**
      * @brief Construct a buffer with the given initial storage capacity.
      * @param initial_capacity Number of bytes the storage starts with (defaults to @ref DEFAULT_CAPACITY), at least
-     *                         one and at most @ref MAX_CAPACITY; where it starts, not a floor: the appends decide it.
+     *                         one and at most @ref MAX_CAPACITY. With the default, it is the floor: no replacement
+     *                         takes the storage below the larger of the two.
      */
     explicit InputBuffer(size_t initial_capacity = DEFAULT_CAPACITY)
         : _capacity(detail::initial_capacity(initial_capacity, MAX_CAPACITY))
         , _buffer(new char[_capacity])
         , _read_pos(0)
         , _write_pos(0)
-        , _held_most(0) {}
+        , _held_most(0)
+        , _floor(std::max(_capacity, DEFAULT_CAPACITY)) {}
 
     InputBuffer(const InputBuffer &)            = delete;
     InputBuffer &operator=(const InputBuffer &) = delete;
 
-    /// Take the storage; the source is left empty (cursors at zero) over no storage.
+    /// Take the storage and its floor; the source is left empty (cursors at zero) over no storage, its floor kept.
     InputBuffer(InputBuffer &&other) noexcept
         : _capacity(std::exchange(other._capacity, 0))
         , _buffer(std::move(other._buffer))
         , _read_pos(std::exchange(other._read_pos, 0))
         , _write_pos(std::exchange(other._write_pos, 0))
-        , _held_most(std::exchange(other._held_most, 0)) {}
+        , _held_most(std::exchange(other._held_most, 0))
+        , _floor(other._floor) {}
 
-    /// Take the storage; the source is left empty whatever storage it keeps.
+    /// Take the storage and its floor; the source is left empty (cursors at zero) over no storage, its floor kept.
     InputBuffer &
     operator=(InputBuffer &&other) noexcept {
         if (this != &other) {
@@ -127,6 +131,7 @@ public:
             _read_pos  = std::exchange(other._read_pos, 0);
             _write_pos = std::exchange(other._write_pos, 0);
             _held_most = std::exchange(other._held_most, 0);
+            _floor     = other._floor;
         }
         return *this;
     }
@@ -188,10 +193,10 @@ public:
         if (data.empty())
             return true;
 
-        // The tail takes the bytes when one byte of it stays free, unless the buffer is empty over storage above the
-        // default; otherwise make_room() decides the storage (zero storage has no tail: it grows, without a branch of
+        // The tail takes the bytes when one byte of it stays free, unless the buffer is empty over storage above its
+        // floor; otherwise make_room() decides the storage (zero storage has no tail: it grows, without a branch of
         // its own here). An empty buffer has both cursors at 0: emptying it put them there.
-        if (data.size() >= _capacity - _write_pos || (_write_pos == 0 && _capacity > DEFAULT_CAPACITY)) [[unlikely]] {
+        if (data.size() >= _capacity - _write_pos || (_write_pos == 0 && _capacity > _floor)) [[unlikely]] {
             if (!make_room(data.size())) {
                 return false;
             }
@@ -321,11 +326,11 @@ private:
 
     /**
      * @brief Decide the storage for @p needed more bytes -- the cold half of append(), kept out of line, entered when
-     *        the tail cannot take them or the buffer is empty over storage above @ref DEFAULT_CAPACITY.
+     *        the tail cannot take them or the buffer is empty over storage above its floor.
      *
      * The measure is the most the buffer held, the unread bytes with the request and the free byte included; it
-     * loses 1/@ref DECAY_DIVISOR of itself at each decision, never below the unread bytes. A storage above the default
-     * whose measure is at most 1/@ref SHRINK_DIVISOR of it is replaced by twice the measure, at least the default; if
+     * loses 1/@ref DECAY_DIVISOR of itself at each decision, never below the unread bytes. A storage above the floor
+     * whose measure is at most 1/@ref SHRINK_DIVISOR of it is replaced by twice the measure, at least the floor; if
      * that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the tail
      * cannot take the request, the unread bytes go back to the start of the storage in place if they and the request
      * fit there, else the storage grows (detail::input_capacity_for()). A new storage receives the unread bytes only.
@@ -339,9 +344,9 @@ private:
         }
         const size_t most = std::max(_held_most, size() + needed + 1);
         _held_most        = std::max(size(), most - most / DECAY_DIVISOR); // the measure decays at every decision
-        if (_capacity > DEFAULT_CAPACITY && most <= _capacity / SHRINK_DIVISOR) {
+        if (_capacity > _floor && most <= _capacity / SHRINK_DIVISOR) {
             try {
-                replace_storage(std::max(DEFAULT_CAPACITY, 2 * most));
+                replace_storage(std::max(_floor, 2 * most));
                 return true;
             } catch (const std::bad_alloc &) { // an economy that cannot be made: the storage stays
             }
@@ -376,6 +381,7 @@ private:
     size_t                  _read_pos;
     size_t                  _write_pos;
     size_t                  _held_most; ///< The measure: the most the buffer held, decayed at each make_room().
+    size_t                  _floor;     ///< No replacement goes below it: the constructor's capacity, at least the default.
 };
 
 // ============================================================================

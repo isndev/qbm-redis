@@ -141,10 +141,12 @@ All notable changes to the qbm-redis module are documented here. The format is b
   the read and one byte. A caller that leaves unread bytes close to the capacity pays that move on every append;
   `parse_all()` after every append, or a larger capacity, avoids it -- the remainder `parse_all()` leaves is an
   incomplete reply's, taken back to the start once at most. There, and when an append finds the buffer empty over
-  storage larger than `DEFAULT_CAPACITY`, the storage is decided on a measure of the most the buffer held that loses
-  an eighth of itself at each such decision: a storage whose measure is at most an eighth of it is replaced by twice
-  the measure, at least `DEFAULT_CAPACITY` -- the storage a buffer was constructed with included --; if that
-  allocation fails, the storage is kept and the append goes on. A storage grown for a reply stays through ten
+  storage larger than its floor, the storage is decided on a measure of the most the buffer held that loses an eighth
+  of itself at each such decision: a storage whose measure is at most an eighth of it is replaced by twice the
+  measure, at least the floor; if that allocation fails, the storage is kept and the append goes on. The floor is the
+  capacity asked of the constructor, at least `DEFAULT_CAPACITY`: no replacement goes below it, so a buffer
+  constructed with 1 MiB takes 1 000 appends of 1 KiB in its one storage, and a move takes the floor with the storage
+  (the source keeps its own). A storage grown for a reply stays through ten
   decisions without it, so a large reply that comes back among small ones finds it; a need that stays low brings it
   down in steps to `DEFAULT_CAPACITY`, after a 4 MiB reply within fifty small replies each read alone. Nothing else
   allocates or frees

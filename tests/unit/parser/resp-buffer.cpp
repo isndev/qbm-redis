@@ -414,8 +414,10 @@ TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
 }
 
 // consume() of every byte, reset() and compact() leave the storage: the next append decides it, on the most the buffer
-// held since the last decision with the request and the free byte. A storage of eight times the default that held an
-// eighth of itself is replaced by twice that; one byte more and it is kept. The default storage is never replaced.
+// held since the last decision with the request and the free byte. A storage grown to eight times the default, whose
+// measure eleven small appends brought down, is replaced by twice an eighth of it by an append that makes the measure
+// that eighth; one byte more and it is kept. A storage constructed at eight times the default is its floor: an append of
+// an eighth of it keeps it. The default storage is never replaced.
 TEST_F(InputBufferTest, TheStorageIsDecidedByTheNextAppend) {
     const size_t large = 8 * InputBuffer::DEFAULT_CAPACITY;
     {
@@ -430,19 +432,30 @@ TEST_F(InputBufferTest, TheStorageIsDecidedByTheNextAppend) {
         buf.compact();
         EXPECT_EQ(buf.capacity(), large) << "compact() of an empty buffer";
     }
-    {
-        InputBuffer buf(large);
-        std::string eighth(InputBuffer::DEFAULT_CAPACITY - 1, 'e'); // with the free byte: large / 8
+    for (const size_t above : {size_t{0}, size_t{1}}) {
+        SCOPED_TRACE(above);
+        InputBuffer buf;
+        std::string grow(large / 2 - 1, 'g'); // with the free byte: half the storage it grows
+        ASSERT_TRUE(buf.append(as_span(grow)));
+        ASSERT_EQ(buf.capacity(), large);
+        buf.consume(buf.size());
+        const std::string small = "1";
+        for (int i = 0; i < 11; ++i) {
+            ASSERT_TRUE(buf.append(as_span(small)));
+            buf.consume(1);
+        }
+        ASSERT_EQ(buf.capacity(), large) << "eleven decisions keep a storage grown for one append";
+        std::string eighth(InputBuffer::DEFAULT_CAPACITY - 1 + above, 'e'); // with the free byte: large / 8 (+ 1)
         ASSERT_TRUE(buf.append(as_span(eighth)));
-        EXPECT_EQ(buf.capacity(), 2 * InputBuffer::DEFAULT_CAPACITY);
+        EXPECT_EQ(buf.capacity(), above ? large : 2 * InputBuffer::DEFAULT_CAPACITY);
         EXPECT_EQ(std::string(buf.readable_span().data(), buf.size()), eighth);
     }
     {
         InputBuffer buf(large);
-        std::string above(InputBuffer::DEFAULT_CAPACITY, 'a'); // one byte above the eighth
-        ASSERT_TRUE(buf.append(as_span(above)));
-        EXPECT_EQ(buf.capacity(), large);
-        EXPECT_EQ(std::string(buf.readable_span().data(), buf.size()), above);
+        std::string eighth(InputBuffer::DEFAULT_CAPACITY - 1, 'e'); // with the free byte: large / 8
+        ASSERT_TRUE(buf.append(as_span(eighth)));
+        EXPECT_EQ(buf.capacity(), large) << "the storage the buffer was constructed with is its floor";
+        EXPECT_EQ(std::string(buf.readable_span().data(), buf.size()), eighth);
     }
     {
         InputBuffer buf;

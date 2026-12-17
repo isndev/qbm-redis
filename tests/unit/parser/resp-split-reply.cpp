@@ -1303,23 +1303,31 @@ TEST(HeldMemory, ANeedThatStaysLowGetsTheDefaultBackInSteps) {
 }
 
 // The replacement by a smaller storage is an economy: when its allocation fails, the buffer keeps its storage and the
-// append goes on in it. A storage of eight times the default, empty: the first append decides to replace it; that
-// allocation fails; the bytes are appended all the same. Then a parser whose 1 MiB reply grew its storage, fed small
-// replies with the next allocation set to fail: the read whose decision replaces the storage fails it, the storage
-// stays, and that read's reply, and every other, is decoded.
+// append goes on in it. A storage grown to eight times the default, emptied, then fed small appends each consumed with
+// the next allocation set to fail: the append whose decision replaces it fails that allocation, the storage stays, and
+// the bytes are appended all the same. Then a parser whose 1 MiB reply grew its storage, fed small replies with the
+// next allocation set to fail: the read whose decision replaces the storage fails it, the storage stays, and that
+// read's reply, and every other, is decoded.
 TEST(AllocationFailure, AFailedReplacementKeepsTheStorage) {
     if (!counter_is_live())
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): no allocation can be made to fail";
     {
-        InputBuffer       buffer(8 * InputBuffer::DEFAULT_CAPACITY);
-        const std::string bytes = "+OK\r\n";
-        g_throw_at.store(1, std::memory_order_relaxed);
-        ASSERT_TRUE(buffer.append(bytes));
-        const long left = g_throw_at.exchange(0, std::memory_order_relaxed);
-        EXPECT_EQ(left, 0) << "the append made no allocation: nothing was replaced";
-        EXPECT_EQ(buffer.capacity(), 8 * InputBuffer::DEFAULT_CAPACITY);
-        EXPECT_EQ(std::string(buffer.readable_span().data(), buffer.size()), bytes);
+        InputBuffer buffer;
+        ASSERT_TRUE(buffer.append(std::string(4 * InputBuffer::DEFAULT_CAPACITY - 1, 'g'))); // with the free byte: 4 x
+        ASSERT_EQ(buffer.capacity(), 8 * InputBuffer::DEFAULT_CAPACITY);
+        buffer.consume(buffer.size());
+        const std::string bytes  = "+OK\r\n";
+        bool              failed = false;
+        for (int i = 0; i < 64 && !failed; ++i) {
+            g_throw_at.store(1, std::memory_order_relaxed);
+            ASSERT_TRUE(buffer.append(bytes));
+            failed = g_throw_at.exchange(0, std::memory_order_relaxed) == 0; // the decision tried to replace it
+            EXPECT_EQ(buffer.capacity(), 8 * InputBuffer::DEFAULT_CAPACITY);
+            EXPECT_EQ(std::string(buffer.readable_span().data(), buffer.size()), bytes);
+            buffer.consume(buffer.size());
+        }
+        EXPECT_TRUE(failed) << "no append decided to replace the storage";
     }
     {
         RespParser parser;
@@ -2285,6 +2293,101 @@ TEST(InputBufferCapacity, TheConstructorClampsToTheLimit) {
     EXPECT_EQ(detail::initial_capacity(~std::size_t{0}, 64), 64u);
 }
 
+/// Appends a small reply to `buffer` and consumes it, `decisions` times -- each a decision on the measure -- and
+/// gives the storage it holds then.
+std::size_t
+storage_after_small_appends(InputBuffer &buffer, int decisions) {
+    const std::string small = "+OK\r\n";
+    for (int i = 0; i < decisions; ++i) {
+        EXPECT_TRUE(buffer.append(small));
+        buffer.consume(buffer.size());
+    }
+    return buffer.capacity();
+}
+
+// The capacity asked of the constructor is a floor: no replacement takes the storage below the larger of it and
+// DEFAULT_CAPACITY. A buffer constructed with 1 MiB takes 1 000 appends of 1 KiB in that one storage -- one allocation,
+// no byte moved --, keeps it through 200 small appends each consumed and through a stream that keeps a byte waiting
+// across the storage's end, and, grown past it by a 6 MiB append, comes back down to it and not below; one constructed
+// with 64 bytes comes back down to DEFAULT_CAPACITY. A move takes the floor with the storage, and the source keeps its
+// own: grown again, each comes back down to 1 MiB.
+TEST(InputBufferCapacity, TheCapacityAskedOfTheConstructorIsAFloor) {
+    constexpr std::size_t MiB = 1024 * 1024;
+    const std::string     kib(1024, 'k'), large(6 * MiB, 'l');
+    {
+        std::optional<InputBuffer> buffer;
+        std::size_t                allocations = 0;
+        const char                *first       = nullptr;
+        bool                       moved       = false;
+        {
+            CountScope scope(1);
+            buffer.emplace(MiB);
+            for (int i = 0; i < 1000; ++i) {
+                ASSERT_TRUE(buffer->append(kib));
+                first = first ? first : buffer->readable_span().data();
+                moved = moved || buffer->readable_span().data() != first;
+            }
+            allocations = CountScope::at_least();
+        }
+        std::printf("[ storage  ] constructed with 1 MiB, 1 000 appends of 1 KiB: storage %zu, %zu allocations%s\n", buffer->capacity(),
+                    allocations, moved ? ", the bytes moved" : "");
+        EXPECT_EQ(buffer->capacity(), MiB);
+        EXPECT_EQ(buffer->size(), 1000 * kib.size());
+        EXPECT_FALSE(moved) << "the appended bytes were moved";
+        if (counter_is_live()) {
+            EXPECT_EQ(allocations, 1u) << "the storage, at construction, and nothing after";
+        }
+        buffer->consume(buffer->size());
+        EXPECT_EQ(storage_after_small_appends(*buffer, 200), MiB) << "small appends each consumed: the storage stays";
+        ASSERT_TRUE(buffer->append(large));
+        EXPECT_GT(buffer->capacity(), large.size());
+        buffer->consume(buffer->size());
+        EXPECT_EQ(storage_after_small_appends(*buffer, 200), MiB) << "grown past its floor, the storage comes back to it, not below";
+    }
+    {
+        // At its floor, a stream that keeps one byte waiting runs through the storage's end three times: the byte goes
+        // back to the start each time, in place -- no replacement by a storage of the same size.
+        std::optional<InputBuffer> buffer;
+        std::size_t                allocations = 0;
+        {
+            CountScope scope(1);
+            buffer.emplace(MiB);
+            for (int i = 0; i < 3000; ++i) {
+                ASSERT_TRUE(buffer->append(kib));
+                buffer->consume(buffer->size() - 1);
+            }
+            allocations = CountScope::at_least();
+        }
+        EXPECT_EQ(buffer->capacity(), MiB);
+        if (counter_is_live()) {
+            EXPECT_EQ(allocations, 1u) << "the storage, at construction, and nothing after";
+        }
+    }
+    {
+        InputBuffer buffer(64);
+        ASSERT_TRUE(buffer.append(large));
+        buffer.consume(buffer.size());
+        EXPECT_EQ(storage_after_small_appends(buffer, 200), InputBuffer::DEFAULT_CAPACITY) << "below the default, the floor is the default";
+    }
+    for (const bool by_assignment : {false, true}) {
+        SCOPED_TRACE(by_assignment ? "moved by assignment" : "moved by construction");
+        InputBuffer                source(MiB);
+        std::optional<InputBuffer> target;
+        if (by_assignment) {
+            target.emplace();
+            *target = std::move(source);
+        } else {
+            target.emplace(std::move(source));
+        }
+        for (InputBuffer *buffer : {&*target, &source}) {
+            ASSERT_TRUE(buffer->append(large));
+            buffer->consume(buffer->size());
+            EXPECT_EQ(storage_after_small_appends(*buffer, 200), MiB)
+                << (buffer == &source ? "the source keeps its floor" : "the target takes it");
+        }
+    }
+}
+
 // available() is what the storage holds free once the unread bytes are at the front, the byte kept free excluded: a
 // new buffer's storage less one byte, less the bytes it holds; consumed bytes count as free; zero storage, a moved-from
 // buffer's, has none.
@@ -2314,7 +2417,7 @@ TEST(InputBufferCapacity, AnAppendOfAvailableBytesKeepsTheStorage) {
     {
         CountScope scope(1);
         buffer.emplace();
-        for (int round = 0; round < 40; ++round) {
+        for (int append = 0; append < 40; ++append) {
             const std::size_t n = std::min(buffer->available(), stream.size() - fed); // a grown storage would ask for more
             ASSERT_TRUE(buffer->append(std::span<const char>(stream.data() + fed, n)));
             fed += n;
@@ -2327,7 +2430,7 @@ TEST(InputBufferCapacity, AnAppendOfAvailableBytesKeepsTheStorage) {
         allocations = CountScope::at_least();
     }
     std::printf("[ storage  ] 40 appends of available() bytes, a quarter consumed after each: %zu fed, storage %zu at most, "
-                "%zu rounds grown, %zu allocations\n",
+                "%zu appends grew it, %zu allocations\n",
                 fed, largest, grown, allocations);
     EXPECT_EQ(grown, 0u) << "an append of available() bytes grew the storage, to " << largest << " bytes";
     EXPECT_EQ(buffer->capacity(), InputBuffer::DEFAULT_CAPACITY);
