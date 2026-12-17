@@ -36,6 +36,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#if defined(_WIN32)
+#include <malloc.h> // _aligned_malloc(), _aligned_free()
+#endif
 #include <limits>
 #include <memory>
 #include <new>
@@ -72,16 +75,73 @@ std::atomic<std::uint64_t> allocations{0};
 #endif
 
 #if QB_ONEWAY_BATCH_COUNTS_ALLOCATIONS
+// All twenty forms, each counted and each block given back to the allocation that made it: a form left to a sanitizer's
+// runtime would hand out blocks the replaced ones give back, or the reverse (std::get_temporary_buffer() takes the
+// nothrow new and gives back with the sized delete), and its allocations would not be counted.
+namespace redis_oneway_batch_bench {
+inline void *
+counted(std::size_t const size) noexcept {
+    allocations.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(size == 0 ? 1 : size);
+}
+inline void *
+counted_aligned(std::size_t const size, std::align_val_t const alignment) noexcept {
+    allocations.fetch_add(1, std::memory_order_relaxed);
+    const auto align = static_cast<std::size_t>(alignment);
+#if defined(_WIN32)
+    return _aligned_malloc(size == 0 ? 1 : size, align);
+#else
+    void *p = nullptr;
+    return ::posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align, size == 0 ? 1 : size) == 0 ? p : nullptr;
+#endif
+}
+inline void *
+or_throw(void *const p) {
+    if (p == nullptr)
+        throw std::bad_alloc{};
+    return p;
+}
+inline void
+free_aligned(void *const p) noexcept {
+#if defined(_WIN32)
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+} // namespace redis_oneway_batch_bench
+
 void *
 operator new(std::size_t size) {
-    redis_oneway_batch_bench::allocations.fetch_add(1, std::memory_order_relaxed);
-    if (void *p = std::malloc(size == 0 ? 1 : size))
-        return p;
-    throw std::bad_alloc{};
+    return redis_oneway_batch_bench::or_throw(redis_oneway_batch_bench::counted(size));
 }
 void *
 operator new[](std::size_t size) {
-    return ::operator new(size);
+    return redis_oneway_batch_bench::or_throw(redis_oneway_batch_bench::counted(size));
+}
+void *
+operator new(std::size_t size, std::nothrow_t const &) noexcept {
+    return redis_oneway_batch_bench::counted(size);
+}
+void *
+operator new[](std::size_t size, std::nothrow_t const &) noexcept {
+    return redis_oneway_batch_bench::counted(size);
+}
+void *
+operator new(std::size_t size, std::align_val_t alignment) {
+    return redis_oneway_batch_bench::or_throw(redis_oneway_batch_bench::counted_aligned(size, alignment));
+}
+void *
+operator new[](std::size_t size, std::align_val_t alignment) {
+    return redis_oneway_batch_bench::or_throw(redis_oneway_batch_bench::counted_aligned(size, alignment));
+}
+void *
+operator new(std::size_t size, std::align_val_t alignment, std::nothrow_t const &) noexcept {
+    return redis_oneway_batch_bench::counted_aligned(size, alignment);
+}
+void *
+operator new[](std::size_t size, std::align_val_t alignment, std::nothrow_t const &) noexcept {
+    return redis_oneway_batch_bench::counted_aligned(size, alignment);
 }
 void
 operator delete(void *p) noexcept {
@@ -98,6 +158,38 @@ operator delete(void *p, std::size_t) noexcept {
 void
 operator delete[](void *p, std::size_t) noexcept {
     std::free(p);
+}
+void
+operator delete(void *p, std::nothrow_t const &) noexcept {
+    std::free(p);
+}
+void
+operator delete[](void *p, std::nothrow_t const &) noexcept {
+    std::free(p);
+}
+void
+operator delete(void *p, std::align_val_t) noexcept {
+    redis_oneway_batch_bench::free_aligned(p);
+}
+void
+operator delete[](void *p, std::align_val_t) noexcept {
+    redis_oneway_batch_bench::free_aligned(p);
+}
+void
+operator delete(void *p, std::size_t, std::align_val_t) noexcept {
+    redis_oneway_batch_bench::free_aligned(p);
+}
+void
+operator delete[](void *p, std::size_t, std::align_val_t) noexcept {
+    redis_oneway_batch_bench::free_aligned(p);
+}
+void
+operator delete(void *p, std::align_val_t, std::nothrow_t const &) noexcept {
+    redis_oneway_batch_bench::free_aligned(p);
+}
+void
+operator delete[](void *p, std::align_val_t, std::nothrow_t const &) noexcept {
+    redis_oneway_batch_bench::free_aligned(p);
 }
 #endif
 
