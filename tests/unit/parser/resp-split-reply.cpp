@@ -11,7 +11,11 @@
  *   - Element constructions. A replaced global `operator new` counts the allocations of exactly `sizeof(Value)`
  *     bytes: one per element the parser builds (`std::make_unique<Value>`), plus one for the vector `parse_all()`
  *     returns. A reply of E elements costs E + 1 at every read size; the count is checked after every read, so a
- *     read that decodes again what an earlier read decoded fails at that read.
+ *     read that decodes again what an earlier read decoded fails at that read. A standard library whose vector
+ *     growth allocates exactly `sizeof(Value)` bytes on the way -- MSVC's, growing by half, at 9 slots of 8 bytes, 72
+ *     bytes -- adds one such allocation per aggregate that grows that far while its reply arrives in pieces: the case
+ *     measures that growth in its own binary first and allows one per such aggregate, and only there (libstdc++ and
+ *     libc++ double a vector's capacity: no allowance, the count stays exact).
  *   - Bytes read again. A case writes into the bytes the parser holds -- its own, non-const storage, which
  *     `unparsed_data()` shows -- what would change the answer of a decode that read them again: a CRLF inside a line
  *     an earlier read searched, another digit in a bulk's length line an earlier read decoded, an invalid type byte
@@ -48,6 +52,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #ifdef _MSC_VER
@@ -393,11 +398,20 @@ overwrite_held_bytes(RespParser &parser, std::size_t offset, std::string_view by
 // One reply of each aggregate kind, larger than 64 KiB so that every read size below splits it.
 // ---------------------------------------------------------------------------------------------------------------
 
+/// The aggregates of one kind in a shape: how many there are, the children each holds, and whether those are
+/// entries (a map's and an attribute's pairs) or elements (an array's, a set's, a push's).
+struct Aggregates {
+    std::size_t instances;
+    std::size_t children;
+    bool        entries;
+};
+
 struct Shape {
     std::string              name;
     std::string              wire;
-    std::size_t              elements; ///< every value below the top level, at any nesting: one std::make_unique<Value> each
-    std::vector<std::size_t> counts;   ///< the aggregates' declared counts, to check no reserve has sizeof(Value) bytes
+    std::size_t              elements;   ///< every value below the top level, at any nesting: one std::make_unique<Value> each
+    std::vector<std::size_t> counts;     ///< the aggregates' declared counts, to check no reserve has sizeof(Value) bytes
+    std::vector<Aggregates>  aggregates; ///< every aggregate of the reply, the reply itself included, by kind
 };
 
 std::string
@@ -410,7 +424,7 @@ integers(std::size_t count) {
 
 Shape
 flat(std::string name, char type, std::size_t count) {
-    return Shape{std::move(name), std::string(1, type) + std::to_string(count) + "\r\n" + integers(count), count, {count}};
+    return Shape{std::move(name), std::string(1, type) + std::to_string(count) + "\r\n" + integers(count), count, {count}, {{1, count, false}}};
 }
 
 Shape
@@ -418,7 +432,7 @@ map_shape(std::size_t pairs) {
     std::string wire = "%" + std::to_string(pairs) + "\r\n";
     for (std::size_t i = 0; i < pairs; ++i)
         wire += "+k" + std::to_string(i) + "\r\n:" + std::to_string(i) + "\r\n";
-    return Shape{"map", std::move(wire), 2 * pairs, {pairs}};
+    return Shape{"map", std::move(wire), 2 * pairs, {pairs}, {{1, pairs, true}}};
 }
 
 /// An attribute of `pairs` entries decorating an array of `count` integers.
@@ -428,7 +442,7 @@ attribute_shape(std::size_t pairs, std::size_t count) {
     for (std::size_t i = 0; i < pairs; ++i)
         wire += "+a" + std::to_string(i) + "\r\n$2\r\nv" + std::to_string(i % 10) + "\r\n";
     wire += "*" + std::to_string(count) + "\r\n" + integers(count);
-    return Shape{"attribute", std::move(wire), 2 * pairs + 1 + count, {pairs, count}};
+    return Shape{"attribute", std::move(wire), 2 * pairs + 1 + count, {pairs, count}, {{1, pairs, true}, {1, count, false}}};
 }
 
 /// An array of `a` maps, each of `b` keys whose values are arrays of `c` integers.
@@ -440,7 +454,9 @@ nested_shape(std::size_t a, std::size_t b, std::size_t c) {
         for (std::size_t j = 0; j < b; ++j)
             wire += "+k" + std::to_string(j) + "\r\n*" + std::to_string(c) + "\r\n" + integers(c);
     }
-    return Shape{"array_of_maps_of_arrays", std::move(wire), a * (1 + 2 * b + b * c), {a, b, c}};
+    return Shape{
+        "array_of_maps_of_arrays", std::move(wire), a * (1 + 2 * b + b * c), {a, b, c}, {{1, a, false}, {a, b, true}, {a * b, c, false}}
+    };
 }
 
 const std::vector<Shape> &
@@ -482,6 +498,63 @@ drive_name(Drive drive) {
     }
 }
 
+/// The fewest children for which a vector of `Child` filled one push at a time -- from empty, or from a capacity the
+/// parser kept, a power of two (keep_children in parser.h) -- makes an allocation of exactly sizeof(Value) bytes, one
+/// the count cannot tell from an element; 0 when none does. Measured in this binary, outside any counted window:
+/// libstdc++ and libc++ double a vector's capacity, MSVC's STL grows it by half, through 9 slots of 8 bytes.
+template <typename Child>
+std::size_t
+children_reaching_value_size() {
+    std::size_t reach = 0;
+    const auto  note  = [&reach](std::size_t children) {
+        reach = reach == 0 ? children : std::min(reach, children);
+    };
+    for (std::size_t start = 0; start <= 64; start = start == 0 ? 1 : 2 * start) {
+        if (start * sizeof(Child) == sizeof(Value))
+            note(start / 2 + 1); // the kept capacity itself, which holds from start / 2 + 1 to start children
+        std::vector<Child> grown;
+        grown.reserve(start);
+        for (std::size_t children = 1; children <= 4096 && grown.capacity() * sizeof(Child) <= sizeof(Value); ++children) {
+            const std::size_t before = grown.capacity();
+            grown.emplace_back();
+            if (grown.capacity() != before && grown.capacity() * sizeof(Child) == sizeof(Value)) {
+                note(children);
+                break;
+            }
+        }
+    }
+    return reach;
+}
+
+/// What a standard library's vector growth may add to the count of a reply that arrives in more than one read: one
+/// allocation of sizeof(Value) bytes per aggregate holding at least the children that reach one (none on libstdc++
+/// and libc++), and the reason, for the failure messages.
+struct GrowthMargin {
+    std::size_t allocations = 0;
+    std::string why;
+};
+
+GrowthMargin
+growth_margin(const Shape &shape, std::size_t reads) {
+    static const std::size_t element_reach = children_reaching_value_size<std::unique_ptr<Value>>();
+    static const std::size_t entry_reach   = children_reaching_value_size<std::pair<std::unique_ptr<Value>, std::unique_ptr<Value>>>();
+    GrowthMargin             margin;
+    if (reads > 1)
+        for (const Aggregates &aggregates : shape.aggregates) {
+            const std::size_t reach = aggregates.entries ? entry_reach : element_reach;
+            if (reach != 0 && aggregates.children >= reach)
+                margin.allocations += aggregates.instances;
+        }
+    const auto reaching = [](std::size_t reach) {
+        return reach == 0 ? std::string("never allocates that many") : "allocates that many from " + std::to_string(reach) + " children";
+    };
+    margin.why = "allowance " + std::to_string(margin.allocations) + ": sizeof(Value) is " + std::to_string(sizeof(Value))
+                 + " bytes; a vector of elements grown one push at a time " + reaching(element_reach) + ", a vector of entries "
+                 + reaching(entry_reach) + "; one per aggregate that holds that many children, when the reply arrives in "
+                 + std::to_string(reads) + " read(s)";
+    return margin;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Each element is built once, whatever the size of the reads.
 // ---------------------------------------------------------------------------------------------------------------
@@ -504,9 +577,11 @@ TEST_P(EachElementIsBuiltOnce, AtEveryReadSize) {
     const Value *whole = whole_value(shape_index);
     ASSERT_NE(whole, nullptr) << shape.name << " does not decode";
 
-    // One element per std::make_unique<Value>; parse_all() also allocates the vector it returns (one Value).
+    // One element per std::make_unique<Value>; parse_all() also allocates the vector it returns (one Value). The
+    // allowance is the growth of this standard library's vectors, 0 where it never allocates sizeof(Value) bytes.
     const std::size_t  budget = shape.elements + (drive == Drive::parse_each ? 0 : 1);
     const auto         reads  = reads_of(shape.wire, read_size);
+    const GrowthMargin margin = growth_margin(shape, reads.size());
     RespParser         parser;
     std::vector<Value> delivered;
     delivered.reserve(2); // allocated before the count starts: the count is the parser's alone
@@ -525,13 +600,15 @@ TEST_P(EachElementIsBuiltOnce, AtEveryReadSize) {
                     delivered.push_back(std::move(value));
             }
             built = CountScope::value_sized();
-            ASSERT_LE(built, budget) << shape.name << ", reads of " << read_size << " bytes, " << drive_name(drive) << ": read " << r + 1
-                                     << " of " << reads.size() << " built " << built << " elements; the reply has " << shape.elements
-                                     << " -- an earlier read's elements were decoded again";
+            ASSERT_LE(built, budget + margin.allocations)
+                << shape.name << ", reads of " << read_size << " bytes, " << drive_name(drive) << ": read " << r + 1 << " of " << reads.size()
+                << " built " << built << " elements; the reply has " << shape.elements << " -- an earlier read's elements were decoded again ("
+                << margin.why << ")";
         }
     }
     ASSERT_FALSE(parser.has_error());
-    EXPECT_EQ(built, budget) << shape.name << ": each element built once";
+    EXPECT_GE(built, budget) << shape.name << ": fewer allocations of sizeof(Value) bytes than elements (" << margin.why << ")";
+    EXPECT_LE(built, budget + margin.allocations) << shape.name << ": each element built once (" << margin.why << ")";
     ASSERT_EQ(delivered.size(), 1u);
     EXPECT_TRUE(static_cast<const ValueBase &>(delivered.front()) == static_cast<const ValueBase &>(*whole))
         << shape.name << ": the reply read in pieces differs from the reply read whole\nin pieces: " << dump(delivered.front()).substr(0, 400)
