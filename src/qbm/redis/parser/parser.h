@@ -1174,37 +1174,49 @@ private:
 
     // A value turned out incomplete: the aggregates its decode saved (from `open` on, innermost first) are put
     // outermost first, and where and what the next call continues is noted. It allocates nothing. `again`: a value
-    // the read that started it left incomplete, decoded again by the next read when nothing of it was decoded.
+    // the read that started it left incomplete, decoded again by the next read when nothing of it was decoded -- then
+    // only what decode_again() and state() read is written: where a continuation would resume is not.
     void
     hold(const ViewBuffer &view, size_t open, size_t fallback, bool again = false) noexcept {
-        std::reverse(_stack.begin() + static_cast<std::ptrdiff_t>(open), _stack.end());
-        _resume         = _noted != NO_OFFSET ? _noted : fallback;
-        _noted          = NO_OFFSET;
-        _line_scan      = view.size() == 0 ? 0 : view.size() - 1; // a line at _resume was searched to the end
-        _line_end       = 0;
         const auto data = view.data();
+        if (again && _stack.empty() && _bulk_type == 0 && !data.empty()) { // nothing decoded: decode_again() next
+            _state = continued_by(data[0]);
+            _held  = true;
+            _again = true;
+            return;
+        }
+        std::reverse(_stack.begin() + static_cast<std::ptrdiff_t>(open), _stack.end());
+        _resume    = _noted != NO_OFFSET ? _noted : fallback;
+        _noted     = NO_OFFSET;
+        _line_scan = view.size() == 0 ? 0 : view.size() - 1; // a line at _resume was searched to the end
+        _line_end  = 0;
         if (_bulk_type != 0) {
             _state = State::PARSING_BULK;
         } else if (_resume >= data.size()) { // the next byte continues an aggregate: a value's first byte is buffered
             _state = State::PARSING_AGGREGATE;
         } else {
-            switch (data[_resume]) {
-                case type_id::BULK_STRING:
-                case type_id::BULK_ERROR:
-                case type_id::VERBATIM_STRING:
-                case type_id::ARRAY:
-                case type_id::SET:
-                case type_id::PUSH:
-                case type_id::MAP:
-                case type_id::ATTRIBUTE:
-                    _state = State::PARSING_LENGTH;
-                    break;
-                default:
-                    _state = State::PARSING_SIMPLE;
-            }
+            _state = continued_by(data[_resume]);
         }
         _held  = true;
-        _again = again && _stack.empty() && _bulk_type == 0; // nothing decoded: decode_again() takes the next read
+        _again = false;
+    }
+
+    // What the next byte continues in a value of type byte `type` that is not ended: its length line, or its line.
+    static constexpr State
+    continued_by(char type) noexcept {
+        switch (type) {
+            case type_id::BULK_STRING:
+            case type_id::BULK_ERROR:
+            case type_id::VERBATIM_STRING:
+            case type_id::ARRAY:
+            case type_id::SET:
+            case type_id::PUSH:
+            case type_id::MAP:
+            case type_id::ATTRIBUTE:
+                return State::PARSING_LENGTH;
+            default:
+                return State::PARSING_SIMPLE;
+        }
     }
 
     /// The fewest bytes a value takes on the wire (`+\r\n`, `_\r\n`): the children a run of bytes can hold, at most.
