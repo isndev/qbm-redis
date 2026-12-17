@@ -1192,7 +1192,63 @@ private:
         _state       = State::READY;
     }
 
-    // Member variables
+public:
+    /**
+     * @brief Take another parser's configuration, buffered bytes and the part of a value it holds: this parser
+     *        continues that value where the other left it.
+     * @param other Left a new parser of its configuration: no byte buffered, no part of a value held, READY -- a
+     *              faulted one too. Its buffer has no storage until its next feed() (InputBuffer's moved-from state).
+     */
+    RespParser(RespParser &&other) noexcept
+        : _config(other._config)
+        , _state(other._state)
+        , _resume(other._resume)
+        , _buffer(std::move(other._buffer))
+        , _stack(std::move(other._stack))
+        , _ready(std::move(other._ready))
+        , _error(std::move(other._error))
+        , _ready_bytes(other._ready_bytes)
+        , _line_scan(other._line_scan)
+        , _line_end(other._line_end)
+        , _noted(other._noted)
+        , _bulk_len(other._bulk_len)
+        , _bulk_type(other._bulk_type)
+        , _held(other._held) {
+        other.forget_partial_value();
+    }
+
+    /**
+     * @brief Drop what this parser holds and take what @p other holds, as the move constructor does.
+     * @param other Left a new parser of its configuration, as by the move constructor; a parser moved onto itself
+     *              keeps all it holds.
+     */
+    RespParser &
+    operator=(RespParser &&other) noexcept {
+        if (this != &other) {
+            _config      = other._config;
+            _state       = other._state;
+            _resume      = other._resume;
+            _buffer      = std::move(other._buffer);
+            _stack       = std::move(other._stack);
+            _ready       = std::move(other._ready);
+            _error       = std::move(other._error);
+            _ready_bytes = other._ready_bytes;
+            _line_scan   = other._line_scan;
+            _line_end    = other._line_end;
+            _noted       = other._noted;
+            _bulk_len    = other._bulk_len;
+            _bulk_type   = other._bulk_type;
+            _held        = other._held;
+            other.forget_partial_value();
+        }
+        return *this;
+    }
+
+    RespParser(const RespParser &)            = delete;
+    RespParser &operator=(const RespParser &) = delete;
+
+private:
+    // Member variables. The two moves above take each of them: a member added here is taken there.
     ParserConfig   _config;
     mutable State  _state;  // mutable, as the members below: has_complete_value() continues the decode
     mutable size_t _resume; ///< Where decoding continues, from the first buffered byte.

@@ -52,6 +52,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1622,6 +1623,134 @@ TEST(StateBetweenReads, AReplyHeldAcrossTheBuffersMoveIsContinued) {
         }
     }
     std::printf("[ moves    ] %zu replies held across the buffer's move\n", cases);
+}
+
+static_assert(std::is_nothrow_move_constructible_v<RespParser> && std::is_nothrow_move_assignable_v<RespParser>,
+              "a RespParser moves without throwing, as in 3.3.0");
+static_assert(std::is_nothrow_move_constructible_v<std::optional<Value>> && std::is_nothrow_move_assignable_v<std::optional<Value>>
+                  && std::is_nothrow_move_constructible_v<std::optional<ParseError>>
+                  && std::is_nothrow_move_assignable_v<std::optional<ParseError>>,
+              "what a RespParser holds moves without throwing: its moves are noexcept by what they move, not by declaration");
+
+/// How a parser stands: its state, the bytes it holds, whether it is faulted.
+std::string
+standing(const RespParser &parser) {
+    return "state " + std::to_string(static_cast<int>(parser.state())) + (parser.has_error() ? ", faulted, " : ", ")
+           + std::to_string(parser.unparsed_data().size()) + " bytes buffered";
+}
+
+/// What parse() hands out, call after call, until it asks for more bytes or returns an error -- each value written
+/// out whole, an error by its code and message -- then how the parser stands.
+std::vector<std::string>
+handed_out(RespParser &parser) {
+    std::vector<std::string> out;
+    for (int call = 0; call < 16; ++call) {
+        const auto result = parser.parse();
+        if (result.has_value()) {
+            out.push_back(dump(*result));
+            continue;
+        }
+        out.push_back(result.error().code() == ParseErrorCode::INCOMPLETE_DATA
+                          ? std::string("incomplete")
+                          : "error " + std::to_string(static_cast<int>(result.error().code())) + " " + std::string(result.error().message()));
+        break;
+    }
+    out.push_back(standing(parser));
+    return out;
+}
+
+// A moved parser: the target continues the reply the source held, and the source is a new parser of the same
+// configuration. For each state a reply leaves between reads -- an aggregate, an entry's key waiting for its value, a
+// bulk, a line not ended, a value or a protocol error has_complete_value() found, a fault -- under RESP3 and under RESP2,
+// moved by construction, by assignment over a parser holding a reply of its own under the other protocol, and onto
+// itself: the target is fed the rest of the reply and a map, and gives what a twin that was never moved gives -- with
+// the bytes the source decoded or searched overwritten in both by bytes that change the answer of a decode that reads
+// them again, so the target continues the reply and does not decode it again; the source stands as a new parser and
+// gives, fed two reads whose first ends inside a reply, what a new parser gives.
+TEST(StateBetweenReads, AMovedParsersTargetContinuesTheReplyAndItsSourceStartsAnew) {
+    struct Held {
+        const char      *name;
+        std::string_view first;   ///< the read that leaves the reply held
+        bool             asked;   ///< has_complete_value() after it, instead of parse_all()
+        std::string_view rest;    ///< the rest of the reply
+        bool             resp3;   ///< the first read holds a RESP3 type: under RESP3 only
+        State            state;   ///< where the first read leaves the reply
+        std::size_t      at;      ///< where the bytes a decode must not read again are overwritten
+        std::string_view written; ///< with what
+    };
+    const Held held[] = {
+        {"an aggregate", "*3\r\n:1\r\n:2\r\n", false, ":3\r\n", false, State::PARSING_AGGREGATE, 4, "@@@@@@@@"},
+        {"an entry's key waiting for its value", "*2\r\n%2\r\n+a\r\n:1\r\n+b\r\n", false, ":2\r\n:3\r\n", true, State::PARSING_AGGREGATE, 8,
+         "@@@@@@@@@@@@"},
+        {"a bulk", "*2\r\n$10\r\nabc", false, "defghij\r\n:4\r\n", false, State::PARSING_BULK, 5, "9"},
+        {"a line not ended", "+OK partial", false, " line\r\n", false, State::PARSING_SIMPLE, 3, "\r\n"},
+        {"a value has_complete_value() decoded", "*2\r\n:1\r\n:2\r\n+next\r\n", true, "", false, State::COMPLETE, 4, "@@@@@@@@"},
+        {"a protocol error has_complete_value() found", "*2\r\n:1\r\n:x\r\n", true, "", false, State::READY, 9, "9"},
+        {"a fault", "*2\r\n:1\r\n?x\r\n", false, ":5\r\n", false, State::FAULT, 0, ""},
+    };
+    const std::string_view after  = "%1\r\n+k\r\n+v\r\n:6\r\n"; // a map: a value under RESP3, an error under RESP2
+    const std::string_view anew[] = {":1\r\n*2\r\n:7\r\n", "$3\r\nabc\r\n%1\r\n+k\r\n+v\r\n"}; // the source's two reads
+    std::size_t            cases  = 0;
+    for (const bool resp2 : {false, true}) {
+        ParserConfig config, other;
+        config.protocol_version = resp2 ? ProtocolVersion::RESP2 : ProtocolVersion::RESP3;
+        other.protocol_version  = resp2 ? ProtocolVersion::RESP3 : ProtocolVersion::RESP2;
+        for (const auto &h : held) {
+            if (resp2 && h.resp3)
+                continue;
+            for (const char *how : {"construction", "assignment", "itself"}) {
+                SCOPED_TRACE(std::string(h.name) + (resp2 ? ", RESP2, " : ", RESP3, ") + how);
+                auto hold = [&h](RespParser &parser) {
+                    EXPECT_TRUE(parser.feed(h.first));
+                    if (h.asked) {
+                        EXPECT_TRUE(parser.has_complete_value());
+                    } else {
+                        EXPECT_TRUE(parser.parse_all().empty());
+                    }
+                };
+                RespParser twin(config); // never moved: what the target must do
+                hold(twin);
+                ASSERT_EQ(twin.state(), h.state);
+                RespParser source(config);
+                hold(source);
+                std::optional<RespParser> made;
+                RespParser               *target = &source;
+                if (std::string_view(how) == "construction") {
+                    made.emplace(std::move(source));
+                    target = &*made;
+                } else if (std::string_view(how) == "assignment") {
+                    made.emplace(other); // a reply of its own, under the other protocol: none of it may stay
+                    ASSERT_TRUE(made->feed("*5\r\n:9\r\n"));
+                    ASSERT_TRUE(made->parse_all().empty());
+                    *made  = std::move(source);
+                    target = &*made;
+                } else {
+                    RespParser &alias = source;
+                    source            = std::move(alias);
+                }
+                ++cases;
+                EXPECT_EQ(standing(*target), standing(twin)) << "the target holds what the source held";
+                if (!h.written.empty()) {
+                    overwrite_held_bytes(twin, h.at, h.written);
+                    overwrite_held_bytes(*target, h.at, h.written);
+                }
+                EXPECT_EQ(target->feed(h.rest), twin.feed(h.rest));
+                EXPECT_EQ(target->feed(after), twin.feed(after));
+                EXPECT_EQ(handed_out(*target), handed_out(twin)) << "the target continues the reply";
+                if (target == &source)
+                    continue;
+                RespParser fresh(config);
+                EXPECT_EQ(standing(source), standing(fresh)) << "the source stands as a new parser";
+                EXPECT_EQ(source.is_parsing(), fresh.is_parsing());
+                EXPECT_EQ(source.has_complete_value(), fresh.has_complete_value());
+                for (const auto read : anew) {
+                    EXPECT_EQ(source.feed(read), fresh.feed(read));
+                    EXPECT_EQ(handed_out(source), handed_out(fresh)) << "the source decodes as a new parser";
+                }
+            }
+        }
+    }
+    std::printf("[ moves    ] %zu parsers moved with a reply held\n", cases);
 }
 
 TEST(StateBetweenReads, AValueHasCompleteValueDecodedIsHandedOutNext) {

@@ -160,6 +160,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   that arrived, not the counts they declare. A reply whole in one read decodes as before; the values and the errors
   are those of 3.3.0, found at the same byte. `qbm-redis-test-unit-resp-split-reply` holds it.
 
+- **A moved `RespParser` continues the reply its source held, and the source starts anew (Huly QB-1284).** The move
+  constructor and the move assignment take the configuration, the buffered bytes and all that is decoded of a reply
+  -- the aggregates it opened, a bulk payload owed, how far a line was searched, a value or a protocol error
+  `has_complete_value()` found, a fault -- and leave the source a new parser of the same configuration: `READY`,
+  nothing buffered, nothing held. A faulted source is faulted no longer (3.3.0 left it so), and a parser moved onto
+  itself keeps all it holds. Both are `noexcept`, as in 3.3.0.
+  `StateBetweenReads.AMovedParsersTargetContinuesTheReplyAndItsSourceStartsAnew` holds it.
+
 - **`parse_all()` releases a call's bytes once every value of the call is in its result (Huly QB-1284).** An
   exception thrown while it hands the values out -- a `std::bad_alloc` -- leaves them buffered, and the next call
   decodes them again.

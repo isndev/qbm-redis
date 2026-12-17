@@ -279,7 +279,7 @@ The streaming `RespParser` separates two failure modes precisely, because confla
 Its result-returning parse methods are templates with a default argument tied to the local `ParseResult<Value>` type.
 A C++20 and a C++23 translation unit therefore use distinct linker symbols while each keeps its own
 `qb::expected` representation. Calls such as `parser.parse()` and `parser::parse(data)` keep their spelling;
-code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1225`).
+code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1281`).
 
 - **`ViewBuffer::consume` saturates at the end.** A skip beyond the remaining bytes, including `SIZE_MAX`,
   never moves the cursor backwards; the byte count is bounded before the cursor advances.
@@ -292,7 +292,8 @@ code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:1
   feeding; this is not an error.
 - **Any other code** is a fatal protocol error. `parse_all()` sets `_state = State::FAULT`, after which `feed()` returns
   `false` and `parse()` returns `PROTOCOL_ERROR "Parser in error state"`. The fault is **sticky**: only `reset()` clears
-  it (`src/qbm/redis/parser/parser.h:153-154,192-194,234-236`, `src/qbm/redis/parser/parser.h:112-117`).
+  it (`src/qbm/redis/parser/parser.h:153-154,192-194,234-236`, `src/qbm/redis/parser/parser.h:112-117`); a move takes
+  it, with all the parser holds, to the target and leaves the source a new parser of the same configuration.
 
 The corrupt-terminator fault is the canonical trigger. RESP requires a fixed-length payload (`$`, `!`, `=`) and the
 single-byte types (`_`, `#`) to be followed by exactly `\r\n`. `expect_crlf()` distinguishes "fewer than two bytes
