@@ -139,9 +139,13 @@ All notable changes to the qbm-redis module are documented here. The format is b
   right after a growth the storage is at most the larger of `DEFAULT_CAPACITY` and twice the bytes held, the read and
   one byte. Either way as many bytes as it moved fit behind them before the next move, so below `MAX_CAPACITY` the
   bytes `append()` moves stay under twice the bytes appended. There, and when an append finds the buffer empty over
-  storage larger than `DEFAULT_CAPACITY`, a storage that held at most an eighth of itself since the last such
-  decision is replaced by twice what it held, at least `DEFAULT_CAPACITY` -- the storage a buffer was constructed with
-  included --; if that allocation fails, the storage is kept and the append goes on. Nothing else allocates or frees
+  storage larger than `DEFAULT_CAPACITY`, the storage is decided on a measure of the most the buffer held that loses
+  an eighth of itself at each such decision: a storage whose measure is at most an eighth of it is replaced by twice
+  the measure, at least `DEFAULT_CAPACITY` -- the storage a buffer was constructed with included --; if that
+  allocation fails, the storage is kept and the append goes on. A storage grown for a reply stays through ten
+  decisions without it, so a large reply that comes back among small ones finds it; a need that stays low brings it
+  down in steps to `DEFAULT_CAPACITY`, after a 4 MiB reply within fifty small replies each read alone. Nothing else
+  allocates or frees
   storage: `consume()`, `reset()`, `compact()`, `parse()`, `parse_all()` and `has_complete_value()` move cursors, and
   `compact()` of a buffer that holds bytes moves every one of them at each call. A view of the buffered bytes --
   `readable_span()`, `RespParser::unparsed_data()` -- stays valid until the next append, or a `compact()` of a buffer

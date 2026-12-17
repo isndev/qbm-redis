@@ -367,8 +367,8 @@ TEST_F(InputBufferTest, ResetKeepsCapacity) {
 }
 
 // The storage is not filled with zeros, and no byte of it is read before it was written: the readable range is what
-// append() wrote, through a growth, an emptying that keeps the storage, a replacement by the default, a growth again
-// and a slide. Each stage reads back the pattern it wrote, byte for byte.
+// append() wrote, through a growth, an emptying that keeps the storage, the replacements down to the default, a growth
+// again and a slide. Each stage reads back the pattern it wrote, byte for byte.
 TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
     auto pattern = [](size_t n, int seed) {
         std::string bytes(n, '\0');
@@ -387,16 +387,18 @@ TEST_F(InputBufferTest, TheReadableRangeIsWhatWasWritten) {
     EXPECT_EQ(as_string(buf.readable_span()), first);
     buf.consume(first.size()); // empty: the storage stays
     EXPECT_EQ(buf.capacity(), grown);
-    const auto tiny = pattern(2, 5); // decides on the 40 000 bytes held since the last decision: kept
+    const auto tiny = pattern(2, 5); // decides on the 40 000 bytes held before it: kept
     ASSERT_TRUE(buf.append(as_span(tiny)));
     EXPECT_EQ(buf.capacity(), grown);
     EXPECT_EQ(as_string(buf.readable_span()), tiny);
     buf.consume(tiny.size());
-    const auto again = pattern(2, 6); // decides on the 2 bytes held since: replaced by the default
-    ASSERT_TRUE(buf.append(as_span(again)));
+    for (int i = 0; i < 64 && buf.capacity() != InputBuffer::DEFAULT_CAPACITY; ++i) { // the need stays low: replaced
+        const auto again = pattern(2, 6 + i);
+        ASSERT_TRUE(buf.append(as_span(again)));
+        EXPECT_EQ(as_string(buf.readable_span()), again);
+        buf.consume(again.size());
+    }
     EXPECT_EQ(buf.capacity(), InputBuffer::DEFAULT_CAPACITY);
-    EXPECT_EQ(as_string(buf.readable_span()), again);
-    buf.consume(again.size());
     const auto second = pattern(50000, 2); // grows again from the default
     ASSERT_TRUE(buf.append(as_span(second)));
     EXPECT_EQ(as_string(buf.readable_span()), second);

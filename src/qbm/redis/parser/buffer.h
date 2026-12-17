@@ -69,8 +69,10 @@ initial_capacity(size_t requested, size_t limit) noexcept {
  * of the storage with the read, else grows the storage to twice what they and the read need, up to @ref MAX_CAPACITY
  * (detail::input_capacity_for() says which). Either way at least as many bytes as it moved fit behind them before the
  * next move: below MAX_CAPACITY the bytes moved stay under twice the bytes appended. The storage is decided there,
- * and when an append finds the buffer empty over storage larger than @ref DEFAULT_CAPACITY: a storage that held at
- * most an eighth of itself since the last decision is replaced by twice what it held, at least the default.
+ * and when an append finds the buffer empty over storage larger than @ref DEFAULT_CAPACITY, on a measure of the most
+ * the buffer held that loses an eighth at each decision: a storage whose measure is at most an eighth of it is
+ * replaced by twice the measure, at least the default. A storage grown for a reply so stays through ten decisions
+ * without it, and a need that stays low brings it down in steps.
  * Nothing else allocates or frees storage: @ref consume, @ref reset and @ref compact move cursors and bytes only. One
  * byte of the storage stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span
  * stays valid until the next append, or @ref compact of a buffer that holds bytes.
@@ -84,9 +86,13 @@ public:
     static constexpr size_t DEFAULT_CAPACITY = 16 * 1024;
     /// Hard upper bound on storage capacity, in bytes (512 MiB).
     static constexpr size_t MAX_CAPACITY = 512 * 1024 * 1024;
-    /// A storage above the default that held at most 1/SHRINK_DIVISOR of itself between two decisions is replaced by
-    /// twice what it held: four times below the growth point (half), so replies within a factor four keep it.
+    /// A storage above the default whose measure (@ref DECAY_DIVISOR) is at most 1/SHRINK_DIVISOR of it is replaced by
+    /// twice the measure: four times below the growth point (half), so replies within a factor four keep it.
     static constexpr size_t SHRINK_DIVISOR = 8;
+    /// At each decision the measure -- the most the buffer held -- loses 1/DECAY_DIVISOR of itself, never below what
+    /// the buffer holds then: a storage grown for a reply stays through ten decisions without it (7/8 to the 11th
+    /// power is under 1/4), and a need that stays low brings it down in steps.
+    static constexpr size_t DECAY_DIVISOR = 8;
 
     /**
      * @brief Construct a buffer with the given initial storage capacity.
@@ -316,9 +322,10 @@ private:
      * @brief Decide the storage for @p needed more bytes -- the cold half of append(), kept out of line, entered when
      *        the tail cannot take them or the buffer is empty over storage above @ref DEFAULT_CAPACITY.
      *
-     * A storage above the default that held at most 1/@ref SHRINK_DIVISOR of itself since the last decision (the
-     * most it held, the unread bytes with the request and the free byte included) is replaced by twice that, at least
-     * the default; if that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the tail
+     * The measure is the most the buffer held, the unread bytes with the request and the free byte included; it
+     * loses 1/@ref DECAY_DIVISOR of itself at each decision, never below the unread bytes. A storage above the default
+     * whose measure is at most 1/@ref SHRINK_DIVISOR of it is replaced by twice the measure, at least the default; if
+     * that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the tail
      * cannot take the request, the unread bytes slide to the front in place if they and the request fill at most half
      * the storage, else the storage grows (detail::input_capacity_for()). A new storage receives the unread bytes only.
      * @return @c false if the request would take the storage past @ref MAX_CAPACITY.
@@ -330,7 +337,7 @@ private:
             return false; // Exceeds max capacity, whatever capacity the storage has now
         }
         const size_t most = std::max(_held_most, size() + needed + 1);
-        _held_most        = size(); // the measure starts again at every decision
+        _held_most        = std::max(size(), most - most / DECAY_DIVISOR); // the measure decays at every decision
         if (_capacity > DEFAULT_CAPACITY && most <= _capacity / SHRINK_DIVISOR) {
             try {
                 replace_storage(std::max(DEFAULT_CAPACITY, 2 * most));
@@ -367,7 +374,7 @@ private:
     std::unique_ptr<char[]> _buffer;
     size_t                  _read_pos;
     size_t                  _write_pos;
-    size_t                  _held_most; ///< The most the buffer held since make_room() last decided the storage.
+    size_t                  _held_most; ///< The measure: the most the buffer held, decayed at each make_room().
 };
 
 // ============================================================================
