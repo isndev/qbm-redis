@@ -115,84 +115,66 @@ All notable changes to the qbm-redis module are documented here. The format is b
   is described in qb's CHANGELOG; this module's sources are untouched and its reference says the new behaviour
   (`llm/qbm-redis.llm.api.md`, `disconnect`).
 
-- **The parser's state queries say where a reply that arrives in several reads stands (Huly QB-1284).**
-  `RespParser::state()` named only `READY` or `FAULT`, and `is_parsing()` was never true. Between two reads of one
-  reply, `state()` now names what the next byte continues -- `PARSING_LENGTH`, `PARSING_SIMPLE`, `PARSING_BULK` or
-  `PARSING_AGGREGATE` --, `is_parsing()` is true and `is_ready()` false; `COMPLETE` and `is_complete()` mark a value
-  that `has_complete_value()` found and the next `parse()` or `parse_all()` hands out. A program that read
-  `is_ready()` as "not faulted" reads `!has_error()`.
+- **The streaming parser shows the progress of a split reply (Huly QB-1284).** In 3.3.0 `state()` reports
+  only `READY` or `FAULT`. During a partial decode it now reports `PARSING_LENGTH`, `PARSING_SIMPLE`,
+  `PARSING_BULK` or `PARSING_AGGREGATE` according to what the next byte continues. Use `is_parsing()` to
+  detect a partial reply and `has_error()` to check for a fault.
 
-- **`RespParser::has_complete_value()` keeps what it finds, and answers `true` when the next `parse()` has an answer
-  (Huly QB-1284).** It continues the decode that `parse()` and `parse_all()` continue, and what it finds -- a complete
-  value or the protocol error -- is what they hand out next: asking before each read costs no second decode. A line
-  alone nothing of which was decoded -- a status, an error line, an integer -- it answers by where the line ends (for
-  an integer, that it is one), as 3.3.0 did, and the call that hands it out decodes it, once. It answers `true` once
-  the buffered bytes hold a complete value or a protocol error -- the next `parse()` returns the error, `parse_all()`
-  faults on it -- and asking faults nothing.
+- **`has_complete_value()` answers whether `parse()` can return a value or a protocol error (Huly QB-1284).**
+  In 3.3.0 the scalar probe looks for CRLF without validating numbers or remembering the end. The probe now
+  shares the decode, keeps the line end or decoded result and marks a complete value `COMPLETE`. On malformed
+  input it answers true as soon as the error is decidable and leaves the parser `READY`. As in 3.3.0, only
+  `parse_all()` sets `FAULT`. A faulted parser answers true for its sticky error. As in 3.3.0, allocating the
+  string for a standalone status can fail in `parse()` or `parse_all()`, never in the probe.
 
-- **The parser's buffer holds at most `InputBuffer::MAX_CAPACITY` bytes (Huly QB-1284).** `InputBuffer`'s storage
-  grows up to `MAX_CAPACITY` (512 MiB) and no further: a request that fits is granted and one that would take the
-  storage past the limit is refused. A reply and the bytes buffered with it are received up to 512 MiB less one byte,
-  and a bulk whose payload and CRLF cannot fit there after the bytes of its reply before it is refused at its length
-  line, with the `BUFFER_OVERFLOW` a payload past `max_bulk_size` gets. A buffer constructed past `MAX_CAPACITY`
-  holds `MAX_CAPACITY`.
+- **The input buffer holds at most 512 MiB minus one byte of unread data (Huly QB-1284).** Input storage is capped at
+  `InputBuffer::MAX_CAPACITY` (512 MiB), including the spare byte. A constructor request above that capacity
+  selects the maximum. A bulk payload and its CRLF must fit after the preceding bytes of the same reply.
+  At the length line `$536870898\r\n`, for example, 3.3.0 with default settings returns `INCOMPLETE_DATA`.
+  The parser now returns `BUFFER_OVERFLOW`.
 
-- **`InputBuffer` keeps the buffered bytes in one contiguous run, and decides its storage at an append (Huly
-  QB-1284).** When the storage's tail cannot take a read, `append()` brings the unread bytes back to the start of the
-  storage if they fit there with the read, else it grows the storage to twice what they and the read need: an append
-  that fits in the storage never grows it, and `available()` keeps its 3.3.0 meaning, an append of at most that many
-  bytes fits. Right after a growth the storage is at most the larger of `DEFAULT_CAPACITY` and twice the bytes held,
-  the read and one byte. A caller that leaves unread bytes close to the capacity pays that move on every append;
-  `parse_all()` after every append, or a larger capacity, avoids it -- the remainder `parse_all()` leaves is an
-  incomplete reply's, taken back to the start once at most. There, and when an append finds the buffer empty over
-  storage larger than its floor, the storage is decided on a measure of the most the buffer held that loses an eighth
-  of itself at each such decision: a storage whose measure is at most an eighth of it is replaced by twice the
-  measure, at least the floor; if that allocation fails, the storage is kept and the append goes on. The floor is the
-  capacity asked of the constructor, at least `DEFAULT_CAPACITY`: a storage brought down stops there, so a buffer
-  constructed with 1 MiB takes 1 000 appends of 1 KiB in its one storage, and a move takes the floor with the storage
-  (the source keeps its own); a storage that starts below the floor -- a smaller capacity asked, a moved-from buffer's
-  none -- grows as its appends need, as any other. A storage grown for a reply stays through ten decisions without it,
-  so a large reply that comes back among small ones finds it; a need that stays low brings it down in steps, never below
-  the floor, and a storage above the floor stays only while it is less than eight times the measure. Nothing else
-  allocates or frees storage: `consume()`, `reset()`, `compact()`, `parse()`, `parse_all()` and `has_complete_value()`
-  move cursors, and `compact()` of a buffer that holds bytes moves every one of them at each call. A view of the
-  buffered bytes -- `readable_span()`, `RespParser::unparsed_data()` -- stays valid until the next append, or a
-  `compact()` of a buffer that holds bytes: an append can move or free what a view named whatever `available()` says,
-  since one the tail cannot take brings the unread bytes back to the start or replaces the storage. `readable_span()`
-  returns every buffered byte and `readable_span_second()` an empty span; `parse()` and `parse_all()` no longer call
-  `compact()`. `append()` takes no byte of the buffer's own storage, which it may move or free before it copies it, and
-  `RespParser::feed()` none of what `unparsed_data()` shows: a build with assertions refuses it.
+- **The input buffer exposes all unread bytes in one span (Huly QB-1284).** `readable_span_second()`
+  returns an empty span. Probes and drains leave input storage in place. `compact()` moves held bytes
+  to the front. A view from `readable_span()` or `unparsed_data()` stays valid across drains until the
+  next append or compaction of held bytes. Never pass the buffer's own storage to `append()` or `feed()`.
 
-- **`RespParser` continues a reply that arrives in several reads where the last read left it (Huly QB-1284).**
-  Between reads it keeps what it decoded of a reply -- the aggregates it opened with the elements they hold, a bulk
-  payload's declared length, how far a line was searched for its CRLF -- and `parse()` and `parse_all()` decode only
-  the bytes a read brings: each element is built once, and a read costs in proportion to the bytes it brings, but the
-  read that ends a reply in error, which frees what was built. A reply nothing of which was decoded -- a line alone,
-  as a status or an integer -- is decoded again from its first byte by each read until it ends, as 3.3.0 did, the
-  bytes an earlier read searched excepted from the second read on: its bytes cost less to search again than the state
-  a continuation keeps, and a byte is searched twice at most. What a reply holds between reads follows the bytes that arrived, not the counts they declare. An
-  aggregate a read continues takes room, when its children's vector is full, for the children that read's bytes can
-  hold -- at most `MAX_AGGREGATE_RESERVE` more, at least twice what it holds, never past the count it declared nor for
-  that count alone --: a reply whose header arrives alone allocates what it allocates whole in one read, and the
-  reserve its header's read drops, as in 3.3.0. A value a read completes with no aggregate open is handed out as
-  decoded. The decode's layers pass a status and write the value where the call that asked for it wants it: the
-  result `parse()` returns is built once, by `parse()`, and `parse_all()` and `has_complete_value()` build none. The
-  error a read that ends no reply makes, `parse()`'s alone, builds no string: `ParseError(code)` is a constructor of
-  its own, `noexcept` (`ParseError(code, message)` takes the message). A reply whole in one read decodes as before;
-  the values and the errors are those of 3.3.0, found at the same byte.
-  `qbm-redis-test-unit-resp-split-reply` holds it.
+- **An append decides whether to move unread bytes or resize storage (Huly QB-1284).** As in 3.3.0,
+  `available()` reports how many bytes fit without growth. When the tail runs out of room, the buffer
+  can move unread bytes to the front. Leaving a backlog can repeat this cost on every append. Growth
+  requests twice the required space including the spare byte, capped at 512 MiB. At a storage decision
+  the buffer compares recent peak usage with the new requirement and discounts the larger by one eighth
+  for the next decision. If the larger is at most one eighth of current capacity, the buffer can shrink
+  to twice that measure, down to the larger of the initial capacity and the 16 KiB default. An append to
+  an empty buffer above that floor also makes this decision. If shrinking fails, the append proceeds in
+  the existing storage.
 
-- **A moved `RespParser` continues the reply its source held, and the source starts anew (Huly QB-1284).** The move
-  constructor and the move assignment take the configuration, the buffered bytes and all that is decoded of a reply
-  -- the aggregates it opened, a bulk payload owed, how far a line was searched, a value or a protocol error
-  `has_complete_value()` found, a fault -- and leave the source a new parser of the same configuration: `READY`,
-  nothing buffered, nothing held. A faulted source is faulted no longer (3.3.0 left it so), and a parser moved onto
-  itself keeps all it holds. Both are `noexcept`, as in 3.3.0.
-  `StateBetweenReads.AMovedParsersTargetContinuesTheReplyAndItsSourceStartsAnew` holds it.
+- **Split replies take amortized linear decoding work (Huly QB-1284).** Unlike 3.3.0, the parser retains
+  completed children, bulk lengths and the first untested CR position from the first incomplete read.
+  With each nonempty feed drained, a reply takes linear work across calls. A probe and its drain share
+  the delimiter even on invalid input and convert an integer once. One call can still validate a whole
+  number, copy a line or bulk, move an entire vector on growth or destroy a partial tree on error.
+  The input cap does not bound the combined size of owned values, result vectors and parser frames.
 
-- **`parse_all()` releases a call's bytes once every value of the call is in its result (Huly QB-1284).** An
-  exception thrown while it hands the values out -- a `std::bad_alloc` -- leaves them buffered, and the next call
-  decodes them again.
+- **Aggregate storage grows as children arrive (Huly QB-1284).** On initial descent the first complete
+  element or pair triggers a request for the declared slot count capped at 4,096, the same cap as 3.3.0.
+  A header alone can allocate saved frames but skips that reservation. A full resumed vector of size
+  `s` requests `min(owed, max(s, min(4096, 1 + remaining / width)))` extra slots. Here `owed` includes the
+  current slot, `remaining` counts bytes after it and integer division uses width 3 for elements or 6 for
+  pairs. A read can trigger several requests. Doubling 8,192 slots can add 8,192 in one request. The
+  last request can add just one. The library determines actual capacity.
+
+- **The parser keeps the 3.3.0 error helper signature (Huly QB-1284).** `&make_parse_error<>` selects the
+  function taking an error code and a message. The message defaults to an empty view on direct calls.
+  `ParseError(code)` is `noexcept` and default-constructs its empty message string.
+
+- **Moving a parser transfers the pending reply and any fault (Huly QB-1284).** Both moves are `noexcept`,
+  as in 3.3.0. The source keeps its configuration and becomes empty and `READY`. In 3.3.0 a faulted
+  source remains faulted. Self-move preserves the state.
+
+- **A batch releases bytes only when its result is ready (Huly QB-1284).** If allocation throws during
+  `parse_all()`, every byte of the call remains available for retry. A successful return consumes only
+  the complete replies in the result. Single-value `parse()` consumes no bytes on an incomplete or
+  invalid reply.
 
 ### Removed
 
@@ -201,6 +183,12 @@ All notable changes to the qbm-redis module are documented here. The format is b
   (Protocol & parser) and `readme/error_handling.md`.
 
 ### Fixed
+
+- **Wire lengths and counts are checked before conversion to the host size (Huly QB-1284).** For a
+  nonnegative declaration the parser checks the configured limit, the space left in the reply for
+  a bulk including its CRLF, and representability in `std::size_t`, all in `int64_t`. Only then does
+  it convert. On a 32-bit size type, `*4294967296\r\n` and `$4294967296\r\n\r\n` now return
+  `BUFFER_OVERFLOW` where 3.3.0 can accept empty values.
 
 - **A run that spends its policy, and a connect() that fails, say how the attempt ended (Huly QB-1283).** A run
   (`connect_with_retry()`, an armed reconnection run) that spent its policy failed the work it held, and the work

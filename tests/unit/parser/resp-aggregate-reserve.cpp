@@ -2,16 +2,8 @@
  * @file unit/parser/resp-aggregate-reserve.cpp
  * @brief A declared aggregate count must not let a peer pre-commit memory it never sends.
  *
- * `ParserConfig` bounds a single aggregate to `max_array_size` (1e6 elements) and the nesting to
- * `max_nesting_depth` (64), and its own comment says these "guard against hostile or corrupt input
- * that would otherwise cause unbounded allocation while decoding a single frame". But nothing
- * bounded the PRODUCT: every aggregate parser reserved its full DECLARED count up front, so a
- * frame of 64 nested `*1000000\r\n` headers — about 768 bytes, and rejected at the depth limit —
- * walked down committing an element vector per level on the way.
- *
- * The declared count is a claim, not delivered data. `MAX_AGGREGATE_RESERVE` now caps what the
- * claim may reserve; the vectors still grow as elements actually parse, so the commitment tracks
- * received bytes. The `max_array_size` validity check is untouched.
+ * The default depth allows 64 open aggregates. The allocation counter checks a separate
+ * property, that large declared counts at successive levels cannot reserve millions of slots.
  *
  * The oracle is a replaced global `operator new` counting bytes during the parse. It is verified
  * live before use (an elided probe allocation would make the budget assertion pass vacuously —
@@ -27,6 +19,8 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <cstdlib>
 #include <new>
 #include <string>
@@ -281,13 +275,73 @@ allocation_counter_is_live() {
 /// magnitude below the ~512 MB the declared counts used to buy.
 constexpr std::size_t kFrameBudget = 4u * 1024u * 1024u;
 
-TEST(RespAggregateReserve, NestedDeclaredCountsCommitNoHeap) {
-    // 64 nested aggregate headers, each declaring a million elements and delivering none. Well
-    // under every individual limit; rejected by max_nesting_depth on the way down.
+// With 3.3.0 the first 640 bytes are incomplete. Opening one more nonempty array
+// requires a child at depth 65 even when no byte of that child has arrived.
+TEST(RespAggregateReserve, DepthIsCheckedOnEntryToTheChild) {
+    for (const char *header : {"*1000000\r\n", "%500000\r\n", "|500000\r\n", "|0\r\n"}) {
+        SCOPED_TRACE(header);
+        std::string frame;
+        for (int i = 0; i < 64; ++i)
+            frame += header;
+        RespParser parser;
+        ASSERT_TRUE(parser.feed(frame));
+        const auto open = parser.parse();
+        ASSERT_FALSE(open.has_value());
+        EXPECT_EQ(open.error().code(), ParseErrorCode::INCOMPLETE_DATA);
+        ASSERT_TRUE(parser.feed(header));
+        const auto deep = parser.parse();
+        ASSERT_FALSE(deep.has_value());
+        EXPECT_EQ(deep.error().code(), ParseErrorCode::NESTING_TOO_DEEP);
+        EXPECT_TRUE(parser.is_ready());
+    }
+}
+
+// 3.3.0 on a 64-bit host rejects both 2^32 declarations. Its early 32-bit cast
+// would yield zero, turning the array and the bulk with a trailing CRLF into empty values.
+TEST(RespAggregateReserve, LengthFitsBeforeConversion) {
+    using qb::redis::parser::detail::checked_size;
+    constexpr int64_t wrap  = 4'294'967'296;
+    constexpr auto    max32 = std::numeric_limits<std::uint32_t>::max();
+    constexpr auto    limit = std::numeric_limits<std::size_t>::max();
+    EXPECT_FALSE(checked_size<std::uint32_t>(wrap, 1'000'000));
+    EXPECT_FALSE(checked_size<std::uint32_t>(wrap, 512 * 1024 * 1024));
+    EXPECT_FALSE(checked_size<std::uint32_t>(wrap, limit));
+    EXPECT_EQ(checked_size<std::uint32_t>(wrap - 1, limit), max32);
+    EXPECT_FALSE(checked_size<std::uint32_t>(-1, limit));
+    EXPECT_EQ(checked_size<std::uint32_t>(4, 4), 4u);
+    EXPECT_FALSE(checked_size<std::uint32_t>(5, 4));
+    EXPECT_FALSE(checked_size<std::uint32_t>(4, 4, 3));
+    EXPECT_EQ(checked_size<std::uint32_t>(4, 4, 4), 4u);
+}
+
+// 3.3.0 reports BUFFER_OVERFLOW on this host for each prefix.
+TEST(RespAggregateReserve, WideWireDeclarationsCannotBecomeEmptyReplies) {
+    for (const char type : std::string_view("*~>%|$!=")) {
+        const std::string wire = std::string(1, type) + "4294967296\r\n" + (type == '$' ? "\r\n" : "");
+        SCOPED_TRACE(wire);
+        const auto result = parse(wire);
+        EXPECT_FALSE(result.has_value());
+        if (!result)
+            EXPECT_EQ(result.error().code(), ParseErrorCode::BUFFER_OVERFLOW);
+    }
+}
+
+// 3.3.0 caps the first reservation at 4096 and starts over on a split.
+// A full resumed vector can grow by more than 4096. Check the request independently of STL rounding.
+TEST(RespAggregateReserve, EstimateDoublingAndFinalSlot) {
+    using qb::redis::parser::detail::resumed_capacity;
+    EXPECT_EQ(resumed_capacity(0, 16385, 4095), 4096u);
+    EXPECT_EQ(resumed_capacity(0, 16385, 4096), 4096u);
+    EXPECT_EQ(resumed_capacity(4096, 12289, 4095), 8192u);
+    EXPECT_EQ(resumed_capacity(8192, 8193, 0), 16384u);
+    EXPECT_EQ(resumed_capacity(2, 1, 0), 3u);
+}
+
+TEST(RespAggregateReserve, NestedDeclaredCountsStayWithinBudget) {
     std::string frame;
     for (int i = 0; i < 64; ++i)
         frame += "*1000000\r\n";
-    ASSERT_LT(frame.size(), std::size_t{1024}) << "the whole frame is this small";
+    ASSERT_EQ(frame.size(), 640u);
 
     ParserConfig config;
     std::size_t  used = 0;

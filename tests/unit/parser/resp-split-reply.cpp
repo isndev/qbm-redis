@@ -1,11 +1,6 @@
 /**
  * @file unit/parser/resp-split-reply.cpp
- * @brief A reply that arrives in several reads is decoded once: each read decodes only the bytes it brings.
- *
- * The streaming RespParser keeps a reply's bytes buffered until the reply is whole. Between two reads it keeps
- * what it decoded of the reply -- the aggregates the reply opened with the elements they hold, a bulk payload's
- * declared length, how far a line was searched for its CRLF -- so a read decodes the bytes after them and no
- * others, whatever the number of reads the reply takes.
+ * @brief Incremental RESP decoding, retained children and line search budgets.
  *
  * What the cases count, with no clock:
  *   - Element constructions. A replaced global `operator new` counts the allocations of exactly `sizeof(Value)`
@@ -44,6 +39,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -584,22 +580,15 @@ INSTANTIATE_TEST_SUITE_P(ReadSizes, EachElementIsBuiltOnce,
 // The bytes an earlier read decoded or searched are not read again.
 // ---------------------------------------------------------------------------------------------------------------
 
-// A line inside an aggregate an earlier read opened is searched only in the bytes no read searched. A line alone --
-// nothing of its reply decoded -- is searched again from its first byte by the read after the first, once: from the
-// read after that on, only new bytes are searched.
+// A standalone line and a line inside an aggregate both retain the first search point.
 TEST(BytesAReadDecoded, ALineIsSearchedForItsEndOnlyInBytesNoReadSearched) {
     for (const std::string_view prefix : {std::string_view(""), std::string_view("*2\r\n:1\r\n")}) {
         for (const char type : {type_id::SIMPLE_STRING, type_id::SIMPLE_ERROR}) {
             SCOPED_TRACE(std::string(prefix) + type);
             const std::string line(1000, 'a');
-            const std::string again = prefix.empty() ? "b" : ""; // the read that searches a line alone again, once
             RespParser        parser;
             ASSERT_TRUE(parser.feed(std::string(prefix) + type + line));
             EXPECT_TRUE(parser.parse_all().empty());
-            if (!again.empty()) {
-                ASSERT_TRUE(parser.feed(again));
-                EXPECT_TRUE(parser.parse_all().empty());
-            }
             // A CRLF written into the part of the line the reads searched: a search that starts again from the
             // line's first byte ends the line there.
             overwrite_held_bytes(parser, prefix.size() + 101, "\r\n");
@@ -607,7 +596,7 @@ TEST(BytesAReadDecoded, ALineIsSearchedForItsEndOnlyInBytesNoReadSearched) {
             auto values = parser.parse_all();
             ASSERT_FALSE(parser.has_error()) << "the bytes after the written CRLF were decoded as a reply";
             ASSERT_EQ(values.size(), 1u);
-            std::string expected_line = line + again + "z";
+            std::string expected_line = line + "z";
             expected_line.replace(100, 2, "\r\n");
             const Value *got = &values.front();
             if (!prefix.empty()) {
@@ -624,14 +613,9 @@ TEST(BytesAReadDecoded, ALineIsSearchedForItsEndOnlyInBytesNoReadSearched) {
     }
 }
 
-// A line alone cut over many reads is searched again from its first byte by the read after the first, and never again:
-// a CRLF written after each read from the second on, into the bytes the reads searched, is never found. So, every read
-// bringing bytes, no byte is searched more than twice -- once as it arrives, once more by that second read or, for a
-// read's last byte, by the next read (a CR there may begin a CRLF) -- and a line costs at most twice its bytes. Lines of
-// 3 000 bytes in reads of 1, 7 and 100 bytes: the value is the line as the parser held it, every written CRLF inside.
-// The same with has_complete_value() asked before each parse_all(), and asked alone at each read until it answers
-// yes, parse_all() then: the question and the calls search no byte more.
-TEST(BytesAReadDecoded, ALineAloneIsSearchedTwiceAtMost) {
+// After each unsuccessful search plant a delimiter among the candidates already tested.
+// Delivery must copy the complete payload, including every planted delimiter.
+TEST(BytesAReadDecoded, ALineKeepsItsFirstSearchPoint) {
     for (const std::size_t read : {std::size_t{1}, std::size_t{7}, std::size_t{100}})
         for (const int ask : {0, 1, 2}) {
             SCOPED_TRACE(read);
@@ -641,7 +625,7 @@ TEST(BytesAReadDecoded, ALineAloneIsSearchedTwiceAtMost) {
             RespParser         parser;
             std::vector<Value> values;
             std::size_t        fed = 0, writes = 0;
-            for (std::size_t r = 0; fed < wire.size() && values.empty(); ++r) {
+            while (fed < wire.size() && values.empty()) {
                 const std::size_t n = std::min(read, wire.size() - fed);
                 ASSERT_TRUE(parser.feed(std::string_view(wire).substr(fed, n)));
                 fed += n;
@@ -654,7 +638,7 @@ TEST(BytesAReadDecoded, ALineAloneIsSearchedTwiceAtMost) {
                         values.push_back(std::move(value));
                 }
                 const std::size_t searched = parser.unparsed_data().size(); // the next read searches from its last byte on
-                if (values.empty() && r >= 1 && searched >= 4) {
+                if (values.empty() && searched >= 4) {
                     const std::size_t at = 1 + (writes++ * 7) % (searched - 3); // after the type byte, before the last two
                     overwrite_held_bytes(parser, at, "\r\n");
                     held.replace(at, 2, "\r\n");
@@ -665,6 +649,408 @@ TEST(BytesAReadDecoded, ALineAloneIsSearchedTwiceAtMost) {
             EXPECT_GT(writes, 0u);
             EXPECT_EQ(dump(values.front()), "+" + held.substr(1, held.size() - 3));
         }
+}
+
+// The scalar pre-check in 3.3.0 never owns a string, including a big number or
+// a malformed line's diagnostic. The same calls must still work with allocation disabled.
+TEST(AllocationFailure, ScalarProbesDoNotAllocate) {
+    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN)
+        GTEST_SKIP() << "requires observable allocations without iterator bookkeeping";
+    for (const std::string_view wire :
+         {"-ERR a long message that exceeds inline storage\r\n", "(12345678901234567890123456789012345\r\n",
+          "(1234567890123456789012345678901234x\r\n", ",1.5junk that exceeds inline storage\r\n", "#x\r\n", "_xx", "#t!!",
+          ":-09223372036854775808\r\n"}) {
+        SCOPED_TRACE(wire);
+        const auto expected = parse(wire);
+        RespParser parser;
+        ASSERT_TRUE(parser.feed(wire));
+        bool answered = false;
+        g_throw_at.store(1);
+        try {
+            answered = parser.has_complete_value();
+        } catch (const std::bad_alloc &) {
+        }
+        g_throw_at.store(0);
+        ASSERT_TRUE(answered);
+        EXPECT_EQ(parser.is_complete(), expected.has_value());
+        const auto result = parser.parse();
+        ASSERT_EQ(result.has_value(), expected.has_value());
+        if (result) {
+            EXPECT_EQ(dump(*result), dump(*expected));
+        } else {
+            EXPECT_EQ(result.error().code(), expected.error().code());
+            EXPECT_EQ(result.error().message(), expected.error().message());
+        }
+    }
+}
+
+// 3.3.0 returns the same value and consumes the entire line in each schedule.
+// Exercise the same wire sizes, cut rounding and calling paths as the work measurements.
+TEST(BytesAReadDecoded, WholeAndSplitLineSchedules) {
+    const std::string wires[] = {
+        "+\r\n",
+        "+OK\r\n",
+        ":1234567\r\n",
+        "-ERR hi\r\n",
+        "$-1\r\n",
+        ":-9223372036854775808\r\n",
+        "+" + std::string(61, 'a') + "\r\n",
+        "+" + std::string(1021, 'a') + "\r\n"
+    };
+    for (const auto &wire : wires) {
+        const auto expected = parse(wire);
+        ASSERT_TRUE(expected.has_value());
+        const std::size_t chunks[] = {1, 2, 3, 4, 5, 8, 16, wire.size()};
+        for (const auto k : chunks) {
+            if (k > wire.size())
+                continue;
+            for (const bool up : {false, true}) {
+                if (up && wire.size() % k == 0)
+                    continue;
+                for (const char drive : {'S', 'A', 'Q'}) {
+                    RespParser  parser;
+                    std::size_t start = 0;
+                    for (std::size_t j = 1; j <= k; ++j) {
+                        const auto end = (wire.size() * j + (up ? k - 1 : 0)) / k;
+                        ASSERT_TRUE(parser.feed(std::string_view(wire).substr(start, end - start)));
+                        start = end;
+                        if (drive == 'A') {
+                            auto result = parser.parse_all();
+                            ASSERT_EQ(result.size(), j == k ? 1u : 0u);
+                            if (j == k)
+                                EXPECT_EQ(dump(result.front()), dump(*expected));
+                        } else {
+                            if (drive == 'Q') {
+                                const bool answer = parser.has_complete_value();
+                                ASSERT_EQ(answer, j == k);
+                                if (!answer)
+                                    continue;
+                            }
+                            const auto result = parser.parse();
+                            ASSERT_EQ(result.has_value(), j == k);
+                            if (j == k)
+                                EXPECT_EQ(dump(*result), dump(*expected));
+                            else
+                                EXPECT_EQ(result.error().code(), ParseErrorCode::INCOMPLETE_DATA);
+                        }
+                    }
+                    EXPECT_TRUE(parser.unparsed_data().empty());
+                }
+            }
+        }
+    }
+}
+
+// 3.3.0 exposes only five bytes before coalescing this wrapped bulk. parse() delivers x.
+// The contiguous input buffer makes all seven bytes available to the probe as well.
+TEST(StateBetweenReads, BulkCrossingTheInitialCapacity) {
+    RespParser parser;
+    ASSERT_TRUE(parser.feed("+" + std::string(16376, 'a') + "\r\n$1"));
+    ASSERT_TRUE(parser.parse().has_value());
+    ASSERT_TRUE(parser.feed("\r\nx\r\n"));
+    EXPECT_EQ(parser.unparsed_data().size(), 7u);
+    EXPECT_TRUE(parser.has_complete_value());
+    const auto value = parser.parse();
+    ASSERT_TRUE(value.has_value());
+    EXPECT_EQ(value->as_bulk_string().value, "x");
+}
+
+// In 3.3.0 both declarations in each pair are incomplete. Today the second
+// cannot fit in the input buffer even if it is the only buffered reply.
+TEST(StateBetweenReads, PayloadRoomIsRelativeToItsReply) {
+    for (const bool nested : {false, true}) {
+        for (const bool over : {false, true}) {
+            const auto length = (nested ? 536870893 : 536870897) + (over ? 1 : 0);
+            const auto wire   = std::string(nested ? "*1\r\n$" : "$") + std::to_string(length) + "\r\n";
+            RespParser parser;
+            ASSERT_TRUE(parser.feed("+ok\r\n" + wire));
+            ASSERT_EQ(parser.parse_all().size(), 1u);
+            EXPECT_EQ(parser.has_error(), over);
+            const auto result = parse(wire);
+            ASSERT_FALSE(result.has_value());
+            EXPECT_EQ(result.error().code(), over ? ParseErrorCode::BUFFER_OVERFLOW : ParseErrorCode::INCOMPLETE_DATA);
+        }
+    }
+}
+
+// 3.3.0 remains READY throughout. The streaming state now tracks the child
+// from its type byte, including when the preceding read ends at the parent header.
+TEST(StateBetweenReads, FirstByteOfAChildSelectsItsState) {
+    for (const char type : {'+', '*', ':'}) {
+        RespParser parser;
+        ASSERT_TRUE(parser.feed("*1\r\n"));
+        ASSERT_FALSE(parser.parse().has_value());
+        EXPECT_EQ(parser.state(), State::PARSING_AGGREGATE);
+        ASSERT_TRUE(parser.feed(std::string_view(&type, 1)));
+        ASSERT_FALSE(parser.has_complete_value());
+        EXPECT_EQ(parser.state(), type == '*' ? State::PARSING_LENGTH : State::PARSING_SIMPLE);
+        ASSERT_TRUE(parser.feed("0\r\n"));
+        ASSERT_TRUE(parser.parse().has_value());
+    }
+}
+
+// 3.3.0 returns zero, but starts each search over. With bytewise input there is at most
+// one new CR candidate per read. Before every advancing search replace the last tested
+// pair with CRLF. A forward scan starting at ANY older candidate must hit it. Restore
+// the digits before conversion. Exercise each path alone so neither can mask the other.
+TEST(BytesAReadDecoded, BytewiseIntegerChecksOnlyTheNewCandidate) {
+    for (const bool probe : {false, true}) {
+        SCOPED_TRACE(probe);
+        RespParser        parser;
+        const std::string wire = ":" + std::string(1021, '0') + "\r\n";
+        for (std::size_t i = 0; i < wire.size() - 1; ++i) {
+            ASSERT_TRUE(parser.feed(std::string_view(wire).substr(i, 1)));
+            if (i >= 3)
+                overwrite_held_bytes(parser, i - 2, "\r\n");
+            if (probe) {
+                ASSERT_FALSE(parser.has_complete_value()) << i;
+            } else {
+                const auto result = parser.parse();
+                ASSERT_FALSE(result.has_value()) << i;
+                ASSERT_EQ(result.error().code(), ParseErrorCode::INCOMPLETE_DATA) << i;
+            }
+            if (i >= 3)
+                overwrite_held_bytes(parser, i - 2, "00");
+        }
+        ASSERT_TRUE(parser.feed("\n"));
+        if (probe)
+            ASSERT_TRUE(parser.has_complete_value());
+        const auto result = parser.parse();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(result->as_integer().value, 0);
+        EXPECT_TRUE(parser.unparsed_data().empty());
+    }
+}
+
+// 3.3.0 converts INT64_MIN once at delivery. Change the digits after the probe to
+// distinguish delivering its conversion from running the converter a second time.
+TEST(BytesAReadDecoded, ProbeKeepsTheConvertedIntegerAcrossAMove) {
+    RespParser parser;
+    for (std::string_view part : {":-92233", "72036854", "775808\r\n"}) {
+        ASSERT_TRUE(parser.feed(part));
+        EXPECT_EQ(parser.has_complete_value(), part.back() == '\n');
+    }
+    ASSERT_TRUE(parser.is_complete());
+    overwrite_held_bytes(parser, 2, "1");
+    RespParser next(std::move(parser));
+    const auto result = next.parse();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->as_integer().value, std::numeric_limits<std::int64_t>::min());
+    ASSERT_TRUE(next.feed(":x\r\n"));
+    ASSERT_TRUE(next.has_complete_value());
+    const auto invalid = next.parse();
+    ASSERT_FALSE(invalid.has_value());
+    EXPECT_EQ(invalid.error().code(), ParseErrorCode::INVALID_INTEGER);
+}
+
+// 3.3.0 finds INVALID_INTEGER on the LF and leaves all five bytes. Its probe
+// only checks framing. Even a diagnostic longer than inline storage waits for parse().
+TEST(BytesAReadDecoded, InvalidIntegerKeepsItsEndAndDefersItsMessage) {
+    for (const std::string digits : {"x0", "x0000000000000000000000000000000000000000"}) {
+        for (const bool three : {false, true}) {
+            RespParser parser;
+            if (three) {
+                ASSERT_TRUE(parser.feed(":"));
+                ASSERT_FALSE(parser.has_complete_value());
+                ASSERT_TRUE(parser.feed(digits));
+            } else {
+                ASSERT_TRUE(parser.feed(":" + digits));
+            }
+            ASSERT_FALSE(parser.has_complete_value());
+            ASSERT_TRUE(parser.feed("\r\n"));
+            std::size_t allocations = 0;
+            {
+                CountScope count(1);
+                EXPECT_TRUE(parser.has_complete_value());
+                EXPECT_TRUE(parser.has_complete_value());
+                allocations = CountScope::at_least();
+            }
+            if (!STL_ALLOCATES_ITS_OWN)
+                EXPECT_EQ(allocations, 0u);
+            EXPECT_TRUE(parser.is_ready());
+            // Only a second search can stop at the new delimiter. The error quotes
+            // the entire span up to the original one.
+            overwrite_held_bytes(parser, 1, "\r\n");
+            const auto result = parser.parse();
+            ASSERT_FALSE(result.has_value());
+            EXPECT_EQ(result.error().code(), ParseErrorCode::INVALID_INTEGER);
+            EXPECT_EQ(result.error().message(), "Invalid integer: \r\n" + digits.substr(2));
+            EXPECT_EQ(parser.unparsed_data().size(), digits.size() + 3);
+        }
+    }
+}
+
+// 3.3.0 delivers abc and returns the same short lines with whole, two and three feeds.
+TEST(BytesAReadDecoded, FirstHoldRetainsTheStatusSearch) {
+    for (const bool probe : {false, true}) {
+        RespParser parser;
+        ASSERT_TRUE(parser.feed("+abc"));
+        if (probe)
+            ASSERT_FALSE(parser.has_complete_value());
+        else
+            ASSERT_FALSE(parser.parse().has_value());
+        overwrite_held_bytes(parser, 1, "\r\n");
+        ASSERT_TRUE(parser.feed("\r\n"));
+        if (probe)
+            ASSERT_TRUE(parser.has_complete_value());
+        const auto result = parser.parse();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(result->as_simple_string().value, "\r\nc");
+        EXPECT_TRUE(parser.unparsed_data().empty());
+    }
+}
+
+// As in 3.3.0 a probe of a split status does not allocate its string. Fail the
+// ownership allocation on delivery. Both values must remain available for retry.
+TEST(AllocationFailure, SplitStatusThrowsOnDelivery) {
+    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN)
+        GTEST_SKIP() << "requires observable allocations without iterator bookkeeping";
+    for (bool batch : {false, true}) {
+        RespParser        parser;
+        const std::string text(23, 'x');
+        ASSERT_TRUE(parser.feed("+"));
+        ASSERT_FALSE(parser.has_complete_value());
+        ASSERT_TRUE(parser.feed(text));
+        ASSERT_FALSE(parser.has_complete_value());
+        ASSERT_TRUE(parser.feed("\r\n:7\r\n"));
+        bool answered = false, threw = false;
+        g_throw_at.store(1);
+        try {
+            answered = parser.has_complete_value();
+            if (batch)
+                (void) parser.parse_all();
+            else
+                (void) parser.parse();
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        g_throw_at.store(0);
+        ASSERT_TRUE(answered);
+        ASSERT_TRUE(threw);
+        EXPECT_TRUE(parser.is_ready());
+        EXPECT_EQ(parser.unparsed_data().size(), 30u);
+        auto values = parser.parse_all();
+        ASSERT_EQ(values.size(), 2u);
+        EXPECT_EQ(dump(values[0]), "+" + text);
+        EXPECT_EQ(dump(values[1]), ":7");
+    }
+}
+
+// 3.3.0 spends three allocations on *1 split after the header, two whole.
+// Start with an unprimed frame stack, excluding construction of the input buffer.
+TEST(HeldMemory, FirstHeaderSplitOnAFreshParser) {
+    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN)
+        GTEST_SKIP() << "requires observable allocations without iterator bookkeeping";
+    for (const bool split : {false, true}) {
+        RespParser parser;
+        CountScope count(1);
+        if (split) {
+            ASSERT_TRUE(parser.feed("*1\r\n"));
+            const auto partial = parser.parse();
+            ASSERT_FALSE(partial.has_value());
+            ASSERT_EQ(partial.error().code(), ParseErrorCode::INCOMPLETE_DATA);
+        }
+        ASSERT_TRUE(parser.feed(split ? "+\r\n" : "*1\r\n+\r\n"));
+        const auto result = parser.parse();
+        const auto calls  = CountScope::at_least();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_LE(calls, split ? 3u : 2u);
+        EXPECT_EQ(dump(*result), "*1[+,]");
+    }
+}
+
+// 3.3.0 also returns incomplete after 8193 children. Observe the 8192-slot
+// increase on the third child read with exact-reserve libraries.
+TEST(HeldMemory, GrowthPastTheByteEstimate) {
+    RespParser  parser;
+    std::string block;
+    for (int i = 0; i < 4096; ++i)
+        block += "+\r\n";
+    ASSERT_TRUE(parser.feed("*16385\r\n"));
+    ASSERT_FALSE(parser.parse().has_value());
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_TRUE(parser.feed(block));
+        const auto part = parser.parse();
+        ASSERT_FALSE(part.has_value());
+        ASSERT_EQ(part.error().code(), ParseErrorCode::INCOMPLETE_DATA);
+    }
+    ASSERT_TRUE(parser.feed("+\r\n"));
+    using Slots = std::vector<std::unique_ptr<Value>>;
+    Slots slots;
+    slots.reserve(8192);
+    const auto before = slots.capacity();
+    slots.reserve(16384);
+    const bool exact = before == 8192 && slots.capacity() == 16384;
+    const auto live  = counter_is_live();
+    CountScope count(16384 * sizeof(Slots::value_type));
+    const auto result = parser.parse();
+    const auto large  = CountScope::at_least();
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), ParseErrorCode::INCOMPLETE_DATA);
+    if (live && exact && !STL_ALLOCATES_ITS_OWN)
+        EXPECT_EQ(large, 1u);
+}
+
+// In 3.3.0 both schedules return 4097 children and use ordinary vector growth
+// past 4096. Model that growth with the local library. A resumed vector now
+// requests only one more slot at 4096, just as a full two-slot vector owing one does.
+TEST(HeldMemory, WholeAndResumedArrayCapacity) {
+    for (const std::size_t count : {std::size_t{3}, std::size_t{4097}}) {
+        const auto  header = "*" + std::to_string(count) + "\r\n";
+        std::string children;
+        for (std::size_t i = 0; i < count; ++i)
+            children += "+\r\n";
+        for (const bool split : {false, true}) {
+            RespParser parser;
+            if (split) {
+                ASSERT_TRUE(parser.feed(header));
+                ASSERT_FALSE(parser.parse().has_value());
+                if (count == 3) {
+                    ASSERT_TRUE(parser.feed("+\r\n+\r\n"));
+                    ASSERT_FALSE(parser.parse().has_value());
+                    ASSERT_TRUE(parser.feed("+\r\n"));
+                } else {
+                    ASSERT_TRUE(parser.feed(children));
+                }
+            } else {
+                ASSERT_TRUE(parser.feed(header + children));
+            }
+            const auto result = parser.parse();
+            ASSERT_TRUE(result.has_value());
+            const auto &slots = result->as_array().elements;
+            EXPECT_EQ(slots.size(), count);
+            std::vector<std::unique_ptr<Value>> model;
+            model.reserve(split ? count - 1 : std::min(count, MAX_AGGREGATE_RESERVE));
+            for (std::size_t i = 0; i < count; ++i) {
+                if (split && i == count - 1)
+                    model.reserve(count);
+                model.push_back(nullptr);
+            }
+            EXPECT_EQ(slots.capacity(), model.capacity());
+        }
+    }
+}
+
+// In 3.3.0 only the batch faults. Its probe says false on the negative length.
+// A target type deduces the member specialization in both versions.
+TEST(StateBetweenReads, InvalidLengthAndIncompleteTail) {
+    ParseResult<Value> (RespParser::*single)() = &RespParser::parse;
+    RespParser parser;
+    ASSERT_TRUE(parser.feed("%-7\r\n"));
+    EXPECT_TRUE(parser.has_complete_value());
+    EXPECT_TRUE(parser.is_ready());
+    const auto result = (parser.*single)();
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), ParseErrorCode::INVALID_LENGTH);
+    EXPECT_TRUE(parser.is_ready());
+    EXPECT_TRUE(parser.parse_all().empty());
+    EXPECT_TRUE(parser.has_error());
+    parser.reset();
+    ASSERT_TRUE(parser.feed("+\r\n+"));
+    auto batch = parser.parse_all();
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(parser.unparsed_data().size(), 1u);
+    EXPECT_EQ(parser.unparsed_data()[0], '+');
 }
 
 // A line alone has_complete_value() found the end of is decoded up to that end: the call that hands it out does not
@@ -1545,14 +1931,10 @@ allocations_of_reply(RespParser &parser, const std::vector<std::string> &reads, 
     return counted;
 }
 
-// An aggregate whose header arrives alone, its children in the next read, allocates what the same reply whole in one
-// read allocates and one block more: the reserve the header's read makes for the declared count and drops, holding no
-// child (3.3.0 made it too). The read that continues it reserves room for the children its bytes can hold, once, as
-// the decode of a whole reply does: its children's vector does not grow one push at a time. Children one a read, it
-// grows at least twofold: at most two blocks more than the bits of its count. The room is never past the declared
-// count. *3, *20, *100 and *1000 of integers and of 8-byte bulks, %4 of keys and integers and of keys and bulks, |4 of
-// the same decorating a simple string: one parser each way, 200 replies, the last 100 counted one by one.
-TEST(HeldMemory, AnAggregateWhoseHeaderArrivesAloneAllocatesAsAWholeReplyAndOneBlock) {
+// A separate case covers a fresh parser. Here the last 100 of 200 calls measure warmed storage.
+// Each split below can reserve once for the second read. With one child per read, growth is geometric
+// until the remaining count is smaller than the current size.
+TEST(HeldMemory, WarmedHeaderSplitCostsAtMostOneExtraBlock) {
     if (!counter_is_live())
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
@@ -1615,18 +1997,16 @@ TEST(HeldMemory, AnAggregateWhoseHeaderArrivesAloneAllocatesAsAWholeReplyAndOneB
         std::size_t bits = 0;
         for (std::size_t n = shape.count; n != 0; n >>= 1)
             ++bits;
-        EXPECT_LE(most[2], most[0] + 2 + bits) << "children one a read: a vector that does not grow at least twofold";
+        EXPECT_LE(most[2], most[0] + 2 + bits) << "children one a read: too many vector allocations";
         for (int way = 1; way < 3; ++way) {
             EXPECT_LE(room[way], shape.count) << "room past the declared count";
         }
     }
 }
 
-// A resumed aggregate reserves room for the children the bytes that arrived can hold -- each child takes three bytes at
-// least -- and never for its declared count alone, nor for more than MAX_AGGREGATE_RESERVE at once. After a
-// header alone, a read of one child, of five children, of one child before a 30 000-byte bulk, of a map's five entries:
-// what the read leaves held is its children, and room for them and for the children (entries) the bytes after the
-// first can hold, at most MAX_AGGREGATE_RESERVE; the five children, or entries, take one block of room.
+// The first reserve after a header alone estimates how many more children can fit in the
+// remaining bytes. This request is capped at MAX_AGGREGATE_RESERVE. Later requests can
+// exceed the estimate when doubling a full vector.
 TEST(HeldMemory, AResumedAggregateReservesForTheBytesThatArrivedNotForItsCount) {
     if (!counter_is_live())
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
@@ -1741,12 +2121,8 @@ TEST(RepliesInOrder, ResetForgetsAPartialReply) {
     }
 }
 
-// has_complete_value() answers a line alone nothing of which was decoded -- a status, an error line, an integer -- by
-// where it ends (for an integer, that it is one); parse() decodes it then. What parse() returns, what state() reads
-// after the question and after the answer, and the bytes left are what the decode alone gives -- the value, or the
-// protocol error the question keeps (state() READY) --, the line whole and cut in two and in three reads at every byte,
-// the question asked at each read: statuses, error lines and integers at the edges of what 18 digits, and an int64_t,
-// hold.
+// A standalone probe retains the end, and for a valid integer its number. Compare a direct
+// decode with probes repeated at every cut, including the edge of the signed range.
 TEST(StateBetweenReads, TheQuestionOnALineAloneAnswersAsTheDecodeAlone) {
     const std::string lines[] = {
         "+OK\r\n",
@@ -2000,9 +2376,8 @@ handed_out(RespParser &parser) {
 // moved by construction, by assignment over a parser holding a reply of its own under the other protocol, and onto
 // itself: the target is fed the rest of the reply and a map, and gives what a twin that was never moved gives -- with
 // the bytes the source decoded or searched overwritten in both by bytes that change the answer of a decode that reads
-// them again, so the target continues the reply as the source would have (a line alone, decoded again from its first
-// byte by the next read, is decoded so by both); the source stands as a new parser and gives, fed two reads whose first
-// ends inside a reply, what a new parser gives.
+// them again, so the target continues the reply as the source would have. The source stands as a new parser and gives, fed two reads whose
+// first ends inside a reply, what a new parser gives.
 TEST(StateBetweenReads, AMovedParsersTargetContinuesTheReplyAndItsSourceStartsAnew) {
     struct Held {
         const char      *name;

@@ -228,17 +228,17 @@ stream-id path).
 
 ### Numeric-parse strictness
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,665-712; qbm/redis/src/qbm/redis/parser/parser.h:878-945 -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,665-712; qbm/redis/src/qbm/redis/parser/parser.h:847-913 -->
 
 Numeric decoding is strict on purpose, at two layers. The RESP parser validates integers and doubles as it reads the
 wire, and the typed `parse()` overloads re-validate when converting a string reply to a number.
 
-- **Integers** are parsed with a hand-rolled, overflow-checked routine that rejects any non-digit and any value outside
-  `int64_t`, with an explicit special case for `INT64_MIN` (`src/qbm/redis/parser/parser.h:878-919`). An overflowing or malformed `:`
-  -line is `INVALID_INTEGER`, a fatal protocol error.
-- **Doubles** use `std::from_chars` and require the *whole* string to be consumed. A reply like `"1.5junk"` is rejected,
-  not silently read as `1.5`. The literals `inf`, `+inf`, `-inf`, and `nan` are accepted (`src/qbm/redis/parser/parser.h:923-945`).
-  The reply-side `parse<double>` applies the same full-consume rule (`reply.h:427-433`) and falls back to
+- **Integers** accept an optional sign followed by digits. The overflow check has one special case for the
+  exact spelling `-9223372036854775808`. As in 3.3.0, an extra leading zero on that spelling gives
+  `INVALID_INTEGER` (`src/qbm/redis/parser/parser.h:847-888`).
+- **Doubles** accept `inf`, `+inf`, `-inf` and `nan` explicitly. Other inputs must pass `std::from_chars` with
+  full consumption. For example, `1.5junk` gives `INVALID_DOUBLE` (`src/qbm/redis/parser/parser.h:892-913`).
+  The typed `parse<double>` also requires full consumption (`reply.h:427-433`) and falls back to
   `ProtoError("not a double reply")`.
 - **SCAN cursors** are unsigned 64-bit reverse-binary bucket indices that can legitimately set the high bit. The scan
   parser uses `std::from_chars` over the full unsigned range — a cursor above `INT64_MAX` is valid, not an error — and
@@ -272,37 +272,42 @@ only a log line. Handle your own errors inside the callback; do not rely on the 
 
 ### Containment 2 — the sticky parser fault on a corrupt terminator
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,375-387; qbm/redis/src/qbm/redis/redis.h:135-206 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,369-376; qbm/redis/src/qbm/redis/redis.h:135-206 -->
 
-The streaming `RespParser` separates two failure modes precisely, because conflating them stalls the connection:
+The streaming `RespParser` distinguishes a missing byte from a protocol error. Its result-returning
+functions are templates with a default argument tied to the caller's `ParseResult<Value>`. This gives
+C++20 and C++23 callers separate symbols (`parser/parser.h:191`, `:1529`). Direct calls keep their spelling.
+Without a target type use
+`auto p = &RespParser::parse<>`. A target such as `ParseResult<Value> (RespParser::*p)() = &RespParser::parse`
+deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-argument function
+(`src/qbm/redis/parser/types.h:132-136`).
 
-Its result-returning parse methods are templates with a default argument tied to the local `ParseResult<Value>` type.
-A C++20 and a C++23 translation unit therefore use distinct linker symbols while each keeps its own
-`qb::expected` representation. Calls such as `parser.parse()` and `parser::parse(data)` keep their spelling;
-code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1529`).
+- **Incomplete input.** `parse()` returns `INCOMPLETE_DATA` and consumes no bytes. `parse_all()` returns and
+  consumes the complete replies before the partial one. For example, `+\r\n+` returns one value and leaves
+  the final `+`. The bytes of the incomplete reply stay buffered (`src/qbm/redis/parser/parser.h:339-355,216-248`).
+- **Protocol error.** On `%-7\r\n`, `has_complete_value()` answers true, `parse()` returns `INVALID_LENGTH`
+  and both leave a nonfaulted parser `READY`. Only `parse_all()` sets `FAULT`, as in 3.3.0. Then `feed()`
+  returns false and `parse()` returns `PROTOCOL_ERROR` with "Parser in error state". Call `reset()` to clear
+  the fault and discard buffered input. Moving the parser transfers the fault and leaves the source empty
+  and `READY` (`src/qbm/redis/parser/parser.h:154-156,192-194,235-238,115-119`).
+- **Fixed terminators.** Bulk payloads (`$`, `!`, `=`), nulls and booleans require CRLF. A lone wrong byte
+  still needs a successor. For example, `_x` needs more input and `_x\r` yields `PROTOCOL_ERROR`
+  (`src/qbm/redis/parser/parser.h:369-376,1444-1451`). Only `-1` denotes a null length
+  (`src/qbm/redis/parser/parser.h:576-583`).
+- **Views.** `ViewBuffer::consume` saturates at the end even for `SIZE_MAX`
+  (`src/qbm/redis/parser/buffer.h:482-485`). A probe or drain keeps input storage in place. A later
+  `feed()` or `compact()` with held bytes can invalidate a view. Returned values own their data.
 
-- **`ViewBuffer::consume` saturates at the end.** A skip beyond the remaining bytes, including `SIZE_MAX`,
-  never moves the cursor backwards; the byte count is bounded before the cursor advances.
-  <!-- src: qbm/redis/src/qbm/redis/parser/buffer.h:482-484 -->
-- **`INCOMPLETE_DATA`** is the only retryable code. On it, `parse()`/`parse_all()` consume **zero** bytes, and the
-  parser keeps what it decoded of the value: the aggregates it opened, with their elements; a bulk payload's declared
-  length, which it then waits for by count; how far a line was searched for its CRLF. The next call decodes only the
-  bytes that follow -- but for a reply nothing of which was decoded, a line alone, which each read decodes again from
-  its first byte until it ends, as 3.3.0 did, the bytes an earlier read searched excepted: a byte is searched twice
-  at most --, so a reply costs its own size whatever the number of reads it arrives in (but the read that ends
-  it in error frees what was built), and each element is built once (`src/qbm/redis/parser/parser.h:355-359`, `src/qbm/redis/parser/parser.h:230-243`, `resume_held()`). Keep
-  feeding; this is not an error.
-- **Any other code** is a fatal protocol error. `parse_all()` sets `_state = State::FAULT`, after which `feed()` returns
-  `false` and `parse()` returns `PROTOCOL_ERROR "Parser in error state"`. The fault is **sticky**: only `reset()` clears
-  it (`src/qbm/redis/parser/parser.h:153-154,192-194,235-238`, `src/qbm/redis/parser/parser.h:112-117`); a move takes
-  it, with all the parser holds, to the target and leaves the source a new parser of the same configuration.
+A probe continues the same decode as the drains, including open aggregates and pending bulk payloads.
+Unlike the 3.3.0 scalar pre-check, it validates numbers and retains the line end or value. A line search
+resumes at the first untested CR candidate, including on the second read. A known delimiter is reused
+even for a malformed integer, and a valid integer is converted once. As in 3.3.0, allocation of a
+standalone status string can fail in `parse()` or `parse_all()`, never in `has_complete_value()`.
 
-The corrupt-terminator fault is the canonical trigger. RESP requires a fixed-length payload (`$`, `!`, `=`) and the
-single-byte types (`_`, `#`) to be followed by exactly `\r\n`. `expect_crlf()` distinguishes "fewer than two bytes
-available" (→ `INCOMPLETE_DATA`, retry) from "two bytes present that are not `\r\n`" (→ `PROTOCOL_ERROR`, fatal).
-Treating a wrong terminator as incomplete would wait forever for bytes that can never make the terminator valid (
-`src/qbm/redis/parser/parser.h:375-387`). The same strictness rejects a negative aggregate length other than the `-1` null marker —
-corrupt input like `%-7\r\n` faults rather than being swallowed as a valid reply (`src/qbm/redis/parser/parser.h:601-611`).
+With advancing reads and all complete replies drained, decoding takes amortized linear work per reply.
+One read can still validate or copy the entire line, copy a pending bulk, grow a vector by moving its
+existing entries or free a partial tree on error. Saved frames, owned values, diagnostics and the batch
+result may allocate. If decoding throws, the input bytes for that call remain buffered for retry.
 
 The protocol layer acts on the fault. After `parse_all()`, `getMessageSize()` checks `_parser.has_error()`; if set, it
 calls `not_ok()`, clears the pending queue, and returns `0`, which tears the connection down instead of looping forever
@@ -318,28 +323,35 @@ with the reason (`"disconnected"` after a ready session's loss, `"reconnection a
 …"` after a spent run and `"connect failed -- the attempt: …"` after a `connect()` whose one attempt failed, each with
 how that attempt ended, `"handshake refused: …"`).
 
-### Resource limits that produce a fault
+### Reply size and depth checks
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:44-48,393-394,638,652,744-745,767-768,790-791,813-814,845-846 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:38-44,383-384,611-613,703-706,728-731,753-756,778-781,812-815,1467-1486 -->
 
-The parser enforces hard caps to bound memory against a hostile or buggy peer. Exceeding any of them yields a fatal
-`ParseErrorCode`, which faults the parser and drops the connection:
+The configuration defaults match 3.3.0. The protocol driver drains with `parse_all()`, which faults on
+these errors. A direct `parse()` reports the code without faulting.
 
-| Limit                            | Default                                | Error code         |
-|----------------------------------|----------------------------------------|--------------------|
-| Aggregate nesting depth          | 64 (`ParserConfig::max_nesting_depth`) | `NESTING_TOO_DEEP` |
-| Bulk / verbatim / error payload  | 512 MB (`ParserConfig::max_bulk_size`) | `BUFFER_OVERFLOW`  |
-| Array / set / push element count | 1,000,000 (`ParserConfig::max_array_size`)     | `BUFFER_OVERFLOW`  |
-| Map / attribute pair count       | 500,000 (`max_array_size / 2`)                 | `BUFFER_OVERFLOW`  |
+| Setting | Default | Error |
+|---|---:|---|
+| Value depth, starting at zero (`max_nesting_depth`) | 64 | `NESTING_TOO_DEEP` |
+| Bulk, verbatim or error payload (`max_bulk_size`) | 512 MiB | `BUFFER_OVERFLOW` |
+| Array, set or push elements (`max_array_size`) | 1,000,000 | `BUFFER_OVERFLOW` |
+| Map or attribute pairs (`max_array_size / 2`) | 500,000 | `BUFFER_OVERFLOW` |
 
-All four limits are honored from `ParserConfig` — none is a hardcoded literal. `max_array_size`
-bounds the element count of an array, set or push directly, and the map/attribute cap is derived
-from it as `max_array_size / 2`, because *N* pairs are 2*N* elements: the two rows are one knob, not
-two. Lowering `max_array_size` therefore tightens all four aggregate caps together.
+An attribute also requires its decorated value. At default depth, 64 nested `*1000000\r\n` headers
+(640 bytes) are incomplete. The 65th requires a child at depth 65 and fails, as in 3.3.0.
 
-A reply is buffered whole until it is decoded, so the parser's buffer bounds a reply too: it holds at most
-`InputBuffer::MAX_CAPACITY` (512 MiB) less one byte, and a bulk whose payload and CRLF cannot fit there after the bytes
-of its reply before it is refused at its length line, with the `BUFFER_OVERFLOW` a payload past `max_bulk_size` gets.
+For a nonnegative declaration the parser checks the configured limit, room for a bulk and its CRLF
+after the preceding bytes of this reply, and representability in `std::size_t`. These checks use
+`int64_t` before conversion. This avoids the 32-bit wrap in 3.3.0. The input buffer holds at most
+512 MiB less one byte. With default settings `$536870897\r\n` can still fit. One more payload byte
+gives `BUFFER_OVERFLOW` at the length line where 3.3.0 waits for data.
+
+As in 3.3.0 the initial descent reserves at most 4,096 elements or pairs. It now waits
+for the first complete slot. For a full resumed vector holding `s` slots, each explicit request adds
+`min(owed, max(s, min(4096, 1 + remaining / width)))`. The current slot counts toward `owed`.
+Divide the remaining wire bytes by 3 for elements or 6 for pairs, rounding down. One read may grow
+the vector repeatedly. Doubling can add 8,192 slots at once. The library may supply extra capacity.
+The input bound excludes this storage and the owned children.
 
 `ParserConfig::strict_mode` (default `false`) is not a limit but the one-shot `parser::parse(data, config)`'s contract
 for complete input: set, a byte left after the first value — a second value, a stray CRLF, garbage — makes the call
@@ -361,7 +373,7 @@ decoders. It does not interact with the client `Reply<T>` flow, but it shares th
   pass values and errors through output references; each caller constructs its own `qb::expected`. This permits a
   C++20 archive with a C++23 consumer, and the reverse. In C++23 `qb::expected` remains an alias of
   `std::expected` when the standard library provides it; in C++20 it uses qb's fallback. Direct calls keep their
-  spelling, but taking a helper's address now requires a template specialization such as `&extract_string<>`.
+  spelling, and an address without a deducing target type uses a specialization such as `&extract_string<>`.
 - `AsyncResult<T>` is a coroutine-friendly result wrapper with `is_ok()` / `has_error()` / `value()` / `error()`
   (`server_reply.h:357-431`). For `T=std::string`, a string constructor means success; use
   `AsyncResult<T>::from_error(std::string)` to construct an error explicitly. The factory is also available on
@@ -452,9 +464,9 @@ split is a documented boundary; see [key_commands.md](./key_commands.md).
 - **Auto-reconnect does not replay work.** On disconnect, every pending command is failed with `Reply{ok=false}`;
   in-flight commands are not re-issued -- only the configured handshake is, with a consumer's confirmed
   subscriptions. Re-send after you observe the failure (`redis.h:2310-2350`).
-- **A faulted parser is dead until reset.** A corrupt frame faults the parser sticky and drops the connection; you
+- **A batch fault persists until reset.** The protocol drops the connection when `parse_all()` faults on a corrupt frame. You
   cannot keep feeding the same socket. Reconnect (or rely on auto-reconnect) to get a fresh parser (
-  `src/qbm/redis/parser/parser.h:153-154`, `redis.h:208-213`).
+  `src/qbm/redis/parser/parser.h:154-156`, `redis.h:208-213`).
 - **`reply.error()` is the per-command message; `qb::redis::error` is a different thing.** Command failures hand you a
   `std::string` through `reply.error()` — compare and log it as text. `qb::redis::error` (`src/qbm/redis/types.h:628-631`) is the pub/sub
   consumer's error event struct (`.what` message + `.raw` reply), routed to a consumer `on_error` callback, not to a

@@ -2,16 +2,10 @@
  * @file qbm/redis/parser/parser.h
  * @brief Streaming RESP2/RESP3 wire-protocol parser.
  *
- * Defines @ref qb::redis::parser::RespParser, an incremental parser that turns a
- * byte stream of RESP2/RESP3 data into typed @ref qb::redis::parser::Value
- * objects. Data is appended with @ref qb::redis::parser::RespParser::feed and
- * decoded with @ref qb::redis::parser::RespParser::parse (one value) or @ref
- * qb::redis::parser::RespParser::parse_all (every buffered value). A value that arrives in several reads stays buffered
- * until it is whole, what is decoded of it is kept, and each read decodes only the bytes that follow -- but a value
- * nothing of which was decoded (a line alone), which each read decodes again until it ends, the bytes an earlier read
- * searched excepted: a byte is searched twice at most. Also provides @ref qb::redis::parser::ParserConfig (limits and
- * protocol selection) and the one-shot convenience entry point @ref
- * qb::redis::parser::parse.
+ * Feed bytes to @ref qb::redis::parser::RespParser and drain one or all complete replies.
+ * An incomplete reply retains its bytes, open aggregates and position in the current line or payload.
+ * Use @ref qb::redis::parser::parse for a single input and @ref qb::redis::parser::ParserConfig
+ * for protocol selection and per-value limits.
  *
  *            SPDX-License-Identifier: Apache-2.0
  *
@@ -24,7 +18,12 @@
 #define QBM_REDIS_PARSER_PARSER_H
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <utility>
 
 #include "buffer.h"
 #include "types.h"
@@ -35,34 +34,40 @@ namespace qb::redis::parser {
 // Parser configuration
 // ============================================================================
 
-/**
- * @brief Parser limits and protocol options.
- *
- * The size limits guard against hostile or corrupt input that would otherwise
- * cause unbounded allocation while decoding a single frame.
- */
+/// Protocol selection and per-value limits. These do not bound total decoded storage.
 struct ParserConfig {
     ProtocolVersion protocol_version  = ProtocolVersion::RESP3; ///< Wire protocol to accept.
     size_t          max_nesting_depth = 64;                     ///< Max aggregate nesting depth.
-    size_t          max_bulk_size     = 512 * 1024 * 1024;      ///< Max bulk payload bytes (512MB).
+    size_t          max_bulk_size     = 512 * 1024 * 1024;      ///< Max bulk payload bytes (512 MiB).
     size_t          max_array_size    = 1'000'000;              ///< Max aggregate element count.
     bool            strict_mode       = false;                  ///< One-shot parse(): reject bytes after the value.
 };
 
-/**
- * @brief Upper bound on how many elements a DECLARED aggregate count may pre-reserve.
- * @details `max_array_size` bounds what a single aggregate may contain, but nothing bounds the
- *          PRODUCT of that cap and `max_nesting_depth`: reserving the full declared count at every
- *          level lets ~768 bytes of input (64 nested `*1000000\r\n` headers) commit ~512 MB before
- *          the depth limit rejects the frame. The declared count is a claim by the peer, not
- *          delivered data.
- *
- *          Capping the reservation keeps the optimisation where it pays — ordinary replies fit in
- *          one allocation — while making the commitment proportional to bytes actually received.
- *          Larger aggregates simply grow geometrically as their elements are parsed. The
- *          `max_array_size` validity check is unaffected.
- */
+/// As in 3.3.0, request at most 4096 slots on the initial descent, even for a million children.
+/// A slot holds a pointer or a key/value pair. A header alone needs no speculative reservation.
+/// With default depth, 64 nested `*1000000\r\n` headers (640 bytes) need more input.
+/// A 65th such header requires a child past the depth limit.
 constexpr size_t MAX_AGGREGATE_RESERVE = 4096;
+
+namespace detail {
+/// Offsets from the current reply's first byte. Only a probed integer can have a saved number.
+struct LineScan {
+    size_t                 next = 0;
+    size_t                 end  = 0;
+    std::optional<int64_t> integer;
+    bool                   valid_big_number = false;
+};
+
+[[nodiscard]] inline bool           valid_big_number(std::string_view line) noexcept;
+[[nodiscard]] inline ParseErrorCode fixed_terminator(const ViewBuffer &view) noexcept;
+[[nodiscard]] inline ParseErrorCode boolean_byte(const ViewBuffer &view) noexcept;
+
+template <typename Size = size_t>
+[[nodiscard]] constexpr std::optional<Size>   checked_size(int64_t length, size_t limit,
+                                                           int64_t room = std::numeric_limits<int64_t>::max()) noexcept;
+[[nodiscard]] constexpr std::optional<size_t> bulk_payload_size(int64_t length, size_t limit, size_t at) noexcept;
+[[nodiscard]] constexpr size_t                resumed_capacity(size_t size, size_t owed, size_t fit) noexcept;
+} // namespace detail
 
 // ============================================================================
 // Parser state
@@ -88,13 +93,10 @@ enum class State {
  * @class RespParser
  * @brief Streaming RESP2/RESP3 parser for async I/O.
  *
- * Append bytes with @ref feed(), then decode buffered values with @ref parse() (a single value) or @ref parse_all()
- * (every complete value). A value still incomplete is resumed: the aggregates it opened keep their elements, a bulk
- * payload waits for its declared length, and a line is searched for its CRLF in new bytes only. A value nothing of
- * which was decoded -- a line alone, as a status or an integer reply -- is decoded again from its first byte by each
- * read until it ends, as 3.3.0 did, the bytes an earlier read searched excepted: a byte is searched twice at most.
- * A fatal protocol error faults the parser (see @ref has_error) so the connection can be torn down rather than
- * spinning on corrupt input. Each @ref Value owns copies of the bytes it decodes.
+ * Decoding takes amortized linear work per reply when each nonempty feed is drained.
+ * Each line search resumes at the first untested CR candidate. A single call can validate or
+ * copy a whole line, copy a bulk, grow a vector or release all children on failure.
+ * Only @ref parse_all() sets FAULT on a protocol error. Returned values own their data.
  */
 class RespParser {
 public:
@@ -121,7 +123,7 @@ public:
     state() const noexcept {
         return _state;
     }
-    /** @brief @return `true` if the parser is idle, awaiting a new value. */
+    /** @brief @return `true` in READY, including after a probe finds an error. */
     [[nodiscard]] bool
     is_ready() const noexcept {
         return _state == State::READY;
@@ -178,13 +180,11 @@ public:
     /**
      * @brief Try to parse a single complete value from buffered bytes.
      *
-     * The buffered bytes are always one run, decoded where they are: no parse moves them, so replies buffered together
-     * cost the same drained one parse() at a time or by @ref parse_all(). On @c INCOMPLETE_DATA nothing is consumed
-     * and what is decoded of the value is kept: the next call decodes only the bytes after it. It frees and allocates
-     * no storage: a view @ref unparsed_data() gave stays valid until the next @ref feed(), or compact() of held bytes.
+     * Success consumes just this reply. Incomplete input and protocol errors consume no bytes.
+     * The input storage stays in place. The decoded value, saved frames or diagnostic may allocate.
+     * A protocol error leaves a nonfaulted parser READY. See @ref parse_all() for batch faults.
      *
-     * @return The parsed @ref Value on success; a @ref ParseError with @c INCOMPLETE_DATA if more bytes are required;
-     *         or a @ref ParseError with another code on a protocol error.
+     * @return An owning value, INCOMPLETE_DATA if the reply needs more bytes, or a protocol error.
      */
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] ParseResult<Value>
@@ -199,17 +199,17 @@ public:
     /**
      * @brief Parse every complete value currently buffered.
      *
-     * Decodes the buffered bytes, one run, where they are. A value still incomplete consumes no byte; the parser keeps
-     * what it decoded of it (the aggregates it opened, a bulk payload's declared length) and the next call decodes only
-     * the bytes that follow, so each element is decoded once however many reads carry it. Any other error code is a
-     * fatal protocol error: the parser is faulted (see @ref has_error) so the driver tears the connection down instead
-     * of spinning on the same corrupt byte forever. This holds for every RESP type, nested arrays, maps, sets, pushes
-     * and attributes included. It frees and allocates no storage, as parse(), and moves no byte. A remainder it leaves is
-     * an incomplete value's, which @ref feed() takes back to the start at most once, when a read does not fit behind it;
-     * a caller that leaves whole values buffered (one parse() a read) pays that move on every such feed().
+     * The result contains all complete replies before the first incomplete or invalid one.
+     * On return, only the bytes of those complete replies are consumed. The remaining bytes
+     * stay in the input buffer. Incomplete input keeps the current decode for the next call.
+     * A protocol error sets FAULT and subsequent feeds fail until reset.
      *
-     * @return The values decoded in this call (possibly empty); trailing
-     *         incomplete bytes remain buffered for a later call.
+     * This call leaves input storage in place. The result vector and its values can allocate,
+     * as can saved frames and diagnostics. If an allocation throws, all bytes from this call
+     * are still buffered for retry.
+     *
+     * @see has_error() for the difference between incomplete and invalid input.
+     * @return The complete replies, in order, possibly none.
      */
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] std::vector<Value>
@@ -248,16 +248,16 @@ public:
     }
 
     /**
-     * @brief Whether the next @ref parse() has an answer now; finds it if so.
+     * @brief Check whether the next @ref parse() can deliver a value or error.
      *
-     * Continues the decode @ref parse() and @ref parse_all() resume and keeps what it finds -- a complete value (until
-     * it is handed out @ref is_complete() reads `true`) or the protocol error -- for the next @ref parse() or
-     * @ref parse_all(), which hand it out without decoding it again. A line alone nothing of which was decoded -- a
-     * status, an error line, an integer -- it answers by where the line ends (for an integer, that it is one), as 3.3.0
-     * did: the call that hands it out decodes it, once. A `const` member that writes the decode state (no concurrent call
-     * on a parser) and moves no buffered byte. The question faults nothing: parse_all() faults on it.
-     * @return `true` if a complete value or the protocol error the buffered bytes hold is there; `false` while more
-     *         bytes are needed.
+     * A probe continues decoding and caches the result or the information needed to deliver it.
+     * For standalone scalar lines, 3.3.0 only looked for CRLF. This call also validates numbers
+     * and keeps the line end or value. As in 3.3.0, a status string allocation can fail on
+     * delivery by parse() or parse_all(), never on the probe.
+     *
+     * This const operation updates decode state. Do not call concurrently on one parser.
+     * It never changes input storage or sets FAULT.
+     * @return False only while more data is needed. A faulted parser always answers true.
      */
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] bool
@@ -267,17 +267,10 @@ public:
         if (_buffer.empty())
             return false;
 
-        // What this call finds is kept for the calls that hand values out, so a caller that asks once per read decodes
-        // each element once, as parse_all() alone does. The bytes are one run, read where they are: nothing of the
-        // buffer is moved, freed or written, so a view unparsed_data() gave stays valid; the configuration is never
-        // written either. The decode state is, which is why the members it uses are mutable.
-
+        // Shared decoding modifies only mutable members. The input and configuration remain const.
         auto      &self = const_cast<RespParser &>(*this);
         ViewBuffer view(_buffer.readable_span());
-        if (_held && _again && _line_scan != 0) [[unlikely]] { // a line alone an earlier read searched: by its end too
-            if (const Answer answer = self.answer_held_line(view); answer != Answer::DECODE)
-                return answer == Answer::YES;
-        } else if (!_held || _again) { // nothing of the value decoded: a line alone is answered by where it ends
+        if (!_held) {
             if (const Answer answer = self.answer_line(view); answer != Answer::DECODE)
                 return answer == Answer::YES;
         }
@@ -346,7 +339,7 @@ private:
     try_parse_from_view() {
         auto span1 = _buffer.readable_span();
         if (span1.empty()) {
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return detail::error_without_message(ParseErrorCode::INCOMPLETE_DATA);
         }
 
         ViewBuffer view(span1);
@@ -358,7 +351,7 @@ private:
             return make_parse_result(std::move(value));
         }
         if (step == Step::MORE)
-            return make_parse_error(ParseErrorCode::INCOMPLETE_DATA);
+            return detail::error_without_message(ParseErrorCode::INCOMPLETE_DATA);
         return take_failure();
     }
 
@@ -374,14 +367,11 @@ private:
      */
     [[nodiscard]] Step
     expect_crlf(ViewBuffer &view) {
-        const auto c0 = view.peek(0);
-        const auto c1 = view.peek(1);
-        if (!c0 || !c1) {
+        const auto code = detail::fixed_terminator(view);
+        if (code == ParseErrorCode::INCOMPLETE_DATA)
             return Step::MORE;
-        }
-        if (*c0 != '\r' || *c1 != '\n') {
-            return fail(ParseErrorCode::PROTOCOL_ERROR, "Expected CRLF terminator");
-        }
+        if (code != ParseErrorCode::OK)
+            return fail(code, "Expected CRLF terminator");
         view.consume(2);
         return Step::DONE;
     }
@@ -457,20 +447,13 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_boolean(ViewBuffer &view, Value &out) {
-        auto val_opt = view.peek();
-        if (!val_opt) {
+        const auto code = detail::boolean_byte(view);
+        if (code == ParseErrorCode::INCOMPLETE_DATA)
             return Step::MORE;
-        }
+        if (code != ParseErrorCode::OK)
+            return fail(code, qb::format_message("Invalid boolean value: ", *view.peek()));
 
-        bool value;
-        if (*val_opt == 't') {
-            value = true;
-        } else if (*val_opt == 'f') {
-            value = false;
-        } else {
-            return fail(ParseErrorCode::INVALID_BOOLEAN, qb::format_message("Invalid boolean value: ", *val_opt));
-        }
-
+        const bool value = *view.peek() == 't';
         view.consume(1);
 
         if (const Step step = expect_crlf(view); step != Step::DONE) {
@@ -523,13 +506,19 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_integer(ViewBuffer &view, Value &out) {
+        const bool probed   = _line_scan.end != 0;
         auto line_opt = line_of(view);
         if (!line_opt) {
             return Step::MORE;
         }
 
+        if (probed && _line_scan.integer) {
+            out.emplace<Integer>(Integer{*_line_scan.integer});
+            _line_scan.integer.reset();
+            return Step::DONE;
+        }
         int64_t value = 0;
-        if (!parse_integer(*line_opt, value)) {
+        if (probed || !parse_integer(*line_opt, value)) {
             return fail(ParseErrorCode::INVALID_INTEGER, qb::format_message("Invalid integer: ", *line_opt));
         }
 
@@ -541,13 +530,14 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_double(ViewBuffer &view, Value &out) {
+        const bool invalid  = _line_scan.end != 0; // A successful probe stores the Double in _ready.
         auto line_opt = line_of(view);
         if (!line_opt) {
             return Step::MORE;
         }
 
         double value = 0.0;
-        if (!parse_double(*line_opt, value)) {
+        if (invalid || !parse_double(*line_opt, value)) {
             return fail(ParseErrorCode::INVALID_DOUBLE, qb::format_message("Invalid double: ", *line_opt));
         }
 
@@ -559,33 +549,18 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_big_number(ViewBuffer &view, Value &out) {
-        auto line_opt = line_of(view);
-        if (!line_opt) {
+        // A probe that saved an end has already checked the digits.
+        // Delivery still owns the original spelling or reports the error.
+        const bool probed = _line_scan.end != 0;
+        const auto line   = line_of(view);
+        if (!line)
             return Step::MORE;
-        }
-
-        if (line_opt->empty()) {
+        if (line->empty())
             return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Empty big number");
-        }
+        if (!(probed ? _line_scan.valid_big_number : detail::valid_big_number(*line)))
+            return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Big number contains non-digit characters");
 
-        bool   negative = false;
-        size_t start    = 0;
-
-        if ((*line_opt)[0] == '-') {
-            negative = true;
-            start    = 1;
-        } else if ((*line_opt)[0] == '+') {
-            start = 1;
-        }
-
-        // Validate digits
-        for (size_t i = start; i < line_opt->size(); ++i) {
-            if (!std::isdigit(static_cast<unsigned char>((*line_opt)[i]))) {
-                return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Big number contains non-digit characters");
-            }
-        }
-
-        out.emplace<BigNumber>(BigNumber{std::string(*line_opt), negative});
+        out.emplace<BigNumber>(BigNumber{std::string(*line), line->front() == '-'});
         return Step::DONE;
     }
 
@@ -598,10 +573,7 @@ private:
             return fail(ParseErrorCode::INVALID_LENGTH, qb::format_message("Invalid length: ", length_str));
         }
 
-        // Only a length of exactly -1 denotes a null value (RESP2 $-1 / *-1 and
-        // the RESP3 null aggregate forms). Any other negative length is a
-        // protocol error, not a silent null — otherwise corrupt input like
-        // "%-7\r\n" would be swallowed as a valid reply.
+        // As in 3.3.0 only -1 is null. Reject any other negative before checking the size.
         if (len == -1) {
             out.emplace<Null>();
             return Step::DONE;
@@ -618,47 +590,35 @@ private:
             case type_id::VERBATIM_STRING:
                 return parse_verbatim_string(len, view, out);
             case type_id::ARRAY:
-                return parse_array(static_cast<size_t>(len), view, depth, out);
+                return parse_array(len, view, depth, out);
             case type_id::SET:
-                return parse_set(static_cast<size_t>(len), view, depth, out);
+                return parse_set(len, view, depth, out);
             case type_id::PUSH:
-                return parse_push(static_cast<size_t>(len), view, depth, out);
+                return parse_push(len, view, depth, out);
             case type_id::MAP:
-                return parse_map(static_cast<size_t>(len), view, depth, out);
+                return parse_map(len, view, depth, out);
             case type_id::ATTRIBUTE:
-                return parse_attribute(static_cast<size_t>(len), view, depth, out);
+                return parse_attribute(len, view, depth, out);
             default:
                 return fail(ParseErrorCode::INVALID_TYPE);
         }
-    }
-
-    [[nodiscard]] bool
-    bulk_payload_exceeds_limit(int64_t len, size_t at) const noexcept { // `len` >= 0; `at`: the payload's offset in its reply
-        // A reply is buffered whole, in at most MAX_CAPACITY - 1 bytes: its bulk must fit there with its CRLF.
-        return static_cast<size_t>(len) > _config.max_bulk_size || at + static_cast<size_t>(len) + 2 > InputBuffer::MAX_CAPACITY - 1;
     }
 
     // Parse bulk string: $N\r\n<data>\r\n
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_bulk_string(int64_t len, ViewBuffer &view, Value &out) {
-        if (len < 0) {
-            // Null bulk string in RESP2 mode
-            out.emplace<Null>();
-            return Step::DONE;
-        }
-
-        if (bulk_payload_exceeds_limit(len, view.position())) {
+        const auto size = detail::bulk_payload_size(len, _config.max_bulk_size, view.position());
+        if (!size)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Bulk string too large");
-        }
 
-        auto data_opt = view.extract_bytes_view(static_cast<size_t>(len));
+        auto data_opt = view.extract_bytes_view(*size);
         if (!data_opt) {
             return owe_payload(type_id::BULK_STRING, len, view.position());
         }
 
         if (const Step step = expect_crlf(view); step != Step::DONE) {
-            return owe_payload_or(step, type_id::BULK_STRING, len, view.position() - static_cast<size_t>(len));
+            return owe_payload_or(step, type_id::BULK_STRING, len, view.position() - *size);
         }
 
         out.emplace<BulkString>(BulkString{std::string(*data_opt)});
@@ -669,21 +629,17 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_bulk_error(int64_t len, ViewBuffer &view, Value &out) {
-        if (len < 0) {
-            return fail(ParseErrorCode::INVALID_LENGTH, "Negative bulk error length");
-        }
-
-        if (bulk_payload_exceeds_limit(len, view.position())) {
+        const auto size = detail::bulk_payload_size(len, _config.max_bulk_size, view.position());
+        if (!size)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Bulk error payload too large");
-        }
 
-        auto data_opt = view.extract_bytes_view(static_cast<size_t>(len));
+        auto data_opt = view.extract_bytes_view(*size);
         if (!data_opt) {
             return owe_payload(type_id::BULK_ERROR, len, view.position());
         }
 
         if (const Step step = expect_crlf(view); step != Step::DONE) {
-            return owe_payload_or(step, type_id::BULK_ERROR, len, view.position() - static_cast<size_t>(len));
+            return owe_payload_or(step, type_id::BULK_ERROR, len, view.position() - *size);
         }
 
         // Parse prefix and message
@@ -706,21 +662,19 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_verbatim_string(int64_t len, ViewBuffer &view, Value &out) {
-        if (len < 4) { // Minimum: "xxx:" (3 chars encoding + colon + at least 1 char)
+        if (len < 4) // Three encoding bytes and a colon.
             return fail(ParseErrorCode::INVALID_VERBATIM_FORMAT, "Verbatim string too short");
-        }
-
-        if (bulk_payload_exceeds_limit(len, view.position())) {
+        const auto size = detail::bulk_payload_size(len, _config.max_bulk_size, view.position());
+        if (!size)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Verbatim string too large");
-        }
 
-        auto data_opt = view.extract_bytes_view(static_cast<size_t>(len));
+        auto data_opt = view.extract_bytes_view(*size);
         if (!data_opt) {
             return owe_payload(type_id::VERBATIM_STRING, len, view.position());
         }
 
         if (const Step step = expect_crlf(view); step != Step::DONE) {
-            return owe_payload_or(step, type_id::VERBATIM_STRING, len, view.position() - static_cast<size_t>(len));
+            return owe_payload_or(step, type_id::VERBATIM_STRING, len, view.position() - *size);
         }
 
         // Find colon separator
@@ -737,22 +691,29 @@ private:
         return Step::DONE;
     }
 
+    // Reserve on receipt of the first full element or pair. Otherwise a header alone (or
+    // a partial first child) would allocate a vector only for keep_children() to drop it.
+    // For maps the pending key lives separately until its value arrives. Attribute metadata
+    // follows the same rule, and the decorated value never uses a metadata slot.
+    //
     // Parse array: *N\r\n<elements...>
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
-    parse_array(size_t count, ViewBuffer &view, size_t depth, Value &out) {
-        if (count > _config.max_array_size) {
+    parse_array(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
+        const auto checked = detail::checked_size(length, _config.max_array_size);
+        if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Array too large");
-        }
+        const size_t count = *checked;
 
         Array result;
-        result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
         Value elem;
         for (size_t i = 0; i < count; ++i) {
             if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
                 return keep_elements(type_id::ARRAY, depth, count - i, result.elements, step);
             }
+            if (i == 0)
+                result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
             result.elements.push_back(std::make_unique<Value>(std::move(elem)));
         }
 
@@ -763,19 +724,21 @@ private:
     // Parse set: ~N\r\n<elements...>
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
-    parse_set(size_t count, ViewBuffer &view, size_t depth, Value &out) {
-        if (count > _config.max_array_size) {
+    parse_set(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
+        const auto checked = detail::checked_size(length, _config.max_array_size);
+        if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Set too large");
-        }
+        const size_t count = *checked;
 
         Set result;
-        result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
         Value elem;
         for (size_t i = 0; i < count; ++i) {
             if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
                 return keep_elements(type_id::SET, depth, count - i, result.elements, step);
             }
+            if (i == 0)
+                result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
             result.elements.push_back(std::make_unique<Value>(std::move(elem)));
         }
 
@@ -786,19 +749,21 @@ private:
     // Parse push: >N\r\n<elements...>
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
-    parse_push(size_t count, ViewBuffer &view, size_t depth, Value &out) {
-        if (count > _config.max_array_size) {
+    parse_push(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
+        const auto checked = detail::checked_size(length, _config.max_array_size);
+        if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Push too large");
-        }
+        const size_t count = *checked;
 
         Push result;
-        result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
         Value elem;
         for (size_t i = 0; i < count; ++i) {
             if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
                 return keep_elements(type_id::PUSH, depth, count - i, result.elements, step);
             }
+            if (i == 0)
+                result.elements.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
             result.elements.push_back(std::make_unique<Value>(std::move(elem)));
         }
 
@@ -809,13 +774,13 @@ private:
     // Parse map: %N\r\n<key1><value1><key2><value2>...
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
-    parse_map(size_t count, ViewBuffer &view, size_t depth, Value &out) {
-        if (count > _config.max_array_size / 2) { // N pairs = 2N elements; bound by the element cap
+    parse_map(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
+        const auto checked = detail::checked_size(length, _config.max_array_size / 2);
+        if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Map too large");
-        }
+        const size_t count = *checked;
 
         Map result;
-        result.entries.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
         Value key, val;
         for (size_t i = 0; i < count; ++i) {
@@ -827,6 +792,8 @@ private:
                 return keep_entries(type_id::MAP, depth, 2 * (count - i) - 1, result.entries, &key, step);
             }
 
+            if (i == 0)
+                result.entries.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
             result.entries.emplace_back(std::make_unique<Value>(std::move(key)), std::make_unique<Value>(std::move(val)));
         }
 
@@ -841,13 +808,13 @@ private:
     // that the whole thing is returned as a single logical Value.
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
-    parse_attribute(size_t count, ViewBuffer &view, size_t depth, Value &out) {
-        if (count > _config.max_array_size / 2) { // N pairs = 2N elements; bound by the element cap
+    parse_attribute(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
+        const auto checked = detail::checked_size(length, _config.max_array_size / 2);
+        if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Attribute too large");
-        }
+        const size_t count = *checked;
 
         Attribute result;
-        result.data.entries.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
 
         Value key, val;
         for (size_t i = 0; i < count; ++i) {
@@ -857,6 +824,8 @@ private:
             if (const Step step = parse_child(view, depth + 1, val); step != Step::DONE)
                 return keep_entries(type_id::ATTRIBUTE, depth, 2 * (count - i), result.data.entries, &key, step);
 
+            if (i == 0)
+                result.data.entries.reserve(std::min(count, MAX_AGGREGATE_RESERVE));
             result.data.entries.emplace_back(std::make_unique<Value>(std::move(key)), std::make_unique<Value>(std::move(val)));
         }
 
@@ -944,10 +913,12 @@ private:
         return true;
     }
 
-    // A value that arrives in several reads stays buffered until it is whole. Between calls the parser keeps how far it
-    // got (_resume, _stack, an owed bulk, _line_scan) and a call decodes only what follows; the descent above saves it,
-    // out of line, only on its way out of an incomplete value. The code that writes it where an allocation can fail
-    // (resume_held, keep_elements, keep_entries) forgets it all on its way out by exception: the bytes stay buffered.
+    // Offsets are relative to the beginning of the current reply, even for a batch. No saved state
+    // points into input storage. feed() can relocate it between calls.
+    //
+    // A partial aggregate unwinds into _stack. The innermost child records its offset in _noted.
+    // On resumption _resume identifies that child or the first byte of a pending payload. If an
+    // allocation fails in this path, discard the frames and restart from the buffered bytes.
     static constexpr size_t NO_OFFSET = static_cast<size_t>(-1); ///< No offset noted.
 
     /// An aggregate a value opened and whose children are not all decoded yet.
@@ -960,72 +931,39 @@ private:
         std::unique_ptr<Value> pending; ///< A key waiting for its value, or the value an attribute decorates.
     };
 
-    // The next top-level value: continued if the parser holds part of one, decoded from the view's first byte if not.
+    // Entry points call this with a nonempty view of one reply and any following bytes.
+    //
+    // _held selects the owning continuation. That path can have decoded children, a bulk
+    // length, a completed value or an error. It always clears its state on delivery.
+    //
+    // A standalone scalar or length line needs only _line_scan. Keep this path independent
+    // of the frame stack, including the first time a short reply crosses a read boundary.
+    // line_of() consumes a saved end before any later line in the same view can use it.
     template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] Step
+    [[nodiscard]] QB_GNU_ALWAYS_INLINE Step
     resume_value(ViewBuffer &view, Value &out) {
-        const Step step = _held ? continue_held(view, out) : parse_value(view, 0, out);
-        if (step == Step::MORE && !_held) [[unlikely]]
+        if (_held)
+            return resume_held(view, out);
+
+        if (_state != State::FAULT) // A batch can retry a faulted reply and throw while rebuilding the error.
+            _state = State::READY;
+
+        // These RESP2 line types need neither a protocol nor a depth check at the top level.
+        const char type = view.data()[0];
+        if (type == type_id::SIMPLE_STRING || type == type_id::SIMPLE_ERROR || type == type_id::INTEGER) {
+            view.consume(1);
+            const Step step = type == type_id::SIMPLE_STRING  ? parse_simple_string(view, out)
+                              : type == type_id::SIMPLE_ERROR ? parse_simple_error(view, out)
+                                                              : parse_integer(view, out);
+            if (step == Step::MORE)
+                _state = State::PARSING_SIMPLE;
+            return step;
+        }
+
+        const Step step = parse_value(view, 0, out);
+        if (step == Step::MORE)
             hold_first(view);
         return step;
-    }
-
-    // A value nothing of which was decoded -- no aggregate opened, no payload owed: a line, or the few bytes of a
-    // boolean or a null --, continued by each read until it ends: decoded again from its first byte, as 3.3.0 did, its
-    // bytes costing less to decode again than the state a continuation keeps. From the second read on the line's CRLF
-    // is searched only in the bytes after where the read before stopped (_line_scan), and the line is decoded once it
-    // is found, its end known -- a byte is searched twice at most, as it arrives and once more by the read after the
-    // first (or, a read's last, by the next read).
-    template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] QB_NOINLINE Step
-    decode_again(ViewBuffer &view, Value &out) {
-        if (_line_scan != 0) [[unlikely]] { // a line an earlier read searched up to _line_scan: the bytes after it only
-            ViewBuffer unsearched(view.data());
-            unsearched.consume(_line_scan);
-            const auto crlf = unsearched.find_crlf();
-            if (!crlf) {
-                _line_scan = view.size() - 1;
-                return Step::MORE;
-            }
-            _line_end  = unsearched.position() + *crlf; // the decode below takes the line without searching it again
-            _line_scan = 0;
-        }
-        _again          = false;
-        _held           = false;
-        _state          = State::READY;
-        const Step step = parse_value(view, 0, out);
-        if (step == Step::MORE) [[unlikely]]
-            hold_again(view);
-        return step;
-    }
-
-    // decode_again() read the value from its first byte and it is still not ended. A line alone -- no aggregate opened,
-    // no payload owed (either notes where the next read resumes: _noted), a line's type byte -- stays to be decoded again,
-    // its search kept: where it resumes (its first byte), what was noted and where a line's end was found are what the
-    // end of the previous value left, what hold() would write. Any other -- a boolean's or a null's few bytes among
-    // them -- is held by hold().
-    void
-    hold_again(const ViewBuffer &view) noexcept {
-        const char type = view.data()[0];
-        if (_stack.empty() && _noted == NO_OFFSET && type != type_id::BOOLEAN && type != type_id::NULL_) {
-            _line_scan = view.size() - 1;
-            _state     = continued_by(type);
-            _held      = true;
-            _again     = true;
-            return;
-        }
-        hold(view, 0, 0);
-    }
-
-    // The held value, continued: decoded again from its first byte when nothing of it was decoded, else resumed where
-    // it was left. Small and out of line, both its calls are jumps: a read that decodes a value again does not pay
-    // resume_held()'s frame.
-    template <typename Abi = ParseResult<Value>>
-    [[nodiscard]] QB_NOINLINE Step
-    continue_held(ViewBuffer &view, Value &out) {
-        if (_again)
-            return decode_again(view, out);
-        return resume_held(view, out);
     }
 
     // The held value, continued: the value has_complete_value() decoded, or the owed bulk payload or the line not ended,
@@ -1048,7 +986,7 @@ private:
         std::optional<Value> done; // a value this call completed, for the innermost open aggregate
         if (_bulk_type != 0) {
             // Owed by count: nothing of the payload is read before all of it and its CRLF are buffered.
-            if (view.remaining() < _bulk_len + 2)
+            if (static_cast<int64_t>(view.remaining()) < _bulk_len + 2)
                 return Step::MORE;
             const bool alone = _stack.empty(); // the value itself: decoded where the caller wants it
             if (const Step step = parse_owed_payload(view, alone ? out : done.emplace()); step != Step::DONE) {
@@ -1060,17 +998,6 @@ private:
                 forget_partial_value();
                 return Step::DONE;
             }
-        } else if (const auto type = view.peek(); type && *type != type_id::BOOLEAN && *type != type_id::NULL_ && is_valid_type_prefix(*type)
-                                                  && !(_config.protocol_version == ProtocolVersion::RESP2 && is_resp3_type(*type))) {
-            // A line not ended: its CRLF is searched in bytes no call searched; a refused type byte waits for none.
-            ViewBuffer unsearched(view.data());
-            unsearched.consume(std::max(_resume + 1, _line_scan));
-            const auto crlf = unsearched.find_crlf();
-            if (!crlf) {
-                _line_scan = view.size() - 1;
-                return Step::MORE;
-            }
-            _line_end = unsearched.position() + *crlf; // the decode below takes the line without searching it again
         }
         while (!done || !_stack.empty()) {
             if (done) {
@@ -1106,21 +1033,29 @@ private:
         throw;
     }
 
-    // A line, up to its CRLF. The line a call found ended in bytes searched by earlier calls (_line_end) is taken as it
-    // was found, not searched again; any other is searched from its first byte. A line never starts at offset 0.
+    // The cursor starts just after the type. Search from the first untested CR candidate, retaining a
+    // trailing byte until its successor arrives. A probe can also leave the exact end for delivery.
     QB_GNU_ALWAYS_INLINE auto
     line_of(ViewBuffer &view) noexcept -> std::optional<std::string_view> {
-        if (view.position() <= _line_end) [[unlikely]]
-            return line_found_before(view);
-        return view.extract_line_view();
-    }
-
-    QB_NOINLINE QB_COLD auto
-    line_found_before(ViewBuffer &view) noexcept -> std::string_view {
-        const auto line = view.data().subspan(view.position(), _line_end - view.position());
-        view.consume(line.size() + 2);
-        _line_end = 0;
-        return std::string_view(line.data(), line.size());
+        const size_t start = view.position();
+        size_t       end   = _line_scan.end;
+        if (end == 0) {
+            // start can exceed next, e.g. if the previous read ended at the type byte.
+            // A miss must leave view at start so the aggregate can still note its child.
+            ViewBuffer suffix(view.data());
+            suffix.consume(std::max(start, _line_scan.next));
+            const auto crlf = suffix.find_crlf();
+            if (!crlf) {
+                _line_scan.next = view.size() - 1;
+                return std::nullopt;
+            }
+            end             = suffix.position() + *crlf;
+            _line_scan.next = 0;
+        } else {
+            _line_scan.end = 0;
+        }
+        view.consume(end + 2 - start);
+        return std::string_view(view.data().data() + start, end - start);
     }
 
     // An aggregate's child. Where it starts is noted when it is the innermost value found incomplete.
@@ -1165,8 +1100,7 @@ private:
         throw;
     }
 
-    // The capacity an aggregate kept between reads gets for the children it holds: the least power of two that holds
-    // them (none for none), so what it keeps follows the bytes that arrived, never the count it declared.
+    // Replacement request when discarding a speculative reservation on the first hold.
     static constexpr size_t
     kept_capacity(size_t children) noexcept {
         size_t capacity = children == 0 ? 0 : 1;
@@ -1175,10 +1109,8 @@ private:
         return capacity;
     }
 
-    // A frame takes an aggregate's children: the vector is moved, unless it is reserved for a declared count it is far
-    // from (more than twice what it holds); then the children move into one of kept_capacity(). A vector the library
-    // grew -- by doubling or by half -- holds more than half its capacity, and so does a kept one: a hold moves the
-    // vector, and replaces it at most once an aggregate, for at most the 2048 children a 4096 reserve leaves room for.
+    // Transfer the vector when its capacity is at most twice its size. Otherwise request the next
+    // power of two for the children actually received. A resumed frame never repeats this trim.
     template <typename Children>
     static void
     keep_children(Children &from, Children &into) {
@@ -1195,7 +1127,7 @@ private:
     QB_NOINLINE QB_COLD Step
     owe_payload(char type, int64_t len, size_t at) noexcept {
         _bulk_type = type;
-        _bulk_len  = static_cast<size_t>(len);
+        _bulk_len  = len;
         _noted     = at;
         return Step::MORE;
     }
@@ -1212,7 +1144,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_owed_payload(ViewBuffer &view, Value &out) {
-        const auto len = static_cast<int64_t>(_bulk_len);
+        const auto len = _bulk_len;
         if (_bulk_type == type_id::BULK_ERROR)
             return parse_bulk_error(len, view, out);
         if (_bulk_type == type_id::VERBATIM_STRING)
@@ -1220,19 +1152,13 @@ private:
         return parse_bulk_string(len, view, out);
     }
 
-    // The read that started a value left it incomplete. When nothing of it was decoded -- no aggregate opened, no
-    // payload owed --, the next read decodes it again (decode_again()): only what that and state() read is written,
-    // where a continuation would resume is not; any other is held by hold(). Its own function, out of line: the full
-    // hold's frame is not paid at every read that ends inside a short reply.
-    QB_NOINLINE void
+    // A partial child or bulk payload records its offset. A standalone line needs only its search cursor.
+    void
     hold_first(const ViewBuffer &view) noexcept {
-        if (_stack.empty() && _bulk_type == 0) [[likely]] {
+        if (_noted == NO_OFFSET)
             _state = continued_by(view.data()[0]);
-            _held  = true;
-            _again = true;
-            return;
-        }
-        hold(view, 0, 0);
+        else
+            hold(view, 0, 0);
     }
 
     // A value turned out incomplete: the aggregates its decode saved (from `open` on, innermost first) are put
@@ -1243,17 +1169,14 @@ private:
         std::reverse(_stack.begin() + static_cast<std::ptrdiff_t>(open), _stack.end());
         _resume    = _noted != NO_OFFSET ? _noted : fallback;
         _noted     = NO_OFFSET;
-        _line_scan = view.size() == 0 ? 0 : view.size() - 1; // a line at _resume was searched to the end
-        _line_end  = 0;
         if (_bulk_type != 0) {
             _state = State::PARSING_BULK;
-        } else if (_resume >= data.size()) { // the next byte continues an aggregate: a value's first byte is buffered
+        } else if (_resume >= data.size()) { // the next byte continues an aggregate: the next child has no buffered byte
             _state = State::PARSING_AGGREGATE;
         } else {
             _state = continued_by(data[_resume]);
         }
         _held  = true;
-        _again = false;
     }
 
     // What the next byte continues in a value of type byte `type` that is not ended: its length line, or its line.
@@ -1277,17 +1200,13 @@ private:
     /// The fewest bytes a value takes on the wire (`+\r\n`, `_\r\n`): the children a run of bytes can hold, at most.
     static constexpr size_t MIN_VALUE_BYTES = 3;
 
-    // Room in a kept aggregate's full vector for the child it takes, `owed` with it still to come: for the `fit` more
-    // children the bytes after it can hold too -- never for the declared count alone --, at most
-    // MAX_AGGREGATE_RESERVE of them, and at least twice what it holds, as the vector's own growth would give; never past
-    // the declared count. A reply whose header arrived alone so reserves once for what the next read brings.
+    // A resumed vector grows only when full. A slot holds one element or one key/value pair.
     template <typename Children>
     static void
     room_for(Children &children, size_t owed, size_t fit) {
         if (children.size() < children.capacity()) [[likely]]
             return;
-        const size_t by_bytes = std::min({owed, 1 + fit, MAX_AGGREGATE_RESERVE});
-        children.reserve(children.size() + std::max(by_bytes, std::min(children.size(), owed)));
+        children.reserve(detail::resumed_capacity(children.size(), owed, fit));
     }
 
     // Hands a decoded child to an open aggregate, `readable` bytes left after it to decode; true once the aggregate has
@@ -1333,81 +1252,84 @@ private:
         }
     }
 
-    // has_complete_value() on a line alone nothing of which was decoded -- a status, an error line, an integer: the
-    // question finds where the line ends (for an integer, that it is one) and keeps that, not a value; the call that
-    // hands it out decodes it once, its end known (decode_again(), line_found_before()). A line not ended is held as the
-    // decode holds it; an integer that is not one is left to the decode, whose error the question keeps.
     enum class Answer : unsigned char {
-        DECODE, ///< Not a line alone this answers: the decode answers.
-        NO,     ///< The line is not ended: held.
-        YES     ///< The line is whole: COMPLETE, decoded by the next parse() or parse_all().
+        DECODE, ///< A length-prefixed value or an unknown type needs the general decoder.
+        NO,     ///< Incomplete scalar.
+        YES     ///< A value or a protocol error is available.
     };
 
-    // Whether parse_integer() takes the line: at most 18 digits after a sign cannot overflow, so their digits tell.
-    static bool
-    is_integer(std::string_view line) noexcept {
-        const size_t sign = !line.empty() && (line[0] == '-' || line[0] == '+') ? 1 : 0;
-        if (line.size() == sign || line.size() - sign > 18) {
-            int64_t value = 0;
-            return parse_integer(line, value);
-        }
-        for (size_t i = sign; i < line.size(); ++i) {
-            if (line[i] < '0' || line[i] > '9')
-                return false;
-        }
-        return true;
-    }
-
-    Answer
-    answer_line(const ViewBuffer &whole) {
-        ViewBuffer view(whole.data());
-        const auto type = view.peek();
-        if (!type || (*type != type_id::SIMPLE_STRING && *type != type_id::SIMPLE_ERROR && *type != type_id::INTEGER))
-            return Answer::DECODE;
-        view.consume(1);
-        const auto line = view.extract_line_view();
-        if (!line) {
-            if (_again) { // decoded again by this read and not ended: held as decode_again() holds it
-                _again = false;
-                hold_again(view);
-            } else {
-                hold_first(view);
-            }
-            return Answer::NO;
-        }
-        if (*type == type_id::INTEGER && !is_integer(*line))
-            return Answer::DECODE;
-        _line_end = view.position() - 2;
-        _held     = true;
-        _again    = true;
-        _state    = State::COMPLETE;
-        return Answer::YES;
-    }
-
-    // A line alone an earlier read searched up to _line_scan, to be decoded again: the question searches only the bytes
-    // after it and keeps the end it finds, as answer_line() does; not ended, the search is kept as the decode keeps it.
-    QB_NOINLINE Answer
-    answer_held_line(ViewBuffer view) {
+    // A scalar probe in 3.3.0 allocates neither text nor a diagnostic. Check the framing and
+    // validate now, but defer those allocations to parse() or parse_all(). A saved end with
+    // READY denotes an invalid line. A second probe can return immediately in either state.
+    QB_GNU_ALWAYS_INLINE Answer
+    answer_line(ViewBuffer view) {
         const char type = view.data()[0];
-        if (type != type_id::SIMPLE_STRING && type != type_id::SIMPLE_ERROR && type != type_id::INTEGER)
-            return Answer::DECODE;
-        view.consume(std::max<size_t>(1, _line_scan));
-        const auto crlf = view.find_crlf();
-        if (!crlf) {
-            _line_scan = view.size() - 1;
+        if (type != type_id::SIMPLE_STRING && type != type_id::SIMPLE_ERROR && type != type_id::INTEGER) {
+            if (type != type_id::DOUBLE && type != type_id::BIG_NUMBER && type != type_id::BOOLEAN && type != type_id::NULL_)
+                return Answer::DECODE;
+            if (_config.protocol_version == ProtocolVersion::RESP2)
+                return Answer::YES; // Disallowed type. Delivery reports it at the type byte.
+
+            // Fixed-width scalars have no delimiter search. An invalid boolean is decidable
+            // as soon as its byte arrives. A wrong terminator needs both bytes.
+            if (type == type_id::BOOLEAN || type == type_id::NULL_) {
+                view.consume(1);
+                auto code = ParseErrorCode::OK;
+                if (type == type_id::BOOLEAN) {
+                    code = detail::boolean_byte(view);
+                    view.consume(1);
+                }
+                if (code == ParseErrorCode::OK)
+                    code = detail::fixed_terminator(view);
+                if (code == ParseErrorCode::INCOMPLETE_DATA) {
+                    _state = State::PARSING_SIMPLE;
+                    return Answer::NO;
+                }
+                _state = code == ParseErrorCode::OK ? State::COMPLETE : State::READY;
+                return Answer::YES;
+            }
+        }
+        // COMPLETE is handled at entry to has_complete_value(). An end here is
+        // therefore the end of a malformed number from a previous probe.
+        if (_line_scan.end != 0)
+            return Answer::YES;
+
+        view.consume(1);
+        const auto line = line_of(view);
+        if (!line) {
+            _state = State::PARSING_SIMPLE;
             return Answer::NO;
         }
-        const size_t end = view.position() + *crlf; // where the line's CR is
-        if (type == type_id::INTEGER && !is_integer(std::string_view(view.data().data() + 1, end - 1)))
-            return Answer::DECODE;
-        _line_end  = end;
-        _line_scan = 0;
-        _again     = true;
-        _state     = State::COMPLETE;
+
+        _line_scan.end = view.position() - 2;
+        _state         = State::COMPLETE;
+        if (type == type_id::INTEGER) {
+            int64_t value = 0;
+            if (parse_integer(*line, value))
+                _line_scan.integer = value;
+            else
+                _state = State::READY;
+        } else if (type == type_id::DOUBLE) {
+            // A Double is already an owning result. On conversion failure the
+            // original line is still needed for the error message.
+            double value = 0.0;
+            if (parse_double(*line, value)) {
+                _ready.emplace(value);
+                _ready_bytes   = view.position();
+                _held          = true;
+                _line_scan.end = 0;
+            } else {
+                _state = State::READY;
+            }
+        } else if (type == type_id::BIG_NUMBER) {
+            _line_scan.valid_big_number = detail::valid_big_number(*line);
+            if (!_line_scan.valid_big_number)
+                _state = State::READY;
+        }
         return Answer::YES;
     }
 
-    // The protocol error has_complete_value() found, kept for the next parse() or parse_all() to hand out.
+    // A diagnostic already built by the general decoder during a probe.
     bool
     keep_error() const noexcept {
         _error.emplace(std::move(*_failure));
@@ -1423,10 +1345,8 @@ private:
         _ready.reset();
         _error.reset();
         _held        = false;
-        _again       = false;
         _resume      = 0;
-        _line_scan   = 0;
-        _line_end    = 0;
+        _line_scan   = {};
         _noted       = NO_OFFSET;
         _bulk_type   = 0;
         _bulk_len    = 0;
@@ -1452,12 +1372,10 @@ public:
         , _failure(std::move(other._failure))
         , _ready_bytes(other._ready_bytes)
         , _line_scan(other._line_scan)
-        , _line_end(other._line_end)
         , _noted(other._noted)
         , _bulk_len(other._bulk_len)
         , _bulk_type(other._bulk_type)
-        , _held(other._held)
-        , _again(other._again) {
+        , _held(other._held) {
         other.forget_partial_value();
     }
 
@@ -1479,12 +1397,10 @@ public:
             _failure     = std::move(other._failure);
             _ready_bytes = other._ready_bytes;
             _line_scan   = other._line_scan;
-            _line_end    = other._line_end;
             _noted       = other._noted;
             _bulk_len    = other._bulk_len;
             _bulk_type   = other._bulk_type;
             _held        = other._held;
-            _again       = other._again;
             other.forget_partial_value();
         }
         return *this;
@@ -1505,21 +1421,105 @@ private:
     mutable std::optional<ParseError> _error;           ///< A protocol error it found, not handed out yet.
     mutable std::optional<ParseError> _failure;         ///< The protocol error a decode wrote, taken by the public call it ran in.
     mutable size_t                    _ready_bytes = 0; ///< Its bytes, from the first buffered byte.
-    mutable size_t                    _line_scan   = 0; ///< The line at _resume holds no CRLF before this offset.
-    mutable size_t                    _line_end    = 0; ///< Where that line's CRLF was found; 0 if it was not.
+    mutable detail::LineScan          _line_scan;
     mutable size_t                    _noted       = NO_OFFSET;
-    mutable size_t                    _bulk_len    = 0;
-    mutable char                      _bulk_type   = 0;     ///< The type byte of a bulk payload owed; 0 if none.
-    mutable bool                      _held        = false; ///< Part of a value is held, or a whole one (COMPLETE).
-    mutable bool                      _again       = false; ///< Nothing of the held value decoded: decode_again() next.
+    mutable int64_t                   _bulk_len    = 0;
+    mutable char                      _bulk_type   = 0;     ///< The type byte of a bulk payload owed, or zero.
+    mutable bool                      _held        = false; ///< Resume a stack, payload, cached Value or diagnostic.
 };
+
+namespace detail {
+/// Shared by the scalar probe and the consuming decoder. Only the decoder builds a diagnostic.
+[[nodiscard]] inline ParseErrorCode
+boolean_byte(const ViewBuffer &view) noexcept {
+    const auto byte = view.peek();
+    if (!byte)
+        return ParseErrorCode::INCOMPLETE_DATA;
+    if (*byte != 't' && *byte != 'f')
+        return ParseErrorCode::INVALID_BOOLEAN;
+    return ParseErrorCode::OK;
+}
+
+/// A lone wrong byte still needs a successor. This is the error position in 3.3.0.
+[[nodiscard]] inline ParseErrorCode
+fixed_terminator(const ViewBuffer &view) noexcept {
+    if (view.remaining() < 2)
+        return ParseErrorCode::INCOMPLETE_DATA;
+    if (*view.peek() != '\r' || *view.peek(1) != '\n')
+        return ParseErrorCode::PROTOCOL_ERROR;
+    return ParseErrorCode::OK;
+}
+
+/// The sign alone is accepted, as in 3.3.0. Preserve that distinction from an empty line.
+[[nodiscard]] inline bool
+valid_big_number(std::string_view line) noexcept {
+    if (line.empty())
+        return false;
+    if (line.front() == '-' || line.front() == '+')
+        line.remove_prefix(1);
+    return std::all_of(line.begin(), line.end(), [](unsigned char digit) { return std::isdigit(digit) != 0; });
+}
+
+/// Compare in the signed wire domain. A larger configured limit accepts every nonnegative int64_t.
+/// For a bulk, room excludes the preceding reply bytes and the trailing CRLF.
+template <typename Size>
+[[nodiscard]] constexpr std::optional<Size>
+checked_size(int64_t length, size_t limit, int64_t room) noexcept {
+    // A user limit can exceed INT64_MAX. Clamp that limit before comparing the declaration.
+    const auto bound = static_cast<int64_t>(std::min<uint64_t>(static_cast<uint64_t>(limit), std::numeric_limits<int64_t>::max()));
+    if (length < 0 || length > bound || length > room)
+        return std::nullopt;
+
+    // A destination with at least 63 value bits holds every nonnegative wire length.
+    if constexpr (std::numeric_limits<Size>::digits < std::numeric_limits<int64_t>::digits) {
+        if (length > static_cast<int64_t>(std::numeric_limits<Size>::max()))
+            return std::nullopt;
+    }
+    return static_cast<Size>(length);
+}
+
+/// The payload offset is within this reply, bounded by the input buffer.
+[[nodiscard]] constexpr std::optional<size_t>
+bulk_payload_size(int64_t length, size_t limit, size_t at) noexcept {
+    const int64_t room = static_cast<int64_t>(InputBuffer::MAX_CAPACITY - 1) - static_cast<int64_t>(at) - 2;
+    return checked_size(length, limit, room);
+}
+
+/// Explicit reserve for a full resumed vector. The estimate includes the child just decoded.
+/// The geometric term may add more than 4096 slots. Both terms stop at the declared count.
+[[nodiscard]] constexpr size_t
+resumed_capacity(size_t size, size_t owed, size_t fit) noexcept {
+    // fit counts additional minimum-width children in the remaining input. This
+    // can include data from later replies. The estimate is bounded independently
+    // of the request to double the size.
+    const size_t estimate = std::min(1 + fit, MAX_AGGREGATE_RESERVE);
+    const size_t added    = std::min(owed, std::max(size, estimate));
+    return size + added;
+}
+} // namespace detail
 
 // ============================================================================
 // Simple non-streaming parser for complete data
 // ============================================================================
 
 /**
- * @brief One-shot parse of complete RESP data
+ * @brief Decode the first reply in a single input.
+ *
+ * The same length, depth and protocol checks apply as in the streaming decoder.
+ * A nonnegative declaration must fit the configured limit, the available reply space
+ * for a bulk and the destination size type before conversion. An unfinished reply
+ * returns INCOMPLETE_DATA even in strict mode.
+ *
+ * In permissive mode trailing bytes are ignored. In strict mode a second reply
+ * or even one trailing byte is a protocol error. Use @ref RespParser when a read
+ * may contain several replies or when more bytes can arrive later.
+ *
+ * @code
+ * ParserConfig options;
+ * options.strict_mode = true;
+ * auto reply = parse(":7\r\n", options);
+ * @endcode
+ *
  * @param data Complete RESP wire data
  * @param config Parser configuration (optional); `strict_mode` refuses bytes after the value
  * @return Parsed Value or ParseError
@@ -1529,7 +1529,7 @@ template <typename Abi = ParseResult<Value>>
 parse(std::string_view data, const ParserConfig &config = {}) {
     RespParser parser(config);
     if (!parser.feed(data)) {
-        return make_parse_error(ParseErrorCode::BUFFER_OVERFLOW);
+        return detail::error_without_message(ParseErrorCode::BUFFER_OVERFLOW);
     }
     if (!config.strict_mode) [[likely]] {
         return parser.parse(); // constructed in place, as the permissive default always was

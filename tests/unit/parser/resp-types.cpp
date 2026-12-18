@@ -36,6 +36,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 
 #include <qbm/redis/parser/types.h>
 
@@ -44,6 +45,17 @@ using namespace qb::redis::parser;
 // ============================================================================
 // Value conversion helpers (to_integer / to_double / to_string / size / ...)
 // ============================================================================
+
+// In 3.3.0 this specialization has a unique address even without a target type.
+TEST(ParseErrorTest, SpecializedAddressKeepsTheTwoArgumentSignature) {
+    auto make      = &make_parse_error<>;
+    using Function = qb::unexpected<ParseError> (*)(ParseErrorCode, std::string_view);
+    static_assert(std::is_same_v<decltype(make), Function>);
+    auto error = make(ParseErrorCode::INVALID_TYPE, "bad");
+    EXPECT_EQ(error.error().code(), ParseErrorCode::INVALID_TYPE);
+    EXPECT_EQ(error.error().message(), "bad");
+    EXPECT_TRUE(make_parse_error(ParseErrorCode::INCOMPLETE_DATA).error().message().empty());
+}
 
 class ValueConversionTest : public ::testing::Test {};
 
