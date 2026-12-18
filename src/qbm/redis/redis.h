@@ -4871,14 +4871,19 @@ inline constexpr char const *node_scheme<Redis<qb::io::transport::stcp>> = "redi
  *          starts its connection; commands sent to it meanwhile are held until it is ready. A node whose client
  *          went down (a refused handshake, a lost link with no reconnection armed) is connected again the next
  *          time it is asked for. The pool owns its clients, on the thread that made them; the clients die with
- *          it, and a view that resolves through a pool gone resolves nothing.
+ *          it, and a view that resolves through a pool gone resolves nothing. Its destructor disconnects each node,
+ *          so what was in flight on one fails there, inside the destructor: a callback or a hook that runs then and
+ *          asks the pool for a node is refused -- `get()` returns nullptr from the destructor's first step to its
+ *          last --, where it made a node, or connected one again, in the table the destructor was walking.
  */
 template <typename Client>
 class node_pool {
-    std::function<void(Client &)>                           _configure;
-    qb::duration                                            _connect_timeout;
-    qb::unordered_map<std::string, std::unique_ptr<Client>> _nodes;
+    std::function<void(Client &)> _configure;
+    qb::duration                  _connect_timeout;
+    /// Cleared when the destructor begins. Declared before the nodes, so that it outlives them: what a node's client
+    /// owns and destroys with it reads it still.
     std::shared_ptr<bool>                                   _alive = std::make_shared<bool>(true);
+    qb::unordered_map<std::string, std::unique_ptr<Client>> _nodes;
 
     [[nodiscard]] static std::string
     key_(std::string const &host, std::uint16_t const port) {
@@ -4909,10 +4914,12 @@ public:
 
     /**
      * @brief The client of the node at @p host : @p port -- created, configured and connecting on first use,
-     *        connected again when it went down
+     *        connected again when it went down; nullptr once the pool is being destroyed
      */
     [[nodiscard]] Client *
     get(std::string const &host, std::uint16_t const port) {
+        if (!*_alive)
+            return nullptr; // the pool is going: no node is made, none connected again, as its resolver answers
         const auto key = key_(host, port);
         auto       it  = _nodes.find(key);
         if (it == _nodes.end()) {

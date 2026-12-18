@@ -547,7 +547,9 @@ and its liveness token: never keep it past the client, nor past the pool it reso
 A command redirected to another node is still the seed's: `await()` waits for it and `pending_reply_count()` counts
 it. When the seed is destroyed with it in flight, the outcome is dropped, never called, as a destroyed client drops
 its own pending replies; when the pool is destroyed instead, its node clients are disconnected first, so the command
-fails with `"disconnected"` rather than vanishing. A node pool is not thread-safe and keeps the clients it created for
+fails with `"disconnected"` rather than vanishing. That failure is delivered inside the pool's destructor: a callback
+or a hook that runs there and asks the pool for a node gets none -- `get()` returns `nullptr` once the pool is being
+destroyed, as its resolver resolves nothing. A node pool is not thread-safe and keeps the clients it created for
 its lifetime: one pool per client, on that client's thread.
 
 <!-- src: qbm/redis/src/qbm/redis/redis.h:269-273 (redirect_policy), :3003-3018 (following_redirects), :4561-4791 (the view), :4855-4927 (node_pool); qbm/redis/tests/system/connection/cluster-redirects.cpp -->
