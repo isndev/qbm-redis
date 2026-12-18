@@ -168,9 +168,9 @@ All notable changes to the qbm-redis module are documented here. The format is b
   payload's declared length, how far a line was searched for its CRLF -- and `parse()` and `parse_all()` decode only
   the bytes a read brings: each element is built once, and a read costs in proportion to the bytes it brings, but the
   read that ends a reply in error, which frees what was built. A reply nothing of which was decoded -- a line alone,
-  as a status or an integer -- is decoded again from its first byte by the read after the first, once, as 3.3.0 did
-  at every read: its bytes cost less to search again than the state a continuation keeps, and a byte is searched
-  twice at most. What a reply holds between reads follows the bytes that arrived, not the counts they declare. An
+  as a status or an integer -- is decoded again from its first byte by each read until it ends, as 3.3.0 did, the
+  bytes an earlier read searched excepted from the second read on: its bytes cost less to search again than the state
+  a continuation keeps, and a byte is searched twice at most. What a reply holds between reads follows the bytes that arrived, not the counts they declare. An
   aggregate a read continues takes room, when its children's vector is full, for the children that read's bytes can
   hold -- at most `MAX_AGGREGATE_RESERVE` more, at least twice what it holds, never past the count it declared nor for
   that count alone --: a reply whose header arrives alone allocates what it allocates whole in one read, and the

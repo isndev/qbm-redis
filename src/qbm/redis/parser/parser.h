@@ -7,9 +7,9 @@
  * objects. Data is appended with @ref qb::redis::parser::RespParser::feed and
  * decoded with @ref qb::redis::parser::RespParser::parse (one value) or @ref
  * qb::redis::parser::RespParser::parse_all (every buffered value). A value that arrives in several reads stays buffered
- * until it is whole, what is decoded of it is kept, and each read decodes only the bytes that follow -- but the read
- * after the first, which decodes again a value nothing of which was decoded (a line alone), once: a byte is searched
- * twice at most. Also provides @ref qb::redis::parser::ParserConfig (limits and
+ * until it is whole, what is decoded of it is kept, and each read decodes only the bytes that follow -- but a value
+ * nothing of which was decoded (a line alone), which each read decodes again until it ends, the bytes an earlier read
+ * searched excepted: a byte is searched twice at most. Also provides @ref qb::redis::parser::ParserConfig (limits and
  * protocol selection) and the one-shot convenience entry point @ref
  * qb::redis::parser::parse.
  *
@@ -91,8 +91,8 @@ enum class State {
  * Append bytes with @ref feed(), then decode buffered values with @ref parse() (a single value) or @ref parse_all()
  * (every complete value). A value still incomplete is resumed: the aggregates it opened keep their elements, a bulk
  * payload waits for its declared length, and a line is searched for its CRLF in new bytes only. A value nothing of
- * which was decoded -- a line alone, as a status or an integer reply -- is decoded again from its first byte by the
- * next read, once, as 3.3.0 did at every read: a byte is searched twice at most.
+ * which was decoded -- a line alone, as a status or an integer reply -- is decoded again from its first byte by each
+ * read until it ends, as 3.3.0 did, the bytes an earlier read searched excepted: a byte is searched twice at most.
  * A fatal protocol error faults the parser (see @ref has_error) so the connection can be torn down rather than
  * spinning on corrupt input. Each @ref Value owns copies of the bytes it decodes.
  */
@@ -274,7 +274,10 @@ public:
 
         auto      &self = const_cast<RespParser &>(*this);
         ViewBuffer view(_buffer.readable_span());
-        if (!_held || _again) { // nothing of a value decoded: a line alone is answered by where it ends
+        if (_held && _again && _line_scan != 0) [[unlikely]] { // a line alone an earlier read searched: by its end too
+            if (const Answer answer = self.answer_held_line(view); answer != Answer::DECODE)
+                return answer == Answer::YES;
+        } else if (!_held || _again) { // nothing of the value decoded: a line alone is answered by where it ends
             if (const Answer answer = self.answer_line(view); answer != Answer::DECODE)
                 return answer == Answer::YES;
         }
@@ -961,27 +964,68 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     resume_value(ViewBuffer &view, Value &out) {
-        const Step step = _held ? resume_held(view, out) : parse_value(view, 0, out);
+        const Step step = _held ? continue_held(view, out) : parse_value(view, 0, out);
         if (step == Step::MORE && !_held) [[unlikely]]
-            hold(view, 0, 0, true);
+            hold_first(view);
         return step;
     }
 
     // A value nothing of which was decoded -- no aggregate opened, no payload owed: a line, or the few bytes of a
-    // boolean or a null --, continued by the read after the one that left it: decoded again from its first byte, as
-    // 3.3.0 did, its bytes costing less to search again than the state a continuation keeps. Once only: still
-    // incomplete, it is held as any other value is, and the next reads search only the bytes they bring -- a byte is
-    // searched twice at most.
+    // boolean or a null --, continued by each read until it ends: decoded again from its first byte, as 3.3.0 did, its
+    // bytes costing less to decode again than the state a continuation keeps. From the second read on the line's CRLF
+    // is searched only in the bytes after where the read before stopped (_line_scan), and the line is decoded once it
+    // is found, its end known -- a byte is searched twice at most, as it arrives and once more by the read after the
+    // first (or, a read's last, by the next read).
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] QB_NOINLINE Step
     decode_again(ViewBuffer &view, Value &out) {
+        if (_line_scan != 0) [[unlikely]] { // a line an earlier read searched up to _line_scan: the bytes after it only
+            ViewBuffer unsearched(view.data());
+            unsearched.consume(_line_scan);
+            const auto crlf = unsearched.find_crlf();
+            if (!crlf) {
+                _line_scan = view.size() - 1;
+                return Step::MORE;
+            }
+            _line_end  = unsearched.position() + *crlf; // the decode below takes the line without searching it again
+            _line_scan = 0;
+        }
         _again          = false;
         _held           = false;
         _state          = State::READY;
         const Step step = parse_value(view, 0, out);
-        if (step == Step::MORE)
-            hold(view, 0, 0);
+        if (step == Step::MORE) [[unlikely]]
+            hold_again(view);
         return step;
+    }
+
+    // decode_again() read the value from its first byte and it is still not ended. A line alone -- no aggregate opened,
+    // no payload owed (either notes where the next read resumes: _noted), a line's type byte -- stays to be decoded again,
+    // its search kept: where it resumes (its first byte), what was noted and where a line's end was found are what the
+    // end of the previous value left, what hold() would write. Any other -- a boolean's or a null's few bytes among
+    // them -- is held by hold().
+    void
+    hold_again(const ViewBuffer &view) noexcept {
+        const char type = view.data()[0];
+        if (_stack.empty() && _noted == NO_OFFSET && type != type_id::BOOLEAN && type != type_id::NULL_) {
+            _line_scan = view.size() - 1;
+            _state     = continued_by(type);
+            _held      = true;
+            _again     = true;
+            return;
+        }
+        hold(view, 0, 0);
+    }
+
+    // The held value, continued: decoded again from its first byte when nothing of it was decoded, else resumed where
+    // it was left. Small and out of line, both its calls are jumps: a read that decodes a value again does not pay
+    // resume_held()'s frame.
+    template <typename Abi = ParseResult<Value>>
+    [[nodiscard]] QB_NOINLINE Step
+    continue_held(ViewBuffer &view, Value &out) {
+        if (_again)
+            return decode_again(view, out);
+        return resume_held(view, out);
     }
 
     // The held value, continued: the value has_complete_value() decoded, or the owed bulk payload or the line not ended,
@@ -989,8 +1033,6 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] QB_NOINLINE auto
     resume_held(ViewBuffer &view, Value &out) -> Step try {
-        if (_again) // nothing of the held value decoded: decoded again from its first byte, once
-            return decode_again(view, out);
         if (_error) [[unlikely]] { // the protocol error has_complete_value() found: handed out, not decoded again
             _failure.emplace(std::move(*_error));
             forget_partial_value();
@@ -1178,19 +1220,26 @@ private:
         return parse_bulk_string(len, view, out);
     }
 
-    // A value turned out incomplete: the aggregates its decode saved (from `open` on, innermost first) are put
-    // outermost first, and where and what the next call continues is noted. It allocates nothing. `again`: a value
-    // the read that started it left incomplete, decoded again by the next read when nothing of it was decoded -- then
-    // only what decode_again() and state() read is written: where a continuation would resume is not.
-    void
-    hold(const ViewBuffer &view, size_t open, size_t fallback, bool again = false) noexcept {
-        const auto data = view.data();
-        if (again && _stack.empty() && _bulk_type == 0 && !data.empty()) { // nothing decoded: decode_again() next
-            _state = continued_by(data[0]);
+    // The read that started a value left it incomplete. When nothing of it was decoded -- no aggregate opened, no
+    // payload owed --, the next read decodes it again (decode_again()): only what that and state() read is written,
+    // where a continuation would resume is not; any other is held by hold(). Its own function, out of line: the full
+    // hold's frame is not paid at every read that ends inside a short reply.
+    QB_NOINLINE void
+    hold_first(const ViewBuffer &view) noexcept {
+        if (_stack.empty() && _bulk_type == 0) [[likely]] {
+            _state = continued_by(view.data()[0]);
             _held  = true;
             _again = true;
             return;
         }
+        hold(view, 0, 0);
+    }
+
+    // A value turned out incomplete: the aggregates its decode saved (from `open` on, innermost first) are put
+    // outermost first, and where and what the next call continues is noted. It allocates nothing.
+    void
+    hold(const ViewBuffer &view, size_t open, size_t fallback) noexcept {
+        const auto data = view.data();
         std::reverse(_stack.begin() + static_cast<std::ptrdiff_t>(open), _stack.end());
         _resume    = _noted != NO_OFFSET ? _noted : fallback;
         _noted     = NO_OFFSET;
@@ -1318,12 +1367,11 @@ private:
         view.consume(1);
         const auto line = view.extract_line_view();
         if (!line) {
-            if (_again) { // decoded again by this read and not ended: held as any value is (decode_again())
+            if (_again) { // decoded again by this read and not ended: held as decode_again() holds it
                 _again = false;
-                _held  = false;
-                hold(view, 0, 0);
+                hold_again(view);
             } else {
-                hold(view, 0, 0, true);
+                hold_first(view);
             }
             return Answer::NO;
         }
@@ -1333,6 +1381,29 @@ private:
         _held     = true;
         _again    = true;
         _state    = State::COMPLETE;
+        return Answer::YES;
+    }
+
+    // A line alone an earlier read searched up to _line_scan, to be decoded again: the question searches only the bytes
+    // after it and keeps the end it finds, as answer_line() does; not ended, the search is kept as the decode keeps it.
+    QB_NOINLINE Answer
+    answer_held_line(ViewBuffer view) {
+        const char type = view.data()[0];
+        if (type != type_id::SIMPLE_STRING && type != type_id::SIMPLE_ERROR && type != type_id::INTEGER)
+            return Answer::DECODE;
+        view.consume(std::max<size_t>(1, _line_scan));
+        const auto crlf = view.find_crlf();
+        if (!crlf) {
+            _line_scan = view.size() - 1;
+            return Answer::NO;
+        }
+        const size_t end = view.position() + *crlf; // where the line's CR is
+        if (type == type_id::INTEGER && !is_integer(std::string_view(view.data().data() + 1, end - 1)))
+            return Answer::DECODE;
+        _line_end  = end;
+        _line_scan = 0;
+        _again     = true;
+        _state     = State::COMPLETE;
         return Answer::YES;
     }
 

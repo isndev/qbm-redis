@@ -669,21 +669,24 @@ TEST(BytesAReadDecoded, ALineAloneIsSearchedTwiceAtMost) {
 
 // A line alone has_complete_value() found the end of is decoded up to that end: the call that hands it out does not
 // search it again. A CRLF written into the line between the question and parse() -- which a second search would end
-// it at -- is taken as the line's bytes. A status and an error line, whole and cut in two reads.
+// it at -- is taken as the line's bytes. A status and an error line, whole, cut in two reads and in three (the
+// question asked at each, the CRLF written past where the second read's search stopped).
 TEST(BytesAReadDecoded, ALineTheQuestionEndedIsNotSearchedAgain) {
     for (const std::string wire : {"+abcdefgh\r\n", "-ERR abcdefgh\r\n"}) {
-        for (const std::size_t first : {wire.size(), std::size_t{4}}) {
-            SCOPED_TRACE(wire.substr(0, wire.size() - 2) + (first == wire.size() ? " whole" : " cut"));
-            RespParser parser;
-            ASSERT_TRUE(parser.feed(std::string_view(wire).substr(0, first)));
-            if (first < wire.size()) {
+        for (const std::vector<std::size_t> &cuts : {std::vector<std::size_t>{}, {4}, {4, 7}}) {
+            SCOPED_TRACE(wire.substr(0, wire.size() - 2) + " in " + std::to_string(cuts.size() + 1) + " read(s)");
+            RespParser  parser;
+            std::size_t fed = 0;
+            for (const std::size_t cut : cuts) {
+                ASSERT_TRUE(parser.feed(std::string_view(wire).substr(fed, cut - fed)));
+                fed = cut;
                 ASSERT_FALSE(parser.has_complete_value());
-                ASSERT_TRUE(parser.feed(std::string_view(wire).substr(first)));
             }
+            ASSERT_TRUE(parser.feed(std::string_view(wire).substr(fed)));
             ASSERT_TRUE(parser.has_complete_value());
             std::string held = wire;
-            overwrite_held_bytes(parser, 5, "\r\n");
-            held.replace(5, 2, "\r\n");
+            overwrite_held_bytes(parser, 7, "\r\n");
+            held.replace(7, 2, "\r\n");
             const auto value = parser.parse();
             ASSERT_TRUE(value.has_value()) << "the line was searched again and ended at the written CRLF";
             const std::string line     = held.substr(1, held.size() - 3); // the line as the parser held it
