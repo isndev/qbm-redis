@@ -75,8 +75,10 @@ initial_capacity(size_t requested, size_t limit) noexcept {
  * behind the unread bytes, and when an append finds the buffer empty over storage larger than its floor -- the
  * capacity asked of the constructor, at least @ref DEFAULT_CAPACITY --, on a measure of the most the buffer held that
  * loses an eighth at each decision: a storage whose measure is at most an eighth of it is replaced by twice the
- * measure, at least the floor. No replacement takes the storage below the floor; a storage grown for a reply stays
- * through ten decisions without it, and a need that stays low brings it down in steps.
+ * measure, at least the floor: the storage is brought down to the floor, never below. A storage that starts below the
+ * floor -- a smaller capacity asked of the constructor, a moved-from buffer's none -- grows as its appends need, as any
+ * other. A storage grown for a reply stays through ten decisions without it, and a need that stays low brings it down
+ * in steps.
  * Nothing else allocates or frees storage: @ref consume, @ref reset and @ref compact move cursors and bytes only. One
  * byte of the storage stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span
  * stays valid until the next append, or @ref compact of a buffer that holds bytes.
@@ -101,8 +103,8 @@ public:
     /**
      * @brief Construct a buffer with the given initial storage capacity.
      * @param initial_capacity Number of bytes the storage starts with (defaults to @ref DEFAULT_CAPACITY), at least
-     *                         one and at most @ref MAX_CAPACITY. With the default, it is the floor: no replacement
-     *                         takes the storage below the larger of the two.
+     *                         one and at most @ref MAX_CAPACITY. The floor is the larger of it and the default: a
+     *                         storage brought down stops there; one that starts below it grows as its appends need.
      */
     explicit InputBuffer(size_t initial_capacity = DEFAULT_CAPACITY)
         : _capacity(detail::initial_capacity(initial_capacity, MAX_CAPACITY))
@@ -389,7 +391,7 @@ private:
     size_t                  _read_pos;
     size_t                  _write_pos;
     size_t                  _held_most; ///< The measure: the most the buffer held, decayed at each make_room().
-    size_t                  _floor;     ///< No replacement goes below it: the constructor's capacity, at least the default.
+    size_t                  _floor;     ///< A storage brought down stops there: the asked capacity, at least the default.
 };
 
 // ============================================================================
