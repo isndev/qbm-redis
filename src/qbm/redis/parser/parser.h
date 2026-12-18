@@ -507,7 +507,7 @@ private:
     [[nodiscard]] Step
     parse_integer(ViewBuffer &view, Value &out) {
         const bool probed   = _line_scan.end != 0;
-        auto line_opt = line_of(view);
+        auto       line_opt = line_of(view);
         if (!line_opt) {
             return Step::MORE;
         }
@@ -531,7 +531,7 @@ private:
     [[nodiscard]] Step
     parse_double(ViewBuffer &view, Value &out) {
         const bool invalid  = _line_scan.end != 0; // A successful probe stores the Double in _ready.
-        auto line_opt = line_of(view);
+        auto       line_opt = line_of(view);
         if (!line_opt) {
             return Step::MORE;
         }
@@ -1167,8 +1167,8 @@ private:
     hold(const ViewBuffer &view, size_t open, size_t fallback) noexcept {
         const auto data = view.data();
         std::reverse(_stack.begin() + static_cast<std::ptrdiff_t>(open), _stack.end());
-        _resume    = _noted != NO_OFFSET ? _noted : fallback;
-        _noted     = NO_OFFSET;
+        _resume = _noted != NO_OFFSET ? _noted : fallback;
+        _noted  = NO_OFFSET;
         if (_bulk_type != 0) {
             _state = State::PARSING_BULK;
         } else if (_resume >= data.size()) { // the next byte continues an aggregate: the next child has no buffered byte
@@ -1176,7 +1176,7 @@ private:
         } else {
             _state = continued_by(data[_resume]);
         }
-        _held  = true;
+        _held = true;
     }
 
     // What the next byte continues in a value of type byte `type` that is not ended: its length line, or its line.
@@ -1422,10 +1422,10 @@ private:
     mutable std::optional<ParseError> _failure;         ///< The protocol error a decode wrote, taken by the public call it ran in.
     mutable size_t                    _ready_bytes = 0; ///< Its bytes, from the first buffered byte.
     mutable detail::LineScan          _line_scan;
-    mutable size_t                    _noted       = NO_OFFSET;
-    mutable int64_t                   _bulk_len    = 0;
-    mutable char                      _bulk_type   = 0;     ///< The type byte of a bulk payload owed, or zero.
-    mutable bool                      _held        = false; ///< Resume a stack, payload, cached Value or diagnostic.
+    mutable size_t                    _noted     = NO_OFFSET;
+    mutable int64_t                   _bulk_len  = 0;
+    mutable char                      _bulk_type = 0;     ///< The type byte of a bulk payload owed, or zero.
+    mutable bool                      _held      = false; ///< Resume a stack, payload, cached Value or diagnostic.
 };
 
 namespace detail {
