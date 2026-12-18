@@ -51,7 +51,9 @@ All notable changes to the qbm-redis module are documented here. The format is b
   it reads a bracketed IPv6 host inside its brackets and refuses a host made only of colons. A command the view sends
   to another node is the seed's until it ends, however it ends: `await()` waits for it and `pending_reply_count()`
   counts it, once, a redirection back to the seed itself included; a destroyed seed drops it, as it drops its own
-  queue; a destroyed pool disconnects its nodes first, and a command in flight on one fails `"disconnected"`; a node
+  queue; a destroyed pool disconnects its nodes first, and a command in flight on one fails `"disconnected"`, inside
+  the pool's destructor -- where a callback or a hook that asks the pool for a node is refused: `get()` returns
+  `nullptr` once the pool is being destroyed, and neither makes a node's client nor connects one again; a node
   client of one's own resolver destroyed with a command on it ends the seed's hold with that command. A resolver that
   throws hands the redirection to the caller. "Inside MULTI" is read from what was submitted: a command pipelined
   behind a `multi()` not yet answered reaches the caller unfollowed, and so does a redirection to a client with a

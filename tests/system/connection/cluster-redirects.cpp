@@ -32,7 +32,9 @@
  *   - the redirections are bounded: past max_redirects the last MOVED reaches the caller;
  *   - an empty host is the answering node's host; a `?` host, a resolver that has no node, an ordinary error, a
  *     failure without an answer and a command inside MULTI are the caller's, unchanged, and contact no other node;
- *   - the coroutine form follows the same way.
+ *   - the coroutine form follows the same way;
+ *   - a pool being destroyed hands out no node: a callback or a hook its destructor runs, and what a node's hook owns
+ *     as it dies with the node, are refused -- no client is made, none connected again.
  */
 
 #include <gtest/gtest.h>
@@ -174,6 +176,29 @@ struct Outcomes {
         return [this](qb::redis::Reply<qb::redis::status> &&r) {
             seen.push_back(r.ok() ? std::string{"ok"} : "error:" + r.error());
         };
+    }
+};
+
+/// What a node's hook owns, destroyed with the hook -- with the node's client, when the pool's nodes die: it asks the
+/// pool for a node at its own end.
+struct AsksAtItsEnd {
+    Nodes       **pool;
+    std::uint16_t port;
+    int          *asked;
+    int          *refused;
+
+    AsksAtItsEnd(Nodes **from, std::uint16_t node, int *count, int *count_refused)
+        : pool(from)
+        , port(node)
+        , asked(count)
+        , refused(count_refused) {}
+    AsksAtItsEnd(AsksAtItsEnd const &)            = delete; // one object, one end
+    AsksAtItsEnd &operator=(AsksAtItsEnd const &) = delete;
+    ~AsksAtItsEnd() {
+        if (*pool == nullptr)
+            return;
+        ++*asked;
+        *refused += (*pool)->get("127.0.0.1", port) == nullptr ? 1 : 0;
     }
 };
 
@@ -485,6 +510,90 @@ TEST_F(ClusterRedirects, ANodePoolGoneWithAHopInFlightFailsIt) {
     ASSERT_TRUE(run_until([&] { return !out.seen.empty(); })) << "it vanished with the node's client before";
     EXPECT_EQ(out.seen, (std::vector<std::string>{"error:disconnected"}));
     EXPECT_EQ(client.pending_reply_count(), 0u);
+}
+
+// The pool's destructor disconnects its nodes, and what is in flight on one fails there, inside the destructor: the
+// callback of that command asks the pool for a node. It is refused, as a view's resolver is: the pool made the node's
+// client, or connected again the node it was disconnecting, in the table its destructor was walking.
+TEST_F(ClusterRedirects, ACallbackThePoolsDestructorRunsIsRefusedANode) {
+    FakeNode a, b, c;
+    Client   client{a.uri()};
+    auto     pa = connect(client, a);
+    ASSERT_TRUE(pa);
+    auto                     nodes = std::make_unique<Nodes>();
+    Nodes                   *pool  = nodes.get();
+    std::vector<std::string> seen;
+    int                      asked = 0, refused = 0;
+
+    client.following_redirects(*nodes).get(
+        [&](qb::redis::Reply<std::optional<std::string>> &&r) {
+            seen.push_back(r.ok() ? std::string{"ok"} : "error:" + r.error());
+            if (pool == nullptr)
+                return;
+            asked += 2;
+            refused += pool->get("127.0.0.1", c.port) == nullptr ? 1 : 0; // a node the pool does not have
+            refused += pool->get("127.0.0.1", b.port) == nullptr ? 1 : 0; // the node it is disconnecting
+        },
+        "k");
+    EXPECT_EQ(pa->expect(1).size(), 1u);
+    pa->send("-MOVED 3999 " + b.endpoint() + "\r\n");
+    auto pb = b.accept();
+    ASSERT_TRUE(pb);
+    EXPECT_EQ(pb->expect(1).size(), 1u);
+    nodes.reset(); // the GET in flight on b fails inside the pool's destructor
+    pool = nullptr;
+    EXPECT_EQ(seen, (std::vector<std::string>{"error:disconnected"}));
+    ASSERT_EQ(asked, 2) << "the callback did not run inside the pool's destructor: the case proves nothing";
+    EXPECT_EQ(refused, 2) << "a pool being destroyed handed out a node";
+}
+
+// The same from a hook the pool's `configure` set on its nodes: on_down runs inside the destructor too.
+TEST_F(ClusterRedirects, AHookThePoolsDestructorRunsIsRefusedANode) {
+    FakeNode b, c;
+    Nodes   *pool  = nullptr;
+    int      downs = 0, refused = 0;
+    auto     nodes = std::make_unique<Nodes>([&](Client &node) {
+        node.on_down([&](qb::io::down_reason) {
+            ++downs;
+            if (pool != nullptr)
+                refused += pool->get("127.0.0.1", c.port) == nullptr ? 1 : 0;
+        });
+    });
+    pool           = nodes.get();
+    Client *node   = nodes->get("127.0.0.1", b.port);
+    ASSERT_NE(node, nullptr);
+    auto pb = b.accept();
+    ASSERT_TRUE(pb);
+    ASSERT_TRUE(run_until([&] { return node->state() == qb::io::connection_state::ready; }));
+    nodes.reset();
+    pool = nullptr;
+    ASSERT_GE(downs, 1) << "the hook did not run inside the pool's destructor: the case proves nothing";
+    EXPECT_EQ(downs, 1) << "a node made inside the destructor went down in it too";
+    EXPECT_EQ(refused, downs) << "a pool being destroyed handed out a node";
+}
+
+// A node's hook is destroyed with the node's client, after the destructor's walk: what it owns asks the pool for a
+// node as it dies, and is refused all the same -- the pool's word that it is going outlives its nodes.
+TEST_F(ClusterRedirects, WhatANodesHookOwnsIsRefusedANodeAsItDiesWithThePool) {
+    FakeNode b, c;
+    Nodes   *pool  = nullptr;
+    int      asked = 0, refused = 0;
+    bool     first = true; // the first node's hook alone owns one: a node made for it would own none
+    auto     nodes = std::make_unique<Nodes>([&](Client &node) {
+        if (!first)
+            return;
+        first = false;
+        node.on_connected([owned = std::make_shared<AsksAtItsEnd>(&pool, c.port, &asked, &refused)] {});
+    });
+    pool           = nodes.get();
+    ASSERT_NE(nodes->get("127.0.0.1", b.port), nullptr);
+    auto pb = b.accept();
+    ASSERT_TRUE(pb);
+    nodes.reset();
+    pool = nullptr;
+    ASSERT_EQ(asked, 1) << "what the hook owned did not die with the pool: the case proves nothing";
+    EXPECT_EQ(refused, 1) << "a pool whose nodes were dying handed out a node";
+    EXPECT_FALSE(c.accept(200ms)) << "a pool whose nodes were dying connected to a node it was asked for";
 }
 
 TEST_F(ClusterRedirects, AResolverThatThrowsHandsTheRedirectionToTheCaller) {
