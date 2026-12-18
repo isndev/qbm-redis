@@ -53,6 +53,46 @@ for std in 20 23; do
     done
 done
 
+# The link below runs whichever weak copy the linker kept, so it proves nothing about a member whose body depends on
+# the language mode but whose name does not -- a helper that lost its template discriminator: both modes' objects
+# define one symbol, and every caller runs the body of one mode. Each member of RespParser that the C++20 and the C++23
+# object of a role both define must have one body there: the same instructions calling the same symbols (at -O0,
+# nothing inlined). What each object numbers or places itself is not compared: where a target not yet relocated lands
+# (the disassembler's <symbol+offset> and # comments), the offset of a reference into a section (a string literal),
+# the number of a local symbol or section a build generates (.L___asan_gen_.N under ASan, .rodata..str.N, .LN). The
+# relocations are: the symbols a body calls. The count of members compared is printed and must not be zero, or the
+# check compared nothing; the plain, asan, tsan and coverage modes are each held so, under g++ and clang++.
+objdump_bin="${OBJDUMP:-objdump}"
+member_bodies() { # object -> "symbol<TAB>line" for every line of every member of RespParser it defines
+    "$objdump_bin" -dr --no-show-raw-insn "$1" \
+        | sed -E -e 's/^[[:space:]]*[0-9a-f]+:[[:space:]]*//' -e 's/[[:space:]]+#.*$//' -e 's/ <[^>]*>$//' \
+                 -e 's/(\.[A-Za-z0-9_.]+)[+-]0x[0-9a-f]+/\1/g' -e 's/(\.[A-Za-z_][A-Za-z0-9_]*[._])[0-9]+/\1N/g' \
+        | awk '/^[0-9a-f]+ <.*>:$/ { name = $2; sub(/^</, "", name); sub(/>:$/, "", name)
+                                      member = name ~ /^_ZNK?2qb5redis6parser10RespParser/; next }
+               /^$/ { member = 0; next }
+               member { gsub(/\t/, " "); print name "\t" $0 }'
+}
+shared_members=0
+for role in main helper; do
+    member_bodies "$build_dir/parser-$role-20.o" > "$build_dir/members-$role-20.txt"
+    member_bodies "$build_dir/parser-$role-23.o" > "$build_dir/members-$role-23.txt"
+    verdict="$(awk -F '\t' 'FNR == NR { a[$1] = a[$1] "\n" $2; next } { b[$1] = b[$1] "\n" $2 }
+                            END { for (s in a) if (s in b) { n++; if (a[s] != b[s]) print "two bodies " s }
+                                  print "shared " n + 0 }' \
+                   "$build_dir/members-$role-20.txt" "$build_dir/members-$role-23.txt")"
+    if grep -q '^two bodies ' <<< "$verdict"; then
+        grep '^two bodies ' <<< "$verdict" | sed 's/^two bodies /one name, two bodies (C++20, C++23): /' >&2
+        echo "each such member of RespParser needs a template discriminator" >&2
+        exit 1
+    fi
+    shared_members=$((shared_members + $(sed -n 's/^shared //p' <<< "$verdict")))
+done
+if [[ "$shared_members" -eq 0 ]]; then
+    echo "no member of RespParser is defined by both language modes' objects: the check compared nothing" >&2
+    exit 1
+fi
+echo "parser members one name in both language modes: $shared_members, each one body"
+
 for main_std in 20 23; do
     for helper_std in 20 23; do
         for order in main-first helper-first; do
