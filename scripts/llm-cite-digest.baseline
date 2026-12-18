@@ -27,8 +27,8 @@ llm/qbm-redis.llm.api.md	metrics.h:31-31	a8efc5382f23	void describe(snapshot &sn
 llm/qbm-redis.llm.api.md	module_commands.h:35-35	d8e23f3ea583	class module_commands {
 llm/qbm-redis.llm.api.md	parser/parser.h:191-191	cddb703b2663	parse() {
 llm/qbm-redis.llm.api.md	parser/parser.h:216-216	58348934494b	parse_all() {
-llm/qbm-redis.llm.api.md	parser/parser.h:262-262	9205ddf330ce	has_complete_value() const {
-llm/qbm-redis.llm.api.md	parser/parser.h:1400-1400	c7f9af161c03	parse(std::string_view data, const ParserConfig &config = {}) {
+llm/qbm-redis.llm.api.md	parser/parser.h:264-264	9205ddf330ce	has_complete_value() const {
+llm/qbm-redis.llm.api.md	parser/parser.h:1458-1458	c7f9af161c03	parse(std::string_view data, const ParserConfig &config = {}) {
 llm/qbm-redis.llm.api.md	parser/types.h:122-122	b620bd5229ca	using ParseResult = expected<T, ParseError>;
 llm/qbm-redis.llm.api.md	parser/types.h:146-146	bb7a54deeb3d	namespace type_id {
 llm/qbm-redis.llm.api.md	parser/types.h:43-43	5d9f6306792e	enum class ProtocolVersion { RESP2 = 2, RESP3 = 3 };

@@ -117,14 +117,16 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `RespParser::state()` named only `READY` or `FAULT`, and `is_parsing()` was never true. Between two reads of one
   reply, `state()` now names what the next byte continues -- `PARSING_LENGTH`, `PARSING_SIMPLE`, `PARSING_BULK` or
   `PARSING_AGGREGATE` --, `is_parsing()` is true and `is_ready()` false; `COMPLETE` and `is_complete()` mark a value
-  that `has_complete_value()` decoded and the next `parse()` or `parse_all()` hands out. A program that read
+  that `has_complete_value()` found and the next `parse()` or `parse_all()` hands out. A program that read
   `is_ready()` as "not faulted" reads `!has_error()`.
 
 - **`RespParser::has_complete_value()` keeps what it finds, and answers `true` when the next `parse()` has an answer
   (Huly QB-1284).** It continues the decode that `parse()` and `parse_all()` continue, and what it finds -- a complete
-  value or the protocol error -- is what they hand out next: asking before each read costs no second decode. It
-  answers `true` once the buffered bytes hold a complete value or a protocol error -- the next `parse()` returns the
-  error, `parse_all()` faults on it -- and asking faults nothing.
+  value or the protocol error -- is what they hand out next: asking before each read costs no second decode. A line
+  alone nothing of which was decoded -- a status, an error line, an integer -- it answers by where the line ends (for
+  an integer, that it is one), as 3.3.0 did, and the call that hands it out decodes it, once. It answers `true` once
+  the buffered bytes hold a complete value or a protocol error -- the next `parse()` returns the error, `parse_all()`
+  faults on it -- and asking faults nothing.
 
 - **The parser's buffer holds at most `InputBuffer::MAX_CAPACITY` bytes (Huly QB-1284).** `InputBuffer`'s storage
   grows up to `MAX_CAPACITY` (512 MiB) and no further: a request that fits is granted and one that would take the

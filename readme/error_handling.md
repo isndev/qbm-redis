@@ -228,16 +228,16 @@ stream-id path).
 
 ### Numeric-parse strictness
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,665-712; qbm/redis/src/qbm/redis/parser/parser.h:869-936 -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,665-712; qbm/redis/src/qbm/redis/parser/parser.h:875-942 -->
 
 Numeric decoding is strict on purpose, at two layers. The RESP parser validates integers and doubles as it reads the
 wire, and the typed `parse()` overloads re-validate when converting a string reply to a number.
 
 - **Integers** are parsed with a hand-rolled, overflow-checked routine that rejects any non-digit and any value outside
-  `int64_t`, with an explicit special case for `INT64_MIN` (`src/qbm/redis/parser/parser.h:869-910`). An overflowing or malformed `:`
+  `int64_t`, with an explicit special case for `INT64_MIN` (`src/qbm/redis/parser/parser.h:875-916`). An overflowing or malformed `:`
   -line is `INVALID_INTEGER`, a fatal protocol error.
 - **Doubles** use `std::from_chars` and require the *whole* string to be consumed. A reply like `"1.5junk"` is rejected,
-  not silently read as `1.5`. The literals `inf`, `+inf`, `-inf`, and `nan` are accepted (`src/qbm/redis/parser/parser.h:914-936`).
+  not silently read as `1.5`. The literals `inf`, `+inf`, `-inf`, and `nan` are accepted (`src/qbm/redis/parser/parser.h:920-942`).
   The reply-side `parse<double>` applies the same full-consume rule (`reply.h:427-433`) and falls back to
   `ProtoError("not a double reply")`.
 - **SCAN cursors** are unsigned 64-bit reverse-binary bucket indices that can legitimately set the high bit. The scan
@@ -272,14 +272,14 @@ only a log line. Handle your own errors inside the callback; do not rely on the 
 
 ### Containment 2 — the sticky parser fault on a corrupt terminator
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,366-378; qbm/redis/src/qbm/redis/redis.h:135-206 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,372-384; qbm/redis/src/qbm/redis/redis.h:135-206 -->
 
 The streaming `RespParser` separates two failure modes precisely, because conflating them stalls the connection:
 
 Its result-returning parse methods are templates with a default argument tied to the local `ParseResult<Value>` type.
 A C++20 and a C++23 translation unit therefore use distinct linker symbols while each keeps its own
 `qb::expected` representation. Calls such as `parser.parse()` and `parser::parse(data)` keep their spelling;
-code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1400`).
+code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:191`, `:1458`).
 
 - **`ViewBuffer::consume` saturates at the end.** A skip beyond the remaining bytes, including `SIZE_MAX`,
   never moves the cursor backwards; the byte count is bounded before the cursor advances.
@@ -290,7 +290,7 @@ code taking a member's address writes `&RespParser::parse<>` (`parser/parser.h:1
   bytes that follow -- but for a reply nothing of which was decoded, a line alone, which the read after the first
   decodes again from its first byte, once, as 3.3.0 did at every read: a byte is searched twice at most --, so a
   reply costs its own size whatever the number of reads it arrives in (but the read that ends
-  it in error frees what was built), and each element is built once (`src/qbm/redis/parser/parser.h:346-350`, `src/qbm/redis/parser/parser.h:230-243`, `resume_held()`). Keep
+  it in error frees what was built), and each element is built once (`src/qbm/redis/parser/parser.h:352-356`, `src/qbm/redis/parser/parser.h:230-243`, `resume_held()`). Keep
   feeding; this is not an error.
 - **Any other code** is a fatal protocol error. `parse_all()` sets `_state = State::FAULT`, after which `feed()` returns
   `false` and `parse()` returns `PROTOCOL_ERROR "Parser in error state"`. The fault is **sticky**: only `reset()` clears
@@ -301,8 +301,8 @@ The corrupt-terminator fault is the canonical trigger. RESP requires a fixed-len
 single-byte types (`_`, `#`) to be followed by exactly `\r\n`. `expect_crlf()` distinguishes "fewer than two bytes
 available" (→ `INCOMPLETE_DATA`, retry) from "two bytes present that are not `\r\n`" (→ `PROTOCOL_ERROR`, fatal).
 Treating a wrong terminator as incomplete would wait forever for bytes that can never make the terminator valid (
-`src/qbm/redis/parser/parser.h:366-378`). The same strictness rejects a negative aggregate length other than the `-1` null marker —
-corrupt input like `%-7\r\n` faults rather than being swallowed as a valid reply (`src/qbm/redis/parser/parser.h:592-602`).
+`src/qbm/redis/parser/parser.h:372-384`). The same strictness rejects a negative aggregate length other than the `-1` null marker —
+corrupt input like `%-7\r\n` faults rather than being swallowed as a valid reply (`src/qbm/redis/parser/parser.h:598-608`).
 
 The protocol layer acts on the fault. After `parse_all()`, `getMessageSize()` checks `_parser.has_error()`; if set, it
 calls `not_ok()`, clears the pending queue, and returns `0`, which tears the connection down instead of looping forever
@@ -320,7 +320,7 @@ how that attempt ended, `"handshake refused: …"`).
 
 ### Resource limits that produce a fault
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:44-48,384-385,629,643,735-736,758-759,781-782,804-805,836-837 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:44-48,390-391,635,649,741-742,764-765,787-788,810-811,842-843 -->
 
 The parser enforces hard caps to bound memory against a hostile or buggy peer. Exceeding any of them yields a fatal
 `ParseErrorCode`, which faults the parser and drops the connection:

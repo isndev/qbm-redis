@@ -629,31 +629,69 @@ TEST(BytesAReadDecoded, ALineIsSearchedForItsEndOnlyInBytesNoReadSearched) {
 // bringing bytes, no byte is searched more than twice -- once as it arrives, once more by that second read or, for a
 // read's last byte, by the next read (a CR there may begin a CRLF) -- and a line costs at most twice its bytes. Lines of
 // 3 000 bytes in reads of 1, 7 and 100 bytes: the value is the line as the parser held it, every written CRLF inside.
+// The same with has_complete_value() asked before each parse_all(), and asked alone at each read until it answers
+// yes, parse_all() then: the question and the calls search no byte more.
 TEST(BytesAReadDecoded, ALineAloneIsSearchedTwiceAtMost) {
-    for (const std::size_t read : {std::size_t{1}, std::size_t{7}, std::size_t{100}}) {
-        SCOPED_TRACE(read);
-        const std::string  wire = "+" + std::string(3000, 'a') + "\r\n";
-        std::string        held = wire; // the bytes as the parser holds them, the CRLFs written included
-        RespParser         parser;
-        std::vector<Value> values;
-        std::size_t        fed = 0, writes = 0;
-        for (std::size_t r = 0; fed < wire.size() && values.empty(); ++r) {
-            const std::size_t n = std::min(read, wire.size() - fed);
-            ASSERT_TRUE(parser.feed(std::string_view(wire).substr(fed, n)));
-            fed += n;
-            for (auto &value : parser.parse_all())
-                values.push_back(std::move(value));
-            const std::size_t searched = parser.unparsed_data().size(); // the next read searches from its last byte on
-            if (values.empty() && r >= 1 && searched >= 4) {
-                const std::size_t at = 1 + (writes++ * 7) % (searched - 3); // after the type byte, before the last two
-                overwrite_held_bytes(parser, at, "\r\n");
-                held.replace(at, 2, "\r\n");
+    for (const std::size_t read : {std::size_t{1}, std::size_t{7}, std::size_t{100}})
+        for (const int ask : {0, 1, 2}) {
+            SCOPED_TRACE(read);
+            SCOPED_TRACE(ask == 0 ? "not asked" : ask == 1 ? "asked first" : "asked alone");
+            const std::string  wire = "+" + std::string(3000, 'a') + "\r\n";
+            std::string        held = wire; // the bytes as the parser holds them, the CRLFs written included
+            RespParser         parser;
+            std::vector<Value> values;
+            std::size_t        fed = 0, writes = 0;
+            for (std::size_t r = 0; fed < wire.size() && values.empty(); ++r) {
+                const std::size_t n = std::min(read, wire.size() - fed);
+                ASSERT_TRUE(parser.feed(std::string_view(wire).substr(fed, n)));
+                fed += n;
+                const bool whole = ask == 0 || parser.has_complete_value();
+                if (ask != 0) {
+                    EXPECT_EQ(whole, fed == wire.size());
+                }
+                if (ask != 2 || whole) {
+                    for (auto &value : parser.parse_all())
+                        values.push_back(std::move(value));
+                }
+                const std::size_t searched = parser.unparsed_data().size(); // the next read searches from its last byte on
+                if (values.empty() && r >= 1 && searched >= 4) {
+                    const std::size_t at = 1 + (writes++ * 7) % (searched - 3); // after the type byte, before the last two
+                    overwrite_held_bytes(parser, at, "\r\n");
+                    held.replace(at, 2, "\r\n");
+                }
             }
+            ASSERT_FALSE(parser.has_error()) << "a written CRLF was found: the line was searched again from its start";
+            ASSERT_EQ(values.size(), 1u);
+            EXPECT_GT(writes, 0u);
+            EXPECT_EQ(dump(values.front()), "+" + held.substr(1, held.size() - 3));
         }
-        ASSERT_FALSE(parser.has_error()) << "a written CRLF was found: the line was searched again from its start";
-        ASSERT_EQ(values.size(), 1u);
-        EXPECT_GT(writes, 0u);
-        EXPECT_EQ(dump(values.front()), "+" + held.substr(1, held.size() - 3));
+}
+
+// A line alone has_complete_value() found the end of is decoded up to that end: the call that hands it out does not
+// search it again. A CRLF written into the line between the question and parse() -- which a second search would end
+// it at -- is taken as the line's bytes. A status and an error line, whole and cut in two reads.
+TEST(BytesAReadDecoded, ALineTheQuestionEndedIsNotSearchedAgain) {
+    for (const std::string wire : {"+abcdefgh\r\n", "-ERR abcdefgh\r\n"}) {
+        for (const std::size_t first : {wire.size(), std::size_t{4}}) {
+            SCOPED_TRACE(wire.substr(0, wire.size() - 2) + (first == wire.size() ? " whole" : " cut"));
+            RespParser parser;
+            ASSERT_TRUE(parser.feed(std::string_view(wire).substr(0, first)));
+            if (first < wire.size()) {
+                ASSERT_FALSE(parser.has_complete_value());
+                ASSERT_TRUE(parser.feed(std::string_view(wire).substr(first)));
+            }
+            ASSERT_TRUE(parser.has_complete_value());
+            std::string held = wire;
+            overwrite_held_bytes(parser, 5, "\r\n");
+            held.replace(5, 2, "\r\n");
+            const auto value = parser.parse();
+            ASSERT_TRUE(value.has_value()) << "the line was searched again and ended at the written CRLF";
+            const std::string line     = held.substr(1, held.size() - 3); // the line as the parser held it
+            const Value       expected = wire[0] == '+' ? Value(SimpleString{line}) : Value(SimpleError{line.substr(0, 3), line.substr(4)});
+            EXPECT_EQ(dump(*value), dump(expected));
+            EXPECT_TRUE(parser.unparsed_data().empty());
+            EXPECT_FALSE(parser.has_error());
+        }
     }
 }
 
@@ -1700,6 +1738,73 @@ TEST(RepliesInOrder, ResetForgetsAPartialReply) {
     }
 }
 
+// has_complete_value() answers a line alone nothing of which was decoded -- a status, an error line, an integer -- by
+// where it ends (for an integer, that it is one); parse() decodes it then. What parse() returns, what state() reads
+// after the question and after the answer, and the bytes left are what the decode alone gives -- the value, or the
+// protocol error the question keeps (state() READY) --, the line whole and cut in two and in three reads at every byte,
+// the question asked at each read: statuses, error lines and integers at the edges of what 18 digits, and an int64_t,
+// hold.
+TEST(StateBetweenReads, TheQuestionOnALineAloneAnswersAsTheDecodeAlone) {
+    const std::string lines[] = {
+        "+OK\r\n",
+        "+\r\n",
+        "-ERR wrong type\r\n",
+        ":0\r\n",
+        ":-12\r\n",
+        ":+7\r\n",
+        ":999999999999999999\r\n",
+        ":-999999999999999999\r\n",
+        ":9223372036854775807\r\n",
+        ":-9223372036854775808\r\n",
+        ":9223372036854775808\r\n",
+        ":9999999999999999999\r\n",
+        ":-9999999999999999999\r\n",
+        ":\r\n",
+        ":-\r\n",
+        ":+\r\n",
+        ":12a\r\n",
+        ":1 2\r\n"
+    };
+    for (const auto &wire : lines) {
+        SCOPED_TRACE(wire);
+        RespParser alone;
+        ASSERT_TRUE(alone.feed(wire));
+        const auto expected = alone.parse();
+        for (std::size_t first = 1; first <= wire.size(); ++first) {
+            for (std::size_t second = first; second <= wire.size(); ++second) {
+                SCOPED_TRACE(std::to_string(first) + " then " + std::to_string(second) + " bytes");
+                RespParser  asked;
+                std::size_t fed = 0;
+                for (const std::size_t to : {first, second, wire.size()}) {
+                    if (to == fed)
+                        continue;
+                    ASSERT_TRUE(asked.feed(std::string_view(wire).substr(fed, to - fed)));
+                    fed = to;
+                    if (fed < wire.size()) {
+                        EXPECT_FALSE(asked.has_complete_value());
+                        EXPECT_EQ(asked.state(), State::PARSING_SIMPLE);
+                    }
+                }
+                EXPECT_TRUE(asked.has_complete_value());
+                EXPECT_EQ(asked.state(), expected.has_value() ? State::COMPLETE : State::READY);
+                EXPECT_EQ(asked.is_complete(), expected.has_value());
+                EXPECT_TRUE(asked.has_complete_value()) << "asked twice";
+                const auto got = asked.parse();
+                ASSERT_EQ(got.has_value(), expected.has_value());
+                if (got.has_value()) {
+                    EXPECT_EQ(dump(*got), dump(*expected));
+                } else {
+                    EXPECT_EQ(got.error().code(), expected.error().code());
+                    EXPECT_EQ(got.error().message(), expected.error().message());
+                }
+                EXPECT_EQ(asked.state(), State::READY);
+                EXPECT_EQ(asked.unparsed_data().size(), alone.unparsed_data().size());
+                EXPECT_FALSE(asked.has_error());
+            }
+        }
+    }
+}
+
 TEST(StateBetweenReads, SaysWhatTheNextByteContinues) {
     struct Case {
         std::string_view bytes;
@@ -2017,12 +2122,12 @@ TEST(StateBetweenReads, AValueHasCompleteValueDecodedIsHandedOutNext) {
             ASSERT_EQ(ok.size(), 1u);
             EXPECT_EQ(dump(ok.front()), "+OK");
         }
-        ASSERT_TRUE(next.feed(":12\r\n"));
+        ASSERT_TRUE(next.feed("$2\r\n12\r\n"));
         ASSERT_TRUE(next.has_complete_value());
-        overwrite_held_bytes(next, 1, "9");
+        overwrite_held_bytes(next, 4, "9");
         const auto found = next.parse();
         ASSERT_TRUE(found.has_value());
-        EXPECT_EQ(dump(*found), ":12") << "the value the question found was decoded again";
+        EXPECT_EQ(dump(*found), "$2:12") << "the value the question found was decoded again";
         EXPECT_EQ(next.state(), State::READY);
     }
 }

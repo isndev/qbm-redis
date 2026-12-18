@@ -248,12 +248,14 @@ public:
     }
 
     /**
-     * @brief Whether the next @ref parse() has an answer now; decodes it if so.
+     * @brief Whether the next @ref parse() has an answer now; finds it if so.
      *
      * Continues the decode @ref parse() and @ref parse_all() resume and keeps what it finds -- a complete value (until
      * it is handed out @ref is_complete() reads `true`) or the protocol error -- for the next @ref parse() or
-     * @ref parse_all(), which hand it out without decoding it again. A `const` member that writes the decode state (no
-     * concurrent call on a parser) and moves no buffered byte. The question faults nothing: parse_all() faults on it.
+     * @ref parse_all(), which hand it out without decoding it again. A line alone nothing of which was decoded -- a
+     * status, an error line, an integer -- it answers by where the line ends (for an integer, that it is one), as 3.3.0
+     * did: the call that hands it out decodes it, once. A `const` member that writes the decode state (no concurrent call
+     * on a parser) and moves no buffered byte. The question faults nothing: parse_all() faults on it.
      * @return `true` if a complete value or the protocol error the buffered bytes hold is there; `false` while more
      *         bytes are needed.
      */
@@ -272,6 +274,10 @@ public:
 
         auto      &self = const_cast<RespParser &>(*this);
         ViewBuffer view(_buffer.readable_span());
+        if (!_held || _again) { // nothing of a value decoded: a line alone is answered by where it ends
+            if (const Answer answer = self.answer_line(view); answer != Answer::DECODE)
+                return answer == Answer::YES;
+        }
         Value      value;
         const Step step = self.resume_value(view, value);
         if (step != Step::DONE) // an error is kept, as a value is
@@ -1276,6 +1282,58 @@ private:
                 return Value(std::move(attribute));
             }
         }
+    }
+
+    // has_complete_value() on a line alone nothing of which was decoded -- a status, an error line, an integer: the
+    // question finds where the line ends (for an integer, that it is one) and keeps that, not a value; the call that
+    // hands it out decodes it once, its end known (decode_again(), line_found_before()). A line not ended is held as the
+    // decode holds it; an integer that is not one is left to the decode, whose error the question keeps.
+    enum class Answer : unsigned char {
+        DECODE, ///< Not a line alone this answers: the decode answers.
+        NO,     ///< The line is not ended: held.
+        YES     ///< The line is whole: COMPLETE, decoded by the next parse() or parse_all().
+    };
+
+    // Whether parse_integer() takes the line: at most 18 digits after a sign cannot overflow, so their digits tell.
+    static bool
+    is_integer(std::string_view line) noexcept {
+        const size_t sign = !line.empty() && (line[0] == '-' || line[0] == '+') ? 1 : 0;
+        if (line.size() == sign || line.size() - sign > 18) {
+            int64_t value = 0;
+            return parse_integer(line, value);
+        }
+        for (size_t i = sign; i < line.size(); ++i) {
+            if (line[i] < '0' || line[i] > '9')
+                return false;
+        }
+        return true;
+    }
+
+    Answer
+    answer_line(const ViewBuffer &whole) {
+        ViewBuffer view(whole.data());
+        const auto type = view.peek();
+        if (!type || (*type != type_id::SIMPLE_STRING && *type != type_id::SIMPLE_ERROR && *type != type_id::INTEGER))
+            return Answer::DECODE;
+        view.consume(1);
+        const auto line = view.extract_line_view();
+        if (!line) {
+            if (_again) { // decoded again by this read and not ended: held as any value is (decode_again())
+                _again = false;
+                _held  = false;
+                hold(view, 0, 0);
+            } else {
+                hold(view, 0, 0, true);
+            }
+            return Answer::NO;
+        }
+        if (*type == type_id::INTEGER && !is_integer(*line))
+            return Answer::DECODE;
+        _line_end = view.position() - 2;
+        _held     = true;
+        _again    = true;
+        _state    = State::COMPLETE;
+        return Answer::YES;
     }
 
     // The protocol error has_complete_value() found, kept for the next parse() or parse_all() to hand out.
