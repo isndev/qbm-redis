@@ -510,9 +510,10 @@ drive_name(Drive drive) {
 class EachElementIsBuiltOnce : public ::testing::TestWithParam<std::tuple<std::size_t, std::size_t, Drive>> {};
 
 TEST_P(EachElementIsBuiltOnce, AtEveryReadSize) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new)";
+    }
     const auto &[shape_index, read_size, drive] = GetParam();
     const Shape &shape                          = shapes()[shape_index];
     ASSERT_GT(shape.wire.size(), std::size_t{65536}) << "a 64 KiB read must split the reply";
@@ -605,10 +606,11 @@ TEST(BytesAReadDecoded, ALineIsSearchedForItsEndOnlyInBytesNoReadSearched) {
                 EXPECT_EQ(dump(*got->as_array()[0]), ":1");
                 got = got->as_array()[1];
             }
-            if (type == type_id::SIMPLE_STRING)
+            if (type == type_id::SIMPLE_STRING) {
                 EXPECT_EQ(dump(*got), "+" + expected_line);
-            else
+            } else {
                 EXPECT_EQ(dump(*got), "-" + expected_line + "|");
+            }
         }
     }
 }
@@ -654,8 +656,9 @@ TEST(BytesAReadDecoded, ALineKeepsItsFirstSearchPoint) {
 // The scalar pre-check in 3.3.0 never owns a string, including a big number or
 // a malformed line's diagnostic. The same calls must still work with allocation disabled.
 TEST(AllocationFailure, ScalarProbesDoNotAllocate) {
-    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN)
+    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN) {
         GTEST_SKIP() << "requires observable allocations without iterator bookkeeping";
+    }
     for (const std::string_view wire :
          {"-ERR a long message that exceeds inline storage\r\n", "(12345678901234567890123456789012345\r\n",
           "(1234567890123456789012345678901234x\r\n", ",1.5junk that exceeds inline storage\r\n", "#x\r\n", "_xx", "#t!!",
@@ -717,8 +720,9 @@ TEST(BytesAReadDecoded, WholeAndSplitLineSchedules) {
                         if (drive == 'A') {
                             auto result = parser.parse_all();
                             ASSERT_EQ(result.size(), j == k ? 1u : 0u);
-                            if (j == k)
+                            if (j == k) {
                                 EXPECT_EQ(dump(result.front()), dump(*expected));
+                            }
                         } else {
                             if (drive == 'Q') {
                                 const bool answer = parser.has_complete_value();
@@ -728,10 +732,11 @@ TEST(BytesAReadDecoded, WholeAndSplitLineSchedules) {
                             }
                             const auto result = parser.parse();
                             ASSERT_EQ(result.has_value(), j == k);
-                            if (j == k)
+                            if (j == k) {
                                 EXPECT_EQ(dump(*result), dump(*expected));
-                            else
+                            } else {
                                 EXPECT_EQ(result.error().code(), ParseErrorCode::INCOMPLETE_DATA);
+                            }
                         }
                     }
                     EXPECT_TRUE(parser.unparsed_data().empty());
@@ -813,8 +818,9 @@ TEST(BytesAReadDecoded, BytewiseIntegerChecksOnlyTheNewCandidate) {
                 overwrite_held_bytes(parser, i - 2, "00");
         }
         ASSERT_TRUE(parser.feed("\n"));
-        if (probe)
+        if (probe) {
             ASSERT_TRUE(parser.has_complete_value());
+        }
         const auto result = parser.parse();
         ASSERT_TRUE(result.has_value());
         EXPECT_EQ(result->as_integer().value, 0);
@@ -865,8 +871,9 @@ TEST(BytesAReadDecoded, InvalidIntegerKeepsItsEndAndDefersItsMessage) {
                 EXPECT_TRUE(parser.has_complete_value());
                 allocations = CountScope::at_least();
             }
-            if (!STL_ALLOCATES_ITS_OWN)
+            if (!STL_ALLOCATES_ITS_OWN) {
                 EXPECT_EQ(allocations, 0u);
+            }
             EXPECT_TRUE(parser.is_ready());
             // Only a second search can stop at the new delimiter. The error quotes
             // the entire span up to the original one.
@@ -885,14 +892,16 @@ TEST(BytesAReadDecoded, FirstHoldRetainsTheStatusSearch) {
     for (const bool probe : {false, true}) {
         RespParser parser;
         ASSERT_TRUE(parser.feed("+abc"));
-        if (probe)
+        if (probe) {
             ASSERT_FALSE(parser.has_complete_value());
-        else
+        } else {
             ASSERT_FALSE(parser.parse().has_value());
+        }
         overwrite_held_bytes(parser, 1, "\r\n");
         ASSERT_TRUE(parser.feed("\r\n"));
-        if (probe)
+        if (probe) {
             ASSERT_TRUE(parser.has_complete_value());
+        }
         const auto result = parser.parse();
         ASSERT_TRUE(result.has_value());
         EXPECT_EQ(result->as_simple_string().value, "\r\nc");
@@ -903,8 +912,9 @@ TEST(BytesAReadDecoded, FirstHoldRetainsTheStatusSearch) {
 // As in 3.3.0 a probe of a split status does not allocate its string. Fail the
 // ownership allocation on delivery. Both values must remain available for retry.
 TEST(AllocationFailure, SplitStatusThrowsOnDelivery) {
-    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN)
+    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN) {
         GTEST_SKIP() << "requires observable allocations without iterator bookkeeping";
+    }
     for (bool batch : {false, true}) {
         RespParser        parser;
         const std::string text(23, 'x');
@@ -939,8 +949,9 @@ TEST(AllocationFailure, SplitStatusThrowsOnDelivery) {
 // 3.3.0 spends three allocations on *1 split after the header, two whole.
 // Start with an unprimed frame stack, excluding construction of the input buffer.
 TEST(HeldMemory, FirstHeaderSplitOnAFreshParser) {
-    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN)
+    if (!counter_is_live() || STL_ALLOCATES_ITS_OWN) {
         GTEST_SKIP() << "requires observable allocations without iterator bookkeeping";
+    }
     for (const bool split : {false, true}) {
         RespParser parser;
         CountScope count(1);
@@ -987,8 +998,9 @@ TEST(HeldMemory, GrowthPastTheByteEstimate) {
     const auto large  = CountScope::at_least();
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code(), ParseErrorCode::INCOMPLETE_DATA);
-    if (live && exact && !STL_ALLOCATES_ITS_OWN)
+    if (live && exact && !STL_ALLOCATES_ITS_OWN) {
         EXPECT_EQ(large, 1u);
+    }
 }
 
 // In 3.3.0 both schedules return 4097 children and use ordinary vector growth
@@ -1147,11 +1159,13 @@ TEST(BytesAReadDecoded, ABulkSplitAtEveryPositionIsCopiedOnceAndItsLengthReadOnc
 // ---------------------------------------------------------------------------------------------------------------
 
 TEST(AllocationFailure, LeavesTheNextCallsTheRepliesTheBytesHold) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): no allocation can be made to fail";
-    if (STL_ALLOCATES_ITS_OWN)
+    }
+    if (STL_ALLOCATES_ITS_OWN) {
         GTEST_SKIP() << FAILURE_IN_THE_STL;
+    }
     // A nested reply, alone and between two others in the same bytes.
     const std::string nested    = "*3\r\n*2\r\n:1\r\n:2\r\n%1\r\n+k\r\n*2\r\n:3\r\n$3\r\nabc\r\n$5\r\nhello\r\n";
     const std::string streams[] = {nested, "+a\r\n" + nested + ":7\r\n"};
@@ -1209,12 +1223,13 @@ TEST(AllocationFailure, LeavesTheNextCallsTheRepliesTheBytesHold) {
                         if (!parser.has_error() && got == expected)
                             continue;
                         ++counts[parser.has_error() ? 1 : got.size() < expected.size() ? 2 : 3];
-                        if (++failed <= 5)
+                        if (++failed <= 5) {
                             ADD_FAILURE() << drive_name(drive) << ", " << wire.size() << "-byte stream, first read " << split
                                           << " bytes, allocation " << n << " of the " << (phase == 0 ? "first" : "continuing")
                                           << " call failed; then " << (parser.has_error() ? "the parser faulted, " : "") << got.size()
                                           << " value(s), " << expected.size() << " expected"
                                           << (got.size() == expected.size() ? ", not the ones the bytes hold" : "");
+                        }
                     }
                 }
             }
@@ -1234,11 +1249,13 @@ TEST(AllocationFailure, LeavesTheNextCallsTheRepliesTheBytesHold) {
 // forgets a partial reply runs on a faulted parser. RESP2, an aggregate an earlier read opened, then a RESP3 type:
 // parse_all() faults; the n-th allocation of the next parse_all() then fails.
 TEST(AllocationFailure, AFaultedParserStaysFaultedThroughAnException) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): no allocation can be made to fail";
-    if (STL_ALLOCATES_ITS_OWN)
+    }
+    if (STL_ALLOCATES_ITS_OWN) {
         GTEST_SKIP() << FAILURE_IN_THE_STL;
+    }
     ParserConfig resp2;
     resp2.protocol_version = ProtocolVersion::RESP2;
     std::size_t thrown     = 0;
@@ -1268,9 +1285,10 @@ TEST(AllocationFailure, AFaultedParserStaysFaultedThroughAnException) {
 // What a reply holds between two reads follows the bytes that arrived, not the counts they declared: 64 nested
 // aggregates each declaring a million children, with one child each or none, hold a small multiple of their input.
 TEST(HeldMemory, FollowsTheBytesThatArrivedNotTheCountsTheyDeclare) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     const std::pair<const char *, std::string> shapes[] = {
         {"arrays of a million, one element each", "*1000000\r\n:1\r\n"},
         {"maps of half a million, one entry each", "%500000\r\n:1\r\n:1\r\n"},
@@ -1329,9 +1347,10 @@ cuts_every(std::size_t bytes, std::size_t total) {
 // A hold moves the children it keeps: an array of 20 000 split after 10 000 children makes no allocation of 10 000
 // pointers or more that the array read whole does not make (the vector grown for 10 000 is moved, not copied).
 TEST(HeldMemory, AHoldMovesTheChildrenItKeeps) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     const std::size_t pointers = 10000 * sizeof(std::unique_ptr<Value>);
     const std::size_t whole    = allocations_to_receive(20000, {~std::size_t{0}}, pointers);
     const std::size_t split    = allocations_to_receive(20000, {std::size_t{8} + 4 * 10000, ~std::size_t{0}}, pointers);
@@ -1342,9 +1361,10 @@ TEST(HeldMemory, AHoldMovesTheChildrenItKeeps) {
 // What a reply costs to receive grows with it: at equal read size, twice the children take at most twice the
 // allocations, plus 64, in 1 448-byte reads and one element a read.
 TEST(HeldMemory, TwiceTheChildrenTakeAtMostTwiceTheAllocations) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     for (const std::size_t count : {10000, 20000}) {
         const std::size_t total = 3 + std::to_string(count).size() + 4 * count;
         const std::size_t once  = allocations_to_receive(count, cuts_every(1448, total));
@@ -1442,9 +1462,10 @@ TEST(HeldMemory, AWaitingByteIsMovedInPlaceAtMostOnce) {
 // the storage comes down in steps to the default, held after the 2 000 small replies with no more than 1 KiB
 // besides, every value destroyed, and after the 20 KB reply at most twice what it needed.
 TEST(HeldMemory, ALargeReplysStorageStaysTenReadsThenComesDownInSteps) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     const std::string large   = "$4194304\r\n" + std::string(4194304, 'x') + "\r\n";
     const std::string twenty  = "$20000\r\n" + std::string(20000, 'y') + "\r\n";
     const char       *modes[] = {"parse()", "parse_all()", "parse_all() then compact()"};
@@ -1583,9 +1604,10 @@ bulk_of(std::size_t payload) {
 // between (one stream whose first read is half a reply, so that every read ends inside one): from the 100th reply to
 // the 300th the buffer allocates nothing (the last of the growths comes at the 51st reply).
 TEST(HeldMemory, AStreamOfOneShapeKeepsItsStorage) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     for (const std::size_t payload : {17000, 30000, 60000}) {
         const std::string reply = bulk_of(payload);
         for (const bool emptied : {true, false}) {
@@ -1627,9 +1649,10 @@ TEST(HeldMemory, AStreamOfOneShapeKeepsItsStorage) {
 // measure keeps seven eighths of itself at each: the storage comes down in steps, and by the 5 000th 20 KB reply and
 // the 55 000th 1 KB reply it is at most four times one reply and one read, and then it stays.
 TEST(HeldMemory, AStorageFarAboveTheStreamGoesOnAStreamThatNeverEmpties) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     for (const std::size_t payload : {20000, 1000}) {
         const std::size_t        count = payload == 20000 ? 6000 : 60000, at = payload == 20000 ? 5000 : 55000;
         std::string              wire = bulk_of(4194304);
@@ -1658,9 +1681,10 @@ TEST(HeldMemory, AStorageFarAboveTheStreamGoesOnAStreamThatNeverEmpties) {
 // measure keeps seven eighths of itself at each: for k = 1, 3 and 9 the buffer allocates nothing from the 20th period
 // to the 220th.
 TEST(HeldMemory, ALargeReplyAmongSmallOnesFindsItsStorage) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     const std::string large = bulk_of(65536), small = bulk_of(93);
     for (const std::size_t k : {1, 3, 9}) {
         for (const std::size_t read : {std::size_t{1448}, std::size_t{65536}}) {
@@ -1726,9 +1750,10 @@ TEST(HeldMemory, ANeedThatStaysLowGetsTheDefaultBackInSteps) {
 // next allocation set to fail: the read whose decision replaces the storage fails it, the storage stays, and that
 // read's reply, and every other, is decoded.
 TEST(AllocationFailure, AFailedReplacementKeepsTheStorage) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): no allocation can be made to fail";
+    }
     {
         InputBuffer buffer;
         ASSERT_TRUE(buffer.append(std::string(4 * InputBuffer::DEFAULT_CAPACITY - 1, 'g'))); // with the free byte: 4 x
@@ -1879,9 +1904,10 @@ TEST(HeldMemory, AWaitingByteIsMovedABoundedNumberOfTimes) {
 // one for what arrived, one at most twice is moved as it is. 30 children of a *61 (61 > 60) are held in less memory
 // than 30 of a *60 (60 = 2 x 30, kept).
 TEST(HeldMemory, AReserveMoreThanTwiceWhatItHoldsIsReplaced) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     auto held = [](std::size_t declared) {
         std::string input = "*" + std::to_string(declared) + "\r\n";
         for (int i = 0; i < 30; ++i)
@@ -1935,11 +1961,13 @@ allocations_of_reply(RespParser &parser, const std::vector<std::string> &reads, 
 // Each split below can reserve once for the second read. With one child per read, growth is geometric
 // until the remaining count is smaller than the current size.
 TEST(HeldMemory, WarmedHeaderSplitCostsAtMostOneExtraBlock) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
-    if (STL_ALLOCATES_ITS_OWN)
+    }
+    if (STL_ALLOCATES_ITS_OWN) {
         GTEST_SKIP() << COUNT_OF_THE_STL;
+    }
     struct Shape {
         std::string              name;
         std::size_t              count;
@@ -2008,11 +2036,13 @@ TEST(HeldMemory, WarmedHeaderSplitCostsAtMostOneExtraBlock) {
 // remaining bytes. This request is capped at MAX_AGGREGATE_RESERVE. Later requests can
 // exceed the estimate when doubling a full vector.
 TEST(HeldMemory, AResumedAggregateReservesForTheBytesThatArrivedNotForItsCount) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
-    if (STL_ALLOCATES_ITS_OWN)
+    }
+    if (STL_ALLOCATES_ITS_OWN) {
         GTEST_SKIP() << COUNT_OF_THE_STL;
+    }
     const std::string bulk = bulk_of(30000);
     struct Read {
         const char *name;
@@ -2257,10 +2287,11 @@ TEST(StateBetweenReads, HasCompleteValueMovesNoByte) {
             EXPECT_EQ(std::string_view(view.data(), view.size()), reply) << "the view's bytes after the question";
             const auto got = parser.parse();
             ASSERT_EQ(got.has_value(), expected.has_value());
-            if (expected.has_value())
+            if (expected.has_value()) {
                 EXPECT_EQ(dump(*got), dump(*expected));
-            else
+            } else {
                 EXPECT_EQ(got.error().code(), expected.error().code());
+            }
         }
     }
 }
@@ -2669,9 +2700,10 @@ TEST(ProtocolErrorBetweenReads, HasCompleteValueAnswersOnceTheBytesHoldTheError)
 // parse() returns the error and state() reads READY, parse_all() faults on it and state() reads FAULT; the question
 // faults nothing.
 TEST(ProtocolErrorBetweenReads, AnErrorTheQuestionFoundIsHandedOutWithoutASecondDecode) {
-    if (!counter_is_live())
+    if (!counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
                         "defines operator new): nothing can be counted";
+    }
     constexpr std::size_t elements = 10000;
     std::string           wire     = "*10001\r\n";
     for (std::size_t i = 0; i < elements; ++i)
@@ -3021,8 +3053,9 @@ TEST(InputBufferCapacity, ARequestPastTheLimitIsRefusedWhateverTheStorage) {
 // MAX_CAPACITY holds MAX_CAPACITY. Opt-in (QBM_REDIS_TEST_LARGE_BUFFERS=1): about 1.1 GB resident, the 512 MiB of
 // storage and the 512 MiB source range, read once.
 TEST(InputBufferCapacity, TheLargestRequestThatFitsIsGrantedAndTheStorageEndsAtTheLimit) {
-    if (!std::getenv("QBM_REDIS_TEST_LARGE_BUFFERS"))
+    if (!std::getenv("QBM_REDIS_TEST_LARGE_BUFFERS")) {
         GTEST_SKIP() << "about 1.1 GB resident: set QBM_REDIS_TEST_LARGE_BUFFERS=1 to run it";
+    }
     InputBuffer     buffer = holding_no_power_of_two();
     const Untouched fits(InputBuffer::MAX_CAPACITY - 1 - buffer.size()); // size() + it + 1 = MAX_CAPACITY
     ASSERT_EQ(fits.span().size(), InputBuffer::MAX_CAPACITY - 1 - buffer.size()) << "no address range reserved";

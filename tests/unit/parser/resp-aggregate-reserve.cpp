@@ -321,8 +321,9 @@ TEST(RespAggregateReserve, WideWireDeclarationsCannotBecomeEmptyReplies) {
         SCOPED_TRACE(wire);
         const auto result = parse(wire);
         EXPECT_FALSE(result.has_value());
-        if (!result)
+        if (!result) {
             EXPECT_EQ(result.error().code(), ParseErrorCode::BUFFER_OVERFLOW);
+        }
     }
 }
 
@@ -351,15 +352,17 @@ TEST(RespAggregateReserve, NestedDeclaredCountsStayWithinBudget) {
         used = AllocScope::bytes();
     }
 
-    if (!allocation_counter_is_live())
+    if (!allocation_counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement is not observing allocations on this toolchain";
+    }
     EXPECT_LE(used, kFrameBudget) << frame.size() << " bytes of input caused " << used
                                   << " bytes of heap to be committed from counts the peer never delivered";
 }
 
 TEST(RespAggregateReserve, CommittedHeapDoesNotScaleWithTheDeclaredCount) {
-    if (!allocation_counter_is_live())
+    if (!allocation_counter_is_live()) {
         GTEST_SKIP() << "the operator new replacement is not observing allocations on this toolchain";
+    }
 
     auto measure = [](const char *header) {
         const std::string frame = header;
