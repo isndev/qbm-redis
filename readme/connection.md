@@ -400,7 +400,7 @@ auto policy = qb::redis::RetryPolicy{}
     });
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:311-325 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:319-338 -->
 
 The backoff is exponential: the delay starts at `initial_delay`, multiplies by `multiplier` after each failed attempt,
 and is capped at `max_delay`. With `jitter` on, each delay is randomized by ±25% to avoid thundering herds. The math
@@ -427,7 +427,7 @@ bool connected = co_await client.connect_with_retry(
 // co_await client.connect_with_retry(qb::io::uri{"tcp://..."}, policy);
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:276-340 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:276-353 -->
 
 ### `enable_auto_reconnect` — re-dial on a peer's loss
 

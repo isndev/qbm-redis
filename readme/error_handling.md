@@ -228,16 +228,16 @@ stream-id path).
 
 ### Numeric-parse strictness
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,665-712; qbm/redis/src/qbm/redis/parser/parser.h:847-913 -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,665-712; qbm/redis/src/qbm/redis/parser/parser.h:847-914 -->
 
 Numeric decoding is strict on purpose, at two layers. The RESP parser validates integers and doubles as it reads the
 wire, and the typed `parse()` overloads re-validate when converting a string reply to a number.
 
 - **Integers** accept an optional sign followed by digits. The overflow check has one special case for the
   exact spelling `-9223372036854775808`. As in 3.3.0, an extra leading zero on that spelling gives
-  `INVALID_INTEGER` (`src/qbm/redis/parser/parser.h:847-888`).
+  `INVALID_INTEGER` (`src/qbm/redis/parser/parser.h:515-525`).
 - **Doubles** accept `inf`, `+inf`, `-inf` and `nan` explicitly. Other inputs must pass `std::from_chars` with
-  full consumption. For example, `1.5junk` gives `INVALID_DOUBLE` (`src/qbm/redis/parser/parser.h:892-913`).
+  full consumption. For example, `1.5junk` gives `INVALID_DOUBLE` (`src/qbm/redis/parser/parser.h:532-542`).
   The typed `parse<double>` also requires full consumption (`reply.h:427-433`) and falls back to
   `ProtoError("not a double reply")`.
 - **SCAN cursors** are unsigned 64-bit reverse-binary bucket indices that can legitimately set the high bit. The scan
@@ -289,7 +289,7 @@ deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-arg
   and both leave a nonfaulted parser `READY`. Only `parse_all()` sets `FAULT`, as in 3.3.0. Then `feed()`
   returns false and `parse()` returns `PROTOCOL_ERROR` with "Parser in error state". Call `reset()` to clear
   the fault and discard buffered input. Moving the parser transfers the fault and leaves the source empty
-  and `READY` (`src/qbm/redis/parser/parser.h:154-156,192-194,235-238,115-119`).
+  and `READY` (`src/qbm/redis/parser/parser.h:115-119,154-156,192-194,235-238`).
 - **Fixed terminators.** Bulk payloads (`$`, `!`, `=`), nulls and booleans require CRLF. A lone wrong byte
   still needs a successor. For example, `_x` needs more input and `_x\r` yields `PROTOCOL_ERROR`
   (`src/qbm/redis/parser/parser.h:369-376,1444-1451`). Only `-1` denotes a null length
@@ -466,7 +466,7 @@ split is a documented boundary; see [key_commands.md](./key_commands.md).
   subscriptions. Re-send after you observe the failure (`redis.h:2332-2372`).
 - **A batch fault persists until reset.** The protocol drops the connection when `parse_all()` faults on a corrupt frame. You
   cannot keep feeding the same socket. Reconnect (or rely on auto-reconnect) to get a fresh parser (
-  `src/qbm/redis/parser/parser.h:154-156`, `redis.h:208-213`).
+  `src/qbm/redis/parser/parser.h:155-156`, `redis.h:208-213`).
 - **`reply.error()` is the per-command message; `qb::redis::error` is a different thing.** Command failures hand you a
   `std::string` through `reply.error()` — compare and log it as text. `qb::redis::error` (`src/qbm/redis/types.h:628-631`) is the pub/sub
   consumer's error event struct (`.what` message + `.raw` reply), routed to a consumer `on_error` callback, not to a
