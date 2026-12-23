@@ -195,3 +195,10 @@ qredis_itest(oneway-batch integration/connection/oneway-batch.cpp)
 # UNIT -- a reply that arrives in several reads is decoded once: the elements each read builds, the bytes it reads
 # again, the state between reads, the limits at the length line, and every chunking of a corpus (Huly QB-1284).
 qredis_test(unit resp-split-reply unit/parser/resp-split-reply.cpp EXTRA_LABELS parser)
+
+# Compile the public headers as a consumer and every library source with DEBUG=1 (Huly QB-1284).
+# The header probe is syntax-checked only. It adds no object to the module or the default build.
+add_library(qbm-redis-debug-headers OBJECT EXCLUDE_FROM_ALL unit/debug-macro-headers.cpp)
+target_link_libraries(qbm-redis-debug-headers PRIVATE qbm-redis)
+qb_add_debug_macro_build_test(MODULE qbm-redis NAME debug-macro-sources
+                              TARGETS qbm-redis-debug-headers qbm-redis)
