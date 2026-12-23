@@ -77,8 +77,8 @@ initial_capacity(size_t requested, size_t limit) noexcept {
  * loses an eighth at each decision: a storage whose measure is at most an eighth of it is replaced by twice the
  * measure, at least the floor: the storage is brought down to the floor, never below. A storage that starts below the
  * floor -- a smaller capacity asked of the constructor, a moved-from buffer's none -- grows as its appends need, as any
- * other. A storage grown for a reply stays through ten decisions without it, and a need that stays low brings it down
- * in steps.
+ * other. A storage grown for a reply stays through at least ten decisions without it, and a need that stays low
+ * brings it down in steps.
  * Nothing else allocates or frees storage: @ref consume, @ref reset and @ref compact move cursors and bytes only. One
  * byte of the storage stays free: the buffer holds at most MAX_CAPACITY - 1 bytes. A view from @ref readable_span
  * stays valid until the next append, or @ref compact of a buffer that holds bytes.
@@ -96,8 +96,8 @@ public:
     /// twice the measure: eight times below the point where it grows (full), so replies within a factor eight keep it.
     static constexpr size_t SHRINK_DIVISOR = 8;
     /// At each decision the measure -- the most the buffer held -- loses 1/DECAY_DIVISOR of itself, and the append it
-    /// makes raises it to what the buffer then holds: a storage grown for a reply stays through ten decisions without
-    /// it (7/8 to the 11th power is under 1/4), and a need that stays low brings it down in steps.
+    /// makes raises it to what the buffer then holds: a storage grown for a reply stays through at least ten decisions
+    /// without it (7/8 to the 11th power is under 1/4), and a need that stays low brings it down in steps.
     static constexpr size_t DECAY_DIVISOR = 8;
 
     /**

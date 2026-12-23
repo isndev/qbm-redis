@@ -201,8 +201,8 @@ public:
             }
         }
 
-        // No compact(): the parser's buffer gives storage larger than its
-        // default back by itself, once every buffered byte is consumed.
+        // No compact(): the parser's buffer brings storage grown for a large reply back down by itself, in steps, at
+        // later appends that find it empty (InputBuffer's class text); a connection that reads nothing more keeps it.
     }
 
     void
