@@ -4,7 +4,9 @@
 #include <qbm/redis/parser.h>
 
 #include <cstdio>
+#include <span>
 #include <string>
+#include <string_view>
 
 namespace {
 bool
@@ -34,7 +36,31 @@ run_probe() {
 }
 } // namespace
 
-#if defined(QB_EXPECTED_ABI_PARSER_MAIN)
+#if defined(QB_EXPECTED_ABI_PARSER_EVERY)
+// The object scripts/check-expected-abi.sh compares and never links: it holds every function of the parser's headers
+// that is no template. The templates that no such function reaches are instantiated here, one use each.
+void
+instantiate_templates() {
+    qb::redis::parser::RespParser parser;
+    (void) parser.feed(std::span<const char>());
+    (void) qb::redis::parser::Serializer::serialize_command(std::string_view("PING"));
+}
+
+// The comparison's controls: nobody calls them, and each has one name and two bodies.
+namespace qb::redis::parser {
+inline int
+abi_control_function() {
+    return __cplusplus > 202002L ? 23 : 20;
+}
+
+struct AbiControl {
+    int
+    member() const {
+        return __cplusplus > 202002L ? 23 : 20;
+    }
+};
+} // namespace qb::redis::parser
+#elif defined(QB_EXPECTED_ABI_PARSER_MAIN)
 extern "C" int parser_helper();
 int
 main() {
