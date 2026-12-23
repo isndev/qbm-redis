@@ -1,0 +1,9 @@
+# qbm-redis: the cases this row skips, measured from a run (each reason: the run's [skip] lines)
+disabled-case:qbm-redis-test-integration-cluster-commands:Resp2AndResp3/ClusterRealTest.DISABLED_InfoNodesSlotsMyidKeyslot/RESP2
+disabled-case:qbm-redis-test-integration-cluster-commands:Resp2AndResp3/ClusterRealTest.DISABLED_InfoNodesSlotsMyidKeyslot/RESP3
+disabled-case:qbm-redis-test-integration-module-commands:Resp2AndResp3/ModuleTest.DISABLED_LoadAndUnloadRealModule/RESP2
+disabled-case:qbm-redis-test-integration-module-commands:Resp2AndResp3/ModuleTest.DISABLED_LoadAndUnloadRealModule/RESP3
+disabled-case:qbm-redis-test-integration-server-introspection:Resp2AndResp3/ServerIntrospectionTest.DISABLED_PersistenceBgsaveLastsave/RESP2
+disabled-case:qbm-redis-test-integration-server-introspection:Resp2AndResp3/ServerIntrospectionTest.DISABLED_PersistenceBgsaveLastsave/RESP3
+disabled-case:qbm-redis-test-integration-server-introspection:Resp2AndResp3/ServerIntrospectionTest.DISABLED_SyncPsyncResolve/RESP2
+disabled-case:qbm-redis-test-integration-server-introspection:Resp2AndResp3/ServerIntrospectionTest.DISABLED_SyncPsyncResolve/RESP3

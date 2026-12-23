@@ -327,11 +327,24 @@ jobs:
           PY
 
       - name: Run the qbm-redis suite
+        env:
+          GTEST_COLOR: 'no'
+          GTEST_OUTPUT: 'xml:${{ runner.temp }}/redis-cases/'
+          # Exercise the exact RESP buffer limit on every run.
+          QBM_REDIS_TEST_LARGE_BUFFERS: '1'
         run: |
+          mkdir -p "${RUNNER_TEMP}/redis-cases"
           python3 module/tests/shared/run-with-unix-redis.py --docker-image ghcr.io/isndev/qbm-redis/redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499 -- \
             ctest --test-dir build -L 'module:qbm-redis' \
                 --output-on-failure \
+                --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
                 --output-junit "${RUNNER_TEMP}/results.xml"
+
+      # CTest can report a passing binary even if some of its GoogleTest cases skipped.
+      - name: Check each skipped GoogleTest case against the module list
+        run: |
+          python3 qb/scripts/ci-gtest-skips.py --single-row "${RUNNER_TEMP}/redis-cases" --row qbm-redis \
+            --junit "${RUNNER_TEMP}/results.xml" --list module/.github/ci/gtest-skips/qbm-redis.txt
 
       # THE anti-vacuity gate. ctest already exited 0 above -- including in the world where
       # every integration test skipped itself because the daemon was unreachable. This reads
