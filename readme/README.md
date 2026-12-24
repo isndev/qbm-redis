@@ -81,14 +81,14 @@ resolves qb itself. Do not hand-add the include directory; the `redis/` headers 
 ## TLS and time
 
 - **TLS** — there is no redis-specific SSL option. Transport security follows the framework-wide `QB_HAS_SSL` (derived
-  from OpenSSL detection). With SSL on, the `qb::redis::tcp::ssl::client` alias exists (`redis.h:5112-5118`); with it
+  from OpenSSL detection). With SSL on, the `qb::redis::tcp::ssl::client` alias exists (`redis.h:5116-5122`); with it
   off, the build emits a status note and only cleartext TCP is available. For `rediss://`, certificate and hostname
   verification is on by default; `set_verify_peer(false)` disables it and must be set before `connect()`.
 - **Time — framework side.** Connect and command timeouts and the `RetryPolicy` delays are `qb::duration`. Defaults:
   `RetryPolicy.initial_delay` 100 ms, `max_delay` 30 s, `connect_timeout` zero (each attempt takes the 3 s of `connect()`);
   `connect()` default timeout 3 s;
   `command_timeout` is `qb::duration::zero()` (disabled). `set_command_timeout` is a connection-health watchdog, not a
-  per-command timer: on deadline it drops the whole connection (`redis.h:3161-3185,2439-2456`). `debug_sleep` also takes
+  per-command timer: on deadline it drops the whole connection (`redis.h:3164-3188,2440-2457`). `debug_sleep` also takes
   `qb::duration`.
 - **Time — Redis-protocol side.** Command arguments retain native Redis units. A duration is relative; an expiry
   timestamp is an absolute `system_clock` instant. The available overloads differ by command:
@@ -105,7 +105,7 @@ resolves qb itself. Do not hand-add the include directory; the `redis/` headers 
   So `expire(key, 60s)` sets 60 seconds, while `expireat` needs an absolute time point, not `60s`.
   `restore(key, dump, 60000)` uses a raw integer in milliseconds. Reply TTL values (`ttl`, `pttl`, `expiretime`,
   `pexpiretime`) are plain integers —
-  the unit lives in the method name, not a wrapped type (`key_commands.h:662,464,820,841`). Stream blocking and
+  the unit lives in the method name, not a wrapped type (`key_commands.h:656,462,814,835`). Stream blocking and
   idle-time arguments (`XREAD`/`XREADGROUP` `block`, `XCLAIM`/`XAUTOCLAIM` `min_idle_time`) are raw `long long`
   milliseconds with no chrono overload (`stream_commands.h:439,526,814,902`). Blocking-list timeouts (`BLPOP`,
   `BLMOVE`, ...) are seconds.
@@ -124,8 +124,8 @@ resolves qb itself. Do not hand-add the include directory; the `redis/` headers 
 - **Check the result.** `Reply<T>` carries a status and a typed value: `r.ok()`, `r.result()`, `r.error()`. Redis
   command errors are reported as `ok() == false`; they are not thrown.
 - **Pipeline.** Issue several callback-form commands without awaiting between them; each enqueues one handler and
-  replies return in FIFO order. Drain with the client's `await()` (`redis.h:3145-3149`) or the pipeline wrapper's
-  `flush()`, which calls `await()` (`redis.h:3371-3375`). The wrapper's `pending_reply_count()` reports the queue depth (`redis.h:3357-3361`).
+  replies return in FIFO order. Drain with the client's `await()` (`redis.h:3148-3152`) or the pipeline wrapper's
+  `flush()`, which calls `await()` (`redis.h:3374-3378`). The wrapper's `pending_reply_count()` reports the queue depth (`redis.h:3360-3364`).
 - **Generic escape hatch.** For a command without a typed wrapper, call `command<T>` with the verb and arguments:
 
   ```cpp
@@ -192,20 +192,20 @@ renames to avoid C++ standard-library and keyword collisions: `COPY` → `copyKe
 
 - **Auto-reconnect does not replay work.** On disconnect, all pending replies fail and predicted subscription state is
   cleared. After a reconnect you must re-issue any in-flight commands yourself; the configured handshake and a consumer's
-  confirmed subscriptions are what is replayed (`redis.h:2555-2612,4021-4022,4040-4055`).
+  confirmed subscriptions are what is replayed (`redis.h:2556-2613,4024-4025,4043-4058`).
 - **`set_command_timeout` drops the connection.** It is a health watchdog, not a per-command deadline: because FIFO
   pipelining cannot fail one mid-queue command without desyncing later replies, tripping the deadline disconnects and
-  fails every pending command (`redis.h:2439-2456,2390-2424`).
+  fails every pending command (`redis.h:2440-2457,2391-2425`).
 - **Auto-iterating scanners and `hvals` are callback-only.** All four no-cursor overloads — key-space `scan` plus
   `sscan` / `zscan` / `hscan` — and multi-key `hvals` buffer the whole result and fire the callback once; there is no
   coroutine form, so `co_await redis.scan("prefix*")` does not compile (only the cursor-taking
   `scan(cursor, pattern, count)` is awaitable), and a throwing callback is caught and logged, not propagated
-  (`key_commands.h:615-624`, `:595`, `:112-116`, `set_commands.h:110-111`, `hash_commands.h:678-689,880-887`).
+  (`key_commands.h:613-618`, `:593`, `:110-114`, `set_commands.h:108-109`, `hash_commands.h:675-682,873-878`).
 - **Empty required arguments resolve as a failed `Reply`, not a bad frame.** A required-variadic / required-collection
   command with nothing to act on (`del` / `exists` / `touch` / `unlink` with no keys, `lpush` / `rpush`, `sadd` / `srem`,
   `sdiffstore` and the other `*store`, `hdel` / `hmget` / `hmset`, `zmpop` / `bzmpop`, `geoadd`, `pfcount` / `pfmerge`,
   `script exists`, …) sends no frame and resolves the callback / awaiter with `ok() == false` and a reason in `error()`
-  via `fail_client` — never a silent no-op or a malformed command (`set_commands.h:161-162`, `reply.h:1567-1571`).
+  via `fail_client` — never a silent no-op or a malformed command (`set_commands.h:159-160`, `reply.h:1580-1584`).
 - **Every argument guard resolves the callback.** There is no silent no-op left: a command rejected client-side
   (empty key/member/field, empty key pack, a count below 1, …) invokes the callback — and resumes the coroutine —
   with `ok() == false` and a reason in `error()`, via `fail_client`. The single-argument guards on `scard` /

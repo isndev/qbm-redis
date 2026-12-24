@@ -133,7 +133,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `Reply` that owns their raw data. Custom parse-result types carry their own ownership
   responsibility. Terminal page errors survive aggregation; ordinary page setup or merge
   exceptions fail the automatic scan once. Completion callback exceptions are logged and
-  cannot trigger a second completion (`hash_commands.h:50-63`, `:89-102`, `:132-183`, `:678-687`).
+  cannot trigger a second completion (`hash_commands.h:50-63`, `:87-100`, `:130-181`, `:675-680`).
 - **Automatic scan failures retain their reason and partial items.** SCAN, SSCAN,
   HSCAN and ZSCAN deliver a failed terminal page as `ok()==false` with its `error()`;
   earlier successful pages remain in the result. Aggregated replies have no single
@@ -485,7 +485,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1482-1504,1507-1512,1516-1549; src/qbm/redis/reply.cpp:67-76)_
+  _(src/qbm/redis/reply.h:1495-1517,1520-1525,1529-1562; src/qbm/redis/reply.cpp:67-76)_
 
 ---
 
@@ -495,10 +495,12 @@ if (!r.ok()) {
   `redis.get("k", cb)`. Callback overloads are SFINAE-gated on
   `std::is_invocable_v<Func, Reply<T>&&>` — a wrong signature silently fails to
   match the overload rather than erroring at the call site.
-- **One-shot command callbacks preserve their value category.** A named callback passed as an
-  lvalue is borrowed and must outlive all its pending replies; its captures and mutable state remain
-  caller-owned. A temporary callback is owned by the pending reply and may hold move-only captures.
-  Auto-iterating scanners and retry wrappers have their own ownership contracts.
+- **A call that takes a callback owns it.** A temporary, or `std::move(cb)`, is moved in (move-only
+  captures are fine). One given by NAME is copied, so its scope may end before the reply; its own
+  state is then the copy's. `std::ref` shares the caller's object. A name whose type cannot be
+  copied is kept by reference: keep it alive until it has been called, or move it. The same on every
+  door: commands, scanners, `retrying()` / `following_redirects()`, `connect(cb)`, `send_oneway`,
+  `RedisPipeline`, the handshake, a consumer's commands.
 - **Auto-iterating scanners and multi-key `hvals` are callback-only.** The
   no-cursor `sscan`/`zscan`/`hscan` and fan-out `hvals` buffer the whole result
   and fire once; **no coroutine form**, and a throwing callback is caught/logged,
