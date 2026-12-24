@@ -291,6 +291,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   setters of a hook, a sink or a policy -- now touches nothing of the client once it is gone, and the callback is dropped
   uncalled. A hook that takes itself off its client while it runs keeps what it holds until it returns.
   `qbm-redis-test-system-callback-ends-in-the-call` holds each call, given its callback in each way.
+- **A callback may own the last reference to its client and end after its reply (Huly QB-1284).** With
+  `client->get([keep = client](auto &&) {}, key)` a client lives as long as its last command. The callback ended
+  inside the client's own read, and the client with it, while that read went on. What the end of a callback, a hook, a
+  sink or a policy may release now outlives the read: told a reply, or replaced by a handler of the client, it ends in
+  the same pass of the loop, after the pass's other handlers, before what `qb::io::async::defer()` queued and before
+  `await()` returns. One whose type is trivially destructible -- no capture, `this`, pointers -- and an awaited command
+  end as before; no command allocates more. `qbm-redis-test-system-callback-ends-in-the-loop` holds each way for a
+  callback to end.
 - **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
   consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
   every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler

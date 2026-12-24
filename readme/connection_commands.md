@@ -160,7 +160,7 @@ auth(Func &&func, const std::string &user, const std::string &password);
 
 Two argument shapes: one string is the legacy `requirepass` form (authenticates as the `default` user); two strings are
 the ACL `user` + `password` form. A rejected credential resolves with `ok() == false` and the server message (
-`WRONGPASS`, `NOPERM`) in `error()`. A `qb::redis::AuthError` class is declared (`reply.h:153`) but nothing in the
+`WRONGPASS`, `NOPERM`) in `error()`. A `qb::redis::AuthError` class is declared (`reply.h:154`) but nothing in the
 module ever constructs or throws it — a rejected `auth` reaches you only as `reply.error()` text, so do not write a
 `catch` clause for it. An `auth(...)` sent this way holds for one connection only: to authenticate every
 connection, reconnections included, configure it -- `with_auth(user, password)` -- and the client runs it as part of the
@@ -339,7 +339,7 @@ instead of guessing how many confirmations the server will send. Await `reset()`
 After success, an unsubscribe-all from the empty state resolves on Redis's single empty-state confirmation; re-authenticate
 if the server requires it, and call `hello(3)` again to regain RESP3. The connection itself remains open. The live
 RESP2/RESP3 tests cover channels, patterns, a pipelined command after the barrier and a command rejected during it.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3758-3804,3847-3860; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3862-3908,3951-3964; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
 
 
 

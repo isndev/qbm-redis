@@ -38,7 +38,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -405,6 +407,36 @@ TEST_F(RedisClientStaticExitOnceDeathTest, AConnectInFlight) {
 // `exit()` from the callback of a reply: the client's own dispatch is on the stack when its destructor runs.
 TEST_F(RedisClientStaticExitOnceDeathTest, ExitFromTheCallbackOfAReply) {
     EXPECT_EXIT(run_client(state::own_callback, site::main), ::testing::ExitedWithCode(0), stderr_is(verdict(0, 1, 0, 1, 0, 0, 0)));
+}
+
+// What a client told ends at the tail of the loop's pass. A process that ends in that pass, from another client's callback:
+// the loop, as it goes, ends it.
+[[noreturn]] void
+run_two_clients_read_in_one_pass() {
+    std::atexit(judge);
+    relay                 &first  = redis_peer();
+    relay                 &second = redis_peer();
+    static at_exit<client> object{address(first)};
+    static client          other{address(second)};
+    make_ready(object.client, first);
+    make_ready(other, second);
+    for (client *one : {&object.client, &other})
+        one->ping([local = std::make_shared<frame_local>()](qb::redis::Reply<std::string> &&reply) {
+            called_with(outcome_of(reply));
+            if (g.calls == 2)
+                std::exit(3); // what this one keeps is on the stack: it does not end
+        });
+    pump_for(nullptr, 20ms); // both commands leave
+    for (int turn = 0; turn < 3; ++turn)
+        for (relay *one : {&first, &second})
+            one->step(); // both answers are there before the loop looks
+    std::this_thread::sleep_for(20ms);
+    pump_for(nullptr, 30s);
+    setup_failed("the replies never came");
+}
+
+TEST_F(RedisClientStaticExitOnceDeathTest, ExitWhileACallbackThatWasToldWaitsForItsEnd) {
+    EXPECT_EXIT(run_two_clients_read_in_one_pass(), ::testing::ExitedWithCode(0), stderr_is(verdict(0, 2, 0, 1, 0, 1, 0)));
 }
 
 // A coroutine that calls `exit()`: the thread's scheduler is destroyed from inside one of its coroutines, abandons the

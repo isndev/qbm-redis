@@ -99,7 +99,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   decorated errors keep the server message. `raw()` owns the complete original value,
   and `attributes()` borrows its outermost `const parser::Map *` (null when absent).
   Metadata blocks are not merged; moving or releasing `raw()` transfers their lifetime
-  (`src/qbm/redis/reply.h:1408-1422`).
+  (`src/qbm/redis/reply.h:1409-1423`).
 - **Command groups are CRTP mixins** (`key_commands<Derived>`,
   `string_commands<Derived>`, …) composed into the client. You never
   instantiate them directly. Method names are lowercase Redis verbs, with
@@ -464,8 +464,11 @@ if (!r.ok()) {
   callback told no reply came, `on_disconnected`, `on_down`, `on_connected`, `on_retry` or a
   `connect(cb)` verdict may destroy it; NEVER destroy it in the callback of a reply or in
   `on_message` (the read below is its own): `defer([last = std::move(shared)] {})`. A
-  callback that owns the last reference may end inside the call it is given to (moved from,
-  or replaced by a setter): that call touches nothing of the client after. A
+  callback may own the last reference (`c->get([keep = c](auto &&) {}, key)`): told a reply,
+  it ends in the same loop pass, after the pass's other handlers, before what `defer()` queued
+  and before `await()` returns (at once when trivially destructible), as does a hook, a sink or
+  a policy a handler replaces; ended inside the call it is given to (moved from, or replaced by
+  a setter), that call touches nothing of the client after. A
   `node_pool` destroyed disconnects its node clients first: what was in flight on one
   fails once with "disconnected", inside the pool's destructor, and `node_pool::get()`
   returns nullptr from then on -- a callback or a hook that runs there is refused a node:
@@ -490,7 +493,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1529-1551,1554-1559,1563-1596; src/qbm/redis/reply.cpp:67-76)_
+  _(src/qbm/redis/reply.h:1582-1608,1611-1616,1620-1653; src/qbm/redis/reply.cpp:67-76)_
 
 ---
 
