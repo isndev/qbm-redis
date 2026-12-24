@@ -875,12 +875,13 @@ TEST_F(ReconnectContract, AFailedAdoptionSaysHowItsHandshakeEnded) {
     EXPECT_EQ(held.error, "connect failed -- the attempt: LOADING Redis is loading the dataset in memory");
 }
 
-// An adopted socket may be no link at all: its connect was refused, its peer has hung up, it was never opened, or never
-// connected. Nothing else happens on it, so what the client was given is answered then: once, from the loop, in the words
-// of a failed attempt -- by callback and by co_await, whether the handshake has a step to wait for or none.
+// An adopted socket may be no link at all: its connect was refused, its peer has hung up -- before the adoption, or between
+// it and the loop's next pass --, it was never opened, or never connected. Nothing else happens on it, so what the client
+// was given is answered then: once, from the loop, in the words of a failed attempt -- by callback and by co_await, whether
+// the handshake has a step to wait for or none.
 TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
-    enum class Socket { refused, hung_up, unopened, unconnected };
-    for (const Socket kind : {Socket::refused, Socket::hung_up, Socket::unopened, Socket::unconnected})
+    enum class Socket { refused, hung_up, hangs_up, unopened, unconnected };
+    for (const Socket kind : {Socket::refused, Socket::hung_up, Socket::hangs_up, Socket::unopened, Socket::unconnected})
         for (const bool steps : {false, true})
             for (const bool under_a_handler : {false, true}) {
 #if defined(_WIN32)
@@ -898,15 +899,19 @@ TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
                     qb::io::tcp::socket socket, peer;
                     if (kind == Socket::refused) {
                         ASSERT_NE(socket.connect(dead), 0);
-                    } else if (kind == Socket::hung_up) {
+                    } else if (kind == Socket::hung_up || kind == Socket::hangs_up) {
                         ASSERT_EQ(socket.connect_v4("127.0.0.1", server.port), 0);
                         while (server.listener.accept(peer) != qb::io::SocketStatus::Done)
                             continue;
-                        peer.close();
+                        if (kind == Socket::hung_up) {
+                            peer.close();
+                            ASSERT_GT(qb::io::socket::handle_read_ready(socket.native_handle(), 20s), 0) << "the end of the peer never came";
+                        }
                     } else if (kind == Socket::unconnected) {
                         ASSERT_EQ(socket.init(), 0);
                     }
-                    adopting = true;
+                    const auto handle = socket.native_handle();
+                    adopting          = true;
                     ASSERT_TRUE(client.setup_connection(dead, std::move(socket)));
                     const auto told_by = [&](char const *who, qb::redis::Reply<std::string> const &reply) {
                         told.push_back((adopting ? std::string{"inside the call, "} : std::string{}) + who
@@ -918,6 +923,10 @@ TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
                         told_by("co_await: ", reply);
                     }(client, told_by));
                     adopting = false;
+                    if (kind == Socket::hangs_up) {
+                        peer.close();
+                        ASSERT_GT(qb::io::socket::handle_read_ready(handle, 20s), 0) << "the end of the peer never came";
+                    }
                 };
                 std::unique_ptr<Peer> first;
                 if (under_a_handler) {
@@ -943,8 +952,12 @@ TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
                 ASSERT_TRUE(run_until([&] { return told.size() >= 2; }, 20000ms)) << "a waiter was left without an answer";
                 settle(5ms);
                 ASSERT_EQ(told.size(), 2u) << "a waiter was told twice";
+                // A socket that was a link says it was lost; one that never was, that there was none.
+                const bool        never = kind == Socket::unopened || kind == Socket::unconnected;
+                const std::string ended =
+                    std::string{"connect failed -- the attempt: "} + (never ? "connection / TLS handshake failed" : "disconnected");
                 for (auto const &answer : told)
-                    EXPECT_TRUE(answer.starts_with("callback: ") || answer.starts_with("co_await: ")) << answer;
+                    EXPECT_TRUE(answer == "callback: " + ended || answer == "co_await: " + ended) << answer;
                 EXPECT_NE(told[0].substr(0, 9), told[1].substr(0, 9));
                 EXPECT_EQ(client.state(), qb::io::connection_state::down);
                 EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);

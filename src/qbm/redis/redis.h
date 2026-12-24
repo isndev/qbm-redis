@@ -748,19 +748,24 @@ private:
         return false;
     }
 
-    /// Whether a socket given to `setup_connection()` can be a link: open, and connected or on its way. One that was never
-    /// connected reports nothing to the loop on some systems, and its client would wait for ever; refused or ended by its
-    /// peer, it says so once it is read. (Windows tells a connect in progress as it tells none: not looked at there.)
-    [[nodiscard]] static bool
-    can_be_link_(typename QB_IO_::transport_io_type const &socket) noexcept {
+    /// How the attempt of a socket given to `setup_connection()` has ended already; null for a link, or one on its way. One
+    /// that was never connected reports nothing to the loop on some systems, and its client would wait for ever. (Windows
+    /// tells a connect in progress as it tells none: only a closed socket is seen there, the others once they are read.)
+    [[nodiscard]] static char const *
+    ended_socket_(typename QB_IO_::transport_io_type const &socket) noexcept {
+        constexpr char const *no_link = "connection / TLS handshake failed";
         if (!socket.is_open())
-            return false;
+            return no_link;
 #if !defined(_WIN32)
-        char octet = 0;
-        if (qb::io::socket::recv(socket.native_handle(), &octet, 1, MSG_PEEK | MSG_DONTWAIT) < 0)
-            return qb::io::socket::get_last_errno() != ENOTCONN;
+        char      octet = 0;
+        const int got   = qb::io::socket::recv(socket.native_handle(), &octet, 1, MSG_PEEK | MSG_DONTWAIT);
+        const int error = got < 0 ? qb::io::socket::get_last_errno() : 0;
+        if (error == ENOTCONN)
+            return no_link;
+        if (got == 0 || (got < 0 && !qb::io::socket::not_recv_error(error)))
+            return "disconnected"; // refused, or left by its peer
 #endif
-        return true;
+        return nullptr;
     }
 
     /// Install an opened socket as the client's link and start reading: the handshake comes next.
@@ -1239,7 +1244,7 @@ private:
     handshake_(qb::duration limit, std::shared_ptr<bool> alive, std::uint64_t epoch) {
         const std::uint64_t id = ++_handshake_seq;
         _live_handshake        = id;
-        // An adopted link may be gone before this first runs, and ready would then never be left: judged below, as a step is.
+        // An adopted link may be lost before this first runs, and ready would then never be left: judged below, as a step is.
         if (_link_open && !handshake_has_steps_()) {
             enter_ready_();
             co_return attempt_outcome::ready;
@@ -1814,7 +1819,7 @@ public:
         if (!begin_lifecycle_())
             return false;
         _uri = std::move(uri);
-        if (_link_ending || !can_be_link_(raw_io)) {
+        if (_link_ending || ended_socket_(raw_io)) {
             ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::move(raw_io), _alive, _epoch));
         } else {
             install_link_(std::move(raw_io));
@@ -2006,8 +2011,8 @@ private:
             co_await link_ended_awaiter{*this};
             if (!*alive || epoch != _epoch)
                 co_return;
-            if (!can_be_link_(*owed)) {
-                _attempt_error = "connection / TLS handshake failed";
+            if (char const *const ended = ended_socket_(*owed)) {
+                _attempt_error = ended;
                 enter_down_(qb::io::down_reason::peer);
                 co_return;
             }
