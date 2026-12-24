@@ -5070,6 +5070,8 @@ class RetryingClient<Redis<QB_IO_>>
                 } catch (...) {
                     QB_LOG_WARN("[qbm][redis] command_retry on_retry threw");
                 }
+                if (!*alive)
+                    return; // it destroyed the client: the retry is dropped, never called
             }
             last = std::move(reply);
             hold(); // outside the client's queues until it is issued again: await() waits for it
@@ -5334,6 +5336,8 @@ private:
                 } catch (...) {
                     QB_LOG_WARN("[qbm][redis] redirect resolver threw a non-std exception");
                 }
+                if (!*origin_alive)
+                    return; // it destroyed the client: dropped, never called
             }
             if (next == nullptr) {
                 deliver(std::move(reply));

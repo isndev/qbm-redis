@@ -399,6 +399,27 @@ TEST_F(CommandRetry, ARetryPendingWhenTheClientIsDestroyedIsDropped) {
     EXPECT_TRUE(out.seen.empty()) << "a client gone discards its pending work uninvoked, the retry included";
 }
 
+TEST_F(CommandRetry, AClientDestroyedByOnRetryIsNotReadAgain) {
+    // Told of a lost link, on_retry runs with no read of the client below it, where a callback may destroy the client: the
+    // retry is dropped with it.
+    FakeRedis server;
+    auto      client = std::make_unique<Client>(server.uri());
+    client->enable_auto_reconnect(qb::redis::RetryPolicy{}.with_max_attempts(0).with_initial_delay(10ms).with_jitter(false));
+    auto peer = connect(*client, server);
+    ASSERT_TRUE(peer);
+
+    Outcomes                 out;
+    qb::redis::command_retry retry;
+    retry.backoff = qb::io::reconnect_policy{}.with_max_attempts(3).with_initial_delay(1ms).with_jitter(false).with_on_retry(
+        [&client](int, qb::duration) { client.reset(); });
+    client->retrying(retry).get(out.get_sink(), "k");
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    peer->sock.disconnect();
+    ASSERT_TRUE(run_until([&] { return !client; }));
+    settle(20ms); // past the retry's time
+    EXPECT_TRUE(out.seen.empty()) << "a client gone discards its pending work uninvoked, the retry included";
+}
+
 TEST_F(CommandRetry, ARetryWaitingForItsBackoffIsPendingOnTheClient) {
     // A retry waiting for its backoff is the client's: outside its queues, await() would return and
     // pending_reply_count() say 0 with the command not done (Huly QB-129).

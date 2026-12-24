@@ -612,6 +612,33 @@ TEST_F(ClusterRedirects, AResolverThatThrowsHandsTheRedirectionToTheCaller) {
     EXPECT_EQ(client.stats().redirects, 0u);
 }
 
+TEST_F(ClusterRedirects, AnOriginDestroyedByTheResolverIsNotReadAgain) {
+    // Asked about another node's answer, the resolver runs with no read of the origin below it, where a callback may
+    // destroy the origin: the command is dropped with it.
+    FakeNode a, b;
+    auto     origin = std::make_unique<Client>(a.uri());
+    Client   node{b.uri()};
+    auto     pa = connect(*origin, a);
+    auto     pb = connect(node, b);
+    ASSERT_TRUE(pa && pb);
+    Outcomes out;
+
+    origin
+        ->following_redirects([&, asked = 0](std::string const &, std::uint16_t) mutable {
+            if (++asked == 2)
+                origin.reset();
+            return &node;
+        })
+        .get(out.get_sink(), "k");
+    EXPECT_EQ(pa->expect(1).size(), 1u);
+    pa->send("-MOVED 3999 " + b.endpoint() + "\r\n");
+    EXPECT_EQ(pb->expect(1), (std::vector<Command>{{"GET", "k"}}));
+    pb->send("-MOVED 3999 " + b.endpoint() + "\r\n");
+    ASSERT_TRUE(run_until([&] { return !origin; }));
+    EXPECT_TRUE(pb->expect(1, 50ms).empty()) << "sent on for a client that is gone";
+    EXPECT_TRUE(out.seen.empty()) << "dropped, never called: what a destroyed client does with its own pending commands";
+}
+
 TEST_F(ClusterRedirects, NoRedirectionIsFollowedWithMaxRedirectsZero) {
     FakeNode a, b;
     Client   client{a.uri()};
