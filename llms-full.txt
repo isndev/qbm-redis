@@ -156,9 +156,10 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
 - **`AsyncResult<std::string>` stores string success values.** Construct an error explicitly
   with `AsyncResult<T>::from_error(std::string)` (also on `void`); an empty message still
   means failure. Other supported payload types retain their existing constructors
-  (`server_reply.h:357-389`, `:435-450`). For `AsyncResult<void>`, `error()` throws
+  (`server_reply.h:362-395`, `:443-458`). For `AsyncResult<void>`, `error()` throws
   `std::bad_optional_access` on success; check `has_error()` before accessing its message
-  (`server_reply.h:456-467`).
+  (`server_reply.h:464-475`). For any other `T`, `value()` of a failure throws `std::logic_error` (`server_reply.h:406-409`).
+  It is one type in C++20 and in C++23: two files of a program may hand one over, each in its mode.
 
 ### Time / units (critical boundary)
 
@@ -1229,17 +1230,17 @@ All derive from `qb::redis::Error : std::exception` (`reply.h:97`; `what()` vali
 | `SecurityError` | `reply.h:850` | Serialized argument exceeds `REDIS_MAX_STRING_SIZE`. |
 
 ### Server-side reply helpers (`server_reply.h`)
-- `ServerReply<T>` (`server_reply.h:50`, +`void` specialization) — `{bool ok; T value; std::string error;}` with ref-qualified `result()`.
-- `ValueExtractor` (`server_reply.h:104`) — non-throwing `std::optional`-based accessors over a **borrowed** `parser::Value` (must outlive the extractor): `as_string/as_string_view/as_integer/as_double/as_bool/as_array/as_map/as_set/is_null/is_error/raw`.
-- `AsyncResult<T>` (`server_reply.h:357`, +`void` at `server_reply.h:435`) — coroutine-friendly result wrapper; `is_ok()`, `has_error()`, `operator bool`, and for non-void `T`, ref-qualified `value()` and `operator->`.
+- `ServerReply<T>` (`server_reply.h:52`, +`void` specialization) — `{bool ok; T value; std::string error;}` with ref-qualified `result()`.
+- `ValueExtractor` (`server_reply.h:106`) — non-throwing `std::optional`-based accessors over a **borrowed** `parser::Value` (must outlive the extractor): `as_string/as_string_view/as_integer/as_double/as_bool/as_array/as_map/as_set/is_null/is_error/raw`.
+- `AsyncResult<T>` (`server_reply.h:362`, +`void` at `server_reply.h:443`) — coroutine-friendly result wrapper, one type in C++20 and in C++23 (two files of one program may hand one over, each in its mode); `is_ok()`, `has_error()`, `operator bool`, and for non-void `T`, ref-qualified `value()` and `operator->`, which throw `std::logic_error` on a failure.
   `explicit AsyncResult(T&&)` constructs a value. For exact `T=std::string`, a string means success;
-  use `[[nodiscard]] static AsyncResult from_error(std::string error)` for failure (`server_reply.h:387`, `:448`).
+  use `[[nodiscard]] static AsyncResult from_error(std::string error)` for failure (`server_reply.h:393`, `:456`).
   The factory also accepts an empty error string. Other supported payload types retain the existing
   `explicit AsyncResult(std::string&&)` error constructor; `AsyncResult<void>{}` succeeds. For `AsyncResult<void>`,
   `error() const` returns the stored failure message and throws `std::bad_optional_access` on success.
   Check `has_error()` first; an empty stored message still means failure.
-- `extract_string` / `extract_integer` / `extract_string_array` / `extract_string_map` (`server_reply.h:288-335`), `extract_stream_id` / `extract_score_member` (`server_reply.h:488, :514`) — caller-side templates return `qb::expected` (no exceptions). An address of a helper needs a specialization, e.g. `&extract_integer<>`.
-- Compiled `detail::extract_string_value` through `detail::extract_score_member_value` (`server_reply.h:272-278`) exchange values/errors through references, so C++20 and C++23 may mix.
+- `extract_string` / `extract_integer` / `extract_string_array` / `extract_string_map` (`server_reply.h:290-337`), `extract_stream_id` / `extract_score_member` (`server_reply.h:496, :522`) — caller-side templates return `qb::expected` (no exceptions). An address of a helper needs a specialization, e.g. `&extract_integer<>`.
+- Compiled `detail::extract_string_value` through `detail::extract_score_member_value` (`server_reply.h:274-280`) exchange values/errors through references, so C++20 and C++23 may mix.
 
 ---
 

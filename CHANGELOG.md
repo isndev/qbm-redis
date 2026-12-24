@@ -320,6 +320,12 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `Reply<std::vector<pipeline_result>>`: one summary a command, the values in `raw()`. An aborted transaction is not
   `ok()`, and its raw value is null. `exec<Result>()` with a type of one's own decodes as it did. Held by
   `qbm-redis-test-system-transaction-replies`.
+- **`AsyncResult<T>` is one type in C++20 and in C++23 (Huly QB-1284).** It held a `qb::expected`, which is
+  `std::expected` in C++23 and qb's own type in C++20: an `AsyncResult` handed from a file compiled in one mode to a
+  file compiled in the other read a value as an error, and an error as a value. It has its own storage now, the size is
+  the one it had, and `value()` of a failure throws `std::logic_error` in both modes, as it did in C++20; in C++23 it
+  threw `std::bad_expected_access<std::string>`. One C++20 case changes: `AsyncResult<qb::unexpected<std::string>>`
+  made from a string is an error, as for every other `T`; it was a value, and C++23 refused the type.
 
 ## [3.3.0] - 2026-10-26
 

@@ -141,9 +141,10 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
 - **`AsyncResult<std::string>` stores string success values.** Construct an error explicitly
   with `AsyncResult<T>::from_error(std::string)` (also on `void`); an empty message still
   means failure. Other supported payload types retain their existing constructors
-  (`server_reply.h:357-389`, `:435-450`). For `AsyncResult<void>`, `error()` throws
+  (`server_reply.h:362-395`, `:443-458`). For `AsyncResult<void>`, `error()` throws
   `std::bad_optional_access` on success; check `has_error()` before accessing its message
-  (`server_reply.h:456-467`).
+  (`server_reply.h:464-475`). For any other `T`, `value()` of a failure throws `std::logic_error` (`server_reply.h:406-409`).
+  It is one type in C++20 and in C++23: two files of a program may hand one over, each in its mode.
 
 ### Time / units (critical boundary)
 

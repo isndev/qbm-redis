@@ -29,8 +29,10 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <qbm/redis/reply.h>
 #include <qbm/redis/server_reply.h>
@@ -581,19 +583,24 @@ TEST(AsyncResult, ErrorHoldsMessage) {
     EXPECT_TRUE(integer_error.has_error());
     EXPECT_EQ(integer_error.error(), "explicit integer failure");
 
-#if !QB_COMPAT_HAS_STD_EXPECTED
-    // std::expected forbids unexpected<T> as a payload. The C++20 backport
-    // allows it and historically selects its T&& value constructor here.
-    // Preserve that constructor while making the explicit factory a failure.
+    // The same meaning in C++20 and in C++23, whatever T is: a string is an error for every T but std::string.
     using Tagged = qb::unexpected<std::string>;
-    qb::redis::AsyncResult<Tagged> legacy(std::string("legacy"));
-    ASSERT_TRUE(legacy.is_ok());
-    EXPECT_EQ(legacy.value().error(), "legacy");
-    auto tagged_error = qb::redis::AsyncResult<Tagged>::from_error("explicit tagged failure");
-    EXPECT_FALSE(tagged_error.is_ok());
-    EXPECT_TRUE(tagged_error.has_error());
-    EXPECT_EQ(tagged_error.error(), "explicit tagged failure");
-#endif
+    qb::redis::AsyncResult<Tagged> tagged(std::string("a tagged failure"));
+    ASSERT_TRUE(tagged.has_error());
+    EXPECT_EQ(tagged.error(), "a tagged failure");
+    EXPECT_EQ(qb::redis::AsyncResult<Tagged>(Tagged(std::string("a value"))).value().error(), "a value");
+    EXPECT_TRUE(qb::redis::AsyncResult<Tagged>::from_error("explicit tagged failure").has_error());
+}
+
+TEST(AsyncResult, TheValueOfAFailureThrowsTheSameInEveryLanguageMode) {
+    auto       failed = qb::redis::AsyncResult<std::string>::from_error("refused");
+    const auto read   = failed;
+    EXPECT_THROW((void) failed.value(), std::logic_error);
+    EXPECT_THROW((void) read.value(), std::logic_error);
+    EXPECT_THROW((void) std::move(failed).value(), std::logic_error);
+    EXPECT_THROW((void) read->size(), std::logic_error);
+    EXPECT_EQ(read.error(), "refused");
+    EXPECT_THROW((void) qb::redis::AsyncResult<int>(7).error(), std::bad_variant_access);
 }
 
 TEST(AsyncResult, ArrowOperator) {
