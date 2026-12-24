@@ -22,7 +22,6 @@
 #include <map>
 #include <sstream>
 #include <string>
-#include <tuple>
 #include <vector>
 #include <qb/system/parse.h>
 #include <qb/system/time.h> // qb::duration / qb::detail::to_ev_seconds — debug_sleep() takes one
@@ -498,11 +497,8 @@ public:
         // Decoded by its command-local tag, then delivered as Reply<qb::json> with ok, the
         // decoded value, the raw reply and the reason all carried across -- the former reshape
         // copied ok() alone and dropped the reason of a failed reply.
-        const detail::client_life<Func> life{derived()};
-        auto                            answer =
-            [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<reply::command_info_json_reply> &&reply) mutable {
-                std::get<0>(f)(Reply<qb::json>{reply.ok(), std::move(reply.result().value), std::move(reply.raw()), std::move(reply.error())});
-            };
+        const detail::client_life<Func>                           life{derived()};
+        detail::json_answer<Func, reply::command_info_json_reply> answer{std::forward<Func>(func)};
         if (!life) [[unlikely]]
             return derived();
         return derived().template command<reply::command_info_json_reply>(std::move(answer), detail::verb<"COMMAND">, "INFO", command_names);
@@ -642,11 +638,8 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<qb::json> &&>, Derived &>
     command_stats(Func &&func) {
-        const detail::client_life<Func> life{derived()};
-        auto                            answer =
-            [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<reply::command_stats_json_reply> &&reply) mutable {
-                std::get<0>(f)(Reply<qb::json>{reply.ok(), std::move(reply.result().value), std::move(reply.raw()), std::move(reply.error())});
-            };
+        const detail::client_life<Func>                            life{derived()};
+        detail::json_answer<Func, reply::command_stats_json_reply> answer{std::forward<Func>(func)};
         if (!life) [[unlikely]]
             return derived();
         return derived().template command<reply::command_stats_json_reply>(std::move(answer), detail::verb<"INFO">, "commandstats");
@@ -878,10 +871,8 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<qb::json> &&>, Derived &>
     role(Func &&func) {
-        const detail::client_life<Func> life{derived()};
-        auto answer = [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<reply::role_json_reply> &&reply) mutable {
-            std::get<0>(f)(Reply<qb::json>{reply.ok(), std::move(reply.result().value), std::move(reply.raw()), std::move(reply.error())});
-        };
+        const detail::client_life<Func>                   life{derived()};
+        detail::json_answer<Func, reply::role_json_reply> answer{std::forward<Func>(func)};
         if (!life) [[unlikely]]
             return derived();
         return derived().template command<reply::role_json_reply>(std::move(answer), detail::verb<"ROLE">);

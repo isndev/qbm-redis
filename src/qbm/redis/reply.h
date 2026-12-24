@@ -1683,6 +1683,44 @@ struct command_info_json_reply {
 [[nodiscard]] command_info_json_reply parse(ParseTag<command_info_json_reply>, const ReplyValue &reply);
 } // namespace reply
 
+namespace detail {
+/**
+ * @brief The callback of a command whose answer is decoded by a tag of its own and handed to the application as JSON.
+ * @details A class, as present_answer, not a closure that captures the callable: MSVC moves the initialiser of a capture
+ *          once more into its closure, and a const callable, which nothing moves from, is copied there.
+ * @tparam Func The application's callable, as a forwarding reference deduced it.
+ * @tparam Tag  What the command decodes: its `value` is the JSON.
+ */
+template <typename Func, typename Tag>
+class json_answer {
+    kept_callable_t<Func> _func;
+
+public:
+    explicit json_answer(Func &&func)
+        : _func(std::forward<Func>(func)) {}
+
+    void
+    operator()(Reply<Tag> &&reply) {
+        _func(Reply<qb::json>{reply.ok(), std::move(reply.result().value), std::move(reply.raw()), std::move(reply.error())});
+    }
+};
+
+/// The callback nil_as_default() makes: `T{}` where the server answered nil.
+template <typename Func, typename T>
+class present_answer {
+    kept_callable_t<Func> _func;
+
+public:
+    explicit present_answer(Func &&func)
+        : _func(std::forward<Func>(func)) {}
+
+    void
+    operator()(Reply<std::optional<T>> &&reply) {
+        _func(Reply<T>{reply.ok(), std::move(reply.result()).value_or(T{}), std::move(reply.raw()), std::move(reply.error())});
+    }
+};
+} // namespace detail
+
 /**
  * @brief Adapt a callback typed for `Reply<T>` to a command decoded as `std::optional<T>`, delivering
  *        a nil reply as a value-initialised @p T (an empty vector, zero).
@@ -1698,9 +1736,7 @@ struct command_info_json_reply {
 template <typename T, typename Func>
 [[nodiscard]] auto
 nil_as_default(Func &&func) {
-    return [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<std::optional<T>> &&reply) mutable {
-        std::get<0>(f)(Reply<T>{reply.ok(), std::move(reply.result()).value_or(T{}), std::move(reply.raw()), std::move(reply.error())});
-    };
+    return detail::present_answer<Func, T>{std::forward<Func>(func)};
 }
 
 } // namespace qb::redis
