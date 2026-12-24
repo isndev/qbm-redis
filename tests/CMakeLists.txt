@@ -165,6 +165,10 @@ qredis_test(unit serialization-failure unit/commands/serialization-failure.cpp E
 # (Huly QB-644, QB-652, QB-655).
 qredis_test(unit command-reply-types unit/commands/command-reply-types.cpp EXTRA_LABELS commands)
 
+# SYSTEM -- every variadic command in both forms, from every kind of text, and awaited after that text has changed
+# (Huly QB-1284). A loopback peer reads the words, no daemon.
+qredis_test(system variadic-commands system/connection/variadic-commands.cpp EXTRA_LABELS commands coroutine)
+
 # SYSTEM -- the client's side of the reconnect contract (Huly QB-126a): the handshake gate, held work,
 # terminal disconnect, refusals, the state machine and its notifications. A loopback peer, no daemon.
 qredis_test(system reconnect-contract system/connection/reconnect-contract.cpp EXTRA_LABELS coroutine)

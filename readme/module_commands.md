@@ -48,7 +48,7 @@ seconds-versus-milliseconds boundary documented for key-expiry commands does not
 > `MODULE LOAD` **executes server-side native code.** A loaded module runs in the server's address space with no
 > sandbox — it can register commands, allocate memory, and crash or compromise the server. Treat `module_load` like any
 > other privileged admin operation: the module is a thin RESP wrapper and performs no authorization of its own; gate it
-> behind Redis ACLs and trusted input. (`module_commands.h:106`; FACTBOOK invariant on destructive admin commands.)
+> behind Redis ACLs and trusted input. (`module_commands.h:107`; FACTBOOK invariant on destructive admin commands.)
 
 > The client is **not thread-safe.** Issue module commands from a single I/O thread / strand, like every other command.
 
@@ -69,13 +69,13 @@ only `connection_commands` and `subscription_commands`. Each method forwards to 
 
 The reply type `T` differs per command (`qb::json`, `status`, `std::vector<std::string>`); the table below lists each.
 
-Variadic coroutine `module_load` accepts literal arguments. Its by-value captures copy owning lvalues and move rvalues;
-pointers and `std::string_view` still borrow their data until command serialization when the awaiter suspends.
-<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:86-92 -->
+Variadic coroutine `module_load` accepts literal arguments. The awaitable keeps its arguments by value, the text behind
+a C string or a `std::string_view` included: the caller's may go before the command is awaited.
+<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:86-93 -->
 
 ### Reading a `Reply<T>`
 
-Every command resolves to `qb::redis::Reply<T>` (`reply.h:1290`):
+Every command resolves to `qb::redis::Reply<T>` (`reply.h:1347`):
 
 - `reply.ok()` / `explicit operator bool` — `true` when the command round-tripped successfully.
 - `reply.result()` (or its alias `reply.value()`) — the typed payload `T`.
@@ -180,7 +180,7 @@ template <typename... Args>
 auto module_load(const std::string &path, Args&&... args);
                                                    // -> redis_awaiter yielding Reply<status>
 
-// Callback — module_commands.h:105
+// Callback — module_commands.h:106
 template <typename Func, typename... Args>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 module_load(Func &&func, const std::string &path, Args&&... args);
@@ -216,17 +216,17 @@ auto r2 = co_await redis.module_load(
     "/opt/redis/modules/redisearch.so", "MAXSEARCHRESULTS", "100000");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:86-92 (derived) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:86-93 (derived) -->
 
 > `module_load` runs untrusted native code in the server process. See the security note above.
 
 ### `module_unload` — unload a module
 
 ```cpp
-// Coroutine — module_commands.h:119
+// Coroutine — module_commands.h:120
 auto module_unload(const std::string &name);       // -> redis_awaiter yielding Reply<status>
 
-// Callback — module_commands.h:133
+// Callback — module_commands.h:134
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 module_unload(Func &&func, const std::string &name);
@@ -254,15 +254,15 @@ if (r.ok() && r.result().ok())
     qb::io::cout() << "ReJSON unloaded" << std::endl;
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:118-121 (derived) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:119-122 (derived) -->
 
 ### `module_help` — fetch help text
 
 ```cpp
-// Coroutine — module_commands.h:146
+// Coroutine — module_commands.h:147
 auto module_help();                                // -> redis_awaiter yielding Reply<std::vector<std::string>>
 
-// Callback — module_commands.h:160
+// Callback — module_commands.h:161
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::string>> &&>, Derived &>
 module_help(Func &&func);
@@ -296,7 +296,7 @@ see [connection.md](./connection.md)).
 
 - **`MODULE` may be unsupported.** A server compiled without the modules API rejects the whole family with an
   `unknown command 'MODULE'` error. That surfaces as `!reply.ok()` with the server text in `reply.error()`: the reply
-  dispatcher turns a RESP error frame into a failed `Reply` and never throws it at your call site (`reply.h:1433-1439`),
+  dispatcher turns a RESP error frame into a failed `Reply` and never throws it at your call site (`reply.h:1490-1496`),
   so there is nothing to `catch`. Always handle the not-supported branch the way the tests do — by asserting
   `!reply.ok()` and matching the error text (`integration/admin/module-commands.cpp:90-106`).
 - **Two-layer success check for `status` replies.** For `module_load`/`module_unload`, `reply.ok()` only tells you the
@@ -325,4 +325,4 @@ see [connection.md](./connection.md)).
 - [connection.md](./connection.md) — opening a connection, `qb_load_modules`, linking `qbm::redis`, and the
   `qb::duration` connect/command deadlines.
 
-<!-- Verified-against: qbm/redis/src/qbm/redis/commands/module_commands.h, qbm/redis/src/qbm/redis/types.h:563 (status), qbm/redis/src/qbm/redis/reply.h:1290 (Reply), qbm/redis/tests/integration/admin/module-commands.cpp; FACTBOOK.json module_commands @ qb 3.3.0 -->
+<!-- Verified-against: qbm/redis/src/qbm/redis/commands/module_commands.h, qbm/redis/src/qbm/redis/types.h:563 (status), qbm/redis/src/qbm/redis/reply.h:1347 (Reply), qbm/redis/tests/integration/admin/module-commands.cpp; FACTBOOK.json module_commands @ qb 3.3.0 -->

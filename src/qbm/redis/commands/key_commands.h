@@ -137,9 +137,10 @@ public:
     template <typename... Keys>
     auto
     del(Keys &&...keys) {
-        return derived().template make_coro_command<long long>([this, ... keys = std::forward<Keys>(keys)](auto &&callback) mutable {
-            this->del(std::move(callback), std::forward<decltype(keys)>(keys)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+                this->del(std::move(callback), std::forward<decltype(keys)>(keys)...);
+            });
     }
 
     /**
@@ -187,9 +188,10 @@ public:
     template <typename... Keys>
     auto
     exists(Keys &&...keys) {
-        return derived().template make_coro_command<long long>([this, ... keys = std::forward<Keys>(keys)](auto &&callback) mutable {
-            this->exists(std::move(callback), std::forward<decltype(keys)>(keys)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+                this->exists(std::move(callback), std::forward<decltype(keys)>(keys)...);
+            });
     }
 
     /**
@@ -630,9 +632,10 @@ public:
     template <typename... Keys>
     auto
     touch(Keys &&...keys) {
-        return derived().template make_coro_command<long long>([this, ... keys = std::forward<Keys>(keys)](auto &&callback) mutable {
-            this->touch(std::move(callback), std::forward<decltype(keys)>(keys)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+                this->touch(std::move(callback), std::forward<decltype(keys)>(keys)...);
+            });
     }
 
     /**
@@ -700,9 +703,10 @@ public:
     template <typename... Keys>
     auto
     unlink(Keys &&...keys) {
-        return derived().template make_coro_command<long long>([this, ... keys = std::forward<Keys>(keys)](auto &&callback) mutable {
-            this->unlink(std::move(callback), std::forward<decltype(keys)>(keys)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+                this->unlink(std::move(callback), std::forward<decltype(keys)>(keys)...);
+            });
     }
 
     /**

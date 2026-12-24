@@ -28,7 +28,7 @@ run the loop until every handler has fired.
 
 `await()` is a non-blocking drain: it spins `qb::io::async::listener::current.run(EVRUN_NOWAIT)` while the reply queue
 is non-empty -- or a command is held, or a failure is still due from the loop -- and returns the client by reference
-(`redis.h:3144-3148`, the pump `:1458-1473`). It does not block the thread in the kernel; each iteration is a single poll.
+(`redis.h:3145-3149`, the pump `:1458-1473`). It does not block the thread in the kernel; each iteration is a single poll.
 A `break_parent()` asked while it spins is not lost to those passes: `await()` relays it as it returns (since 3.4),
 so a main loop it was asked of ends once the handler that awaited has returned. The calling stack
 runs synchronously until every enqueued callback has been invoked — with a success, a Redis error, or a failure:
@@ -86,7 +86,7 @@ handler nor a partial frame behind: the pipe is rolled back and the callback rec
 matches the next reply on the wire.
 
 `pending_reply_count()` returns the current queue depth -- the commands awaiting their reply on the link plus those held
-while the client is not ready (`redis.h:3155-3158`) — useful for tests and for confirming a drain completed:
+while the client is not ready (`redis.h:3156-3159`) — useful for tests and for confirming a drain completed:
 
 ```cpp
 redis.set(cb, "k", "v");
@@ -127,13 +127,13 @@ redis.await();
   socket.
 - It uses `listener::current.run(EVRUN_NOWAIT)`, **not** `qb::io::async::run()`. That distinction is deliberate:
   `async::run` rejects being called from inside a coroutine body, but a non-blocking drain is safe there, so a coroutine
-  may still call `await()` on a second client (`redis.h:3128-3134`). Safe since 3.3: that nested pass re-entered the
+  may still call `await()` on a second client (`redis.h:3129-3135`). Safe since 3.3: that nested pass re-entered the
   coroutine scheduler and aborted a debug build (Huly QB-253). Now the coroutines it makes ready wait for the calling
   coroutine to yield — the command deadline's watcher among them, so from a coroutine `await()` returns on the replies
   or a disconnect, never on `set_command_timeout()`. Nor does a command held there ever leave: the connection, its
   handshake and the reconnection run are coroutines too — from a coroutine, `co_await` the command instead.
 - On **disconnect**, the queue is failed: every pending handler runs with `ok() == false` and
-  `error() == "disconnected"` (`reply.h:1422-1425`). If an opt-in command deadline tripped first, the failure reason is
+  `error() == "disconnected"` (`reply.h:1479-1482`). If an opt-in command deadline tripped first, the failure reason is
   `"command timed out"` instead (`redis.h:2439-2456,2584-2585,2600-2601`). See [error_handling.md](./error_handling.md).
 
 ```cpp
@@ -150,18 +150,18 @@ while (redis.pending_reply_count() > 0)
 
 ### `qb::redis::tcp::pipeline`
 
-`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5100`);
-the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5108-5111`). It is a thin, optional
+`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5104`);
+the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5112-5115`). It is a thin, optional
 wrapper that holds a reference to a `Redis` client and chains the low-level `command<Ret>(callback, name, args...)` (
 `redis.h:2974-2982`). The reply queue and ordering belong to the client; the wrapper only gives the call site a name.
 
-- Construct it with `pipeline pipe{redis}` over an existing client (`redis.h:3344-3345`).
-- `pipe.command<Ret>(cb, name, args...)` returns the pipeline for fluent chaining (`redis.h:3364-3367`).
-- For the typed mixin methods (`set`, `get`, …), reach the client with `pipe.client()` (`redis.h:3347-3354`); the wrapper
+- Construct it with `pipeline pipe{redis}` over an existing client (`redis.h:3345-3346`).
+- `pipe.command<Ret>(cb, name, args...)` returns the pipeline for fluent chaining (`redis.h:3365-3368`).
+- For the typed mixin methods (`set`, `get`, …), reach the client with `pipe.client()` (`redis.h:3348-3355`); the wrapper
   itself only exposes `command<Ret>`.
 - `pipe.flush()` drains by calling `client().await()` — it is **unrelated** to the Redis `FLUSHDB`/`FLUSHALL` commands (
-  `redis.h:3370-3374`).
-- `pipe.pending_reply_count()` forwards to the client's queue depth (`redis.h:3358-3359`).
+  `redis.h:3371-3375`).
+- `pipe.pending_reply_count()` forwards to the client's queue depth (`redis.h:3359-3360`).
 
 ```cpp
 #include <qbm/redis/redis.h>
@@ -248,7 +248,7 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(std:
   `SET`s through `redis-cli --pipe` on the same host (Redis 8.10.2, Apple M4, three runs each): 0.34--0.36 s with
   their replies, 0.30--0.31 s between OFF and ON, 0.55--0.56 s each behind its own SKIP (the host not quiet).
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:287-311 (oneway_refusal), 318-321 (oneway_result), 340-410 (oneway_batch), 2824-2868 (OnewayReply), 2872-2881 (write_oneway_), 2889-2917 (submit_oneway_), 3092-3111 (send_oneway) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:287-311 (oneway_refusal), 318-321 (oneway_result), 340-410 (oneway_batch), 2824-2868 (OnewayReply), 2872-2881 (write_oneway_), 2889-2917 (submit_oneway_), 3093-3112 (send_oneway) -->
 
 ---
 
@@ -261,7 +261,7 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(std:
 - **Do not call `await()` from another thread.** Drain from the same thread / loop that drives the client's I/O. The
   reply queue and outbound pipe are unsynchronized (`redis.h:2015-2016,2078`).
 - **`flush()` is not a Redis command.** It runs the event loop until pending replies land; it never sends `FLUSHDB` or
-  `FLUSHALL` (`redis.h:3335-3336,3370-3374`).
+  `FLUSHALL` (`redis.h:3336-3337,3371-3375`).
 - **A one-way batch hides its commands' errors.** Send through `send_oneway` only what may fail silently, and check
   the data afterwards if it matters; `ok()` says the batch ran, not that each command succeeded.
 - **`await()` on an empty queue returns immediately.** It is safe to call with nothing pending — the `while` loop body

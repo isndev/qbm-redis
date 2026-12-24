@@ -560,9 +560,10 @@ public:
     template <typename... Slots>
     auto
     cluster_addslots(Slots &&...slots) {
-        return derived().template make_coro_command<status>([this, ... slots = std::forward<Slots>(slots)](auto &&callback) mutable {
-            this->cluster_addslots(std::move(callback), std::forward<Slots>(slots)...);
-        });
+        return derived().template make_coro_command<status>(
+            [this, ... slots = detail::kept_argument(std::forward<Slots>(slots))](auto &&callback) mutable {
+                this->cluster_addslots(std::move(callback), std::forward<decltype(slots)>(slots)...);
+            });
     }
 
     /**
@@ -657,9 +658,10 @@ public:
     template <typename... Slots>
     auto
     cluster_delslots(Slots &&...slots) {
-        return derived().template make_coro_command<status>([this, ... slots = std::forward<Slots>(slots)](auto &&callback) mutable {
-            this->cluster_delslots(std::move(callback), std::forward<Slots>(slots)...);
-        });
+        return derived().template make_coro_command<status>(
+            [this, ... slots = detail::kept_argument(std::forward<Slots>(slots))](auto &&callback) mutable {
+                this->cluster_delslots(std::move(callback), std::forward<decltype(slots)>(slots)...);
+            });
     }
 
     /**

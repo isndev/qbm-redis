@@ -80,9 +80,10 @@ public:
     template <typename... Args>
     auto
     lpush(const std::string &key, Args &&...args) {
-        return derived().template make_coro_command<long long>([this, key, ... args = std::forward<Args>(args)](auto &&callback) mutable {
-            this->lpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                this->lpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            });
     }
 
     /**
@@ -113,9 +114,10 @@ public:
     template <typename... Args>
     auto
     lpushx(const std::string &key, Args &&...args) {
-        return derived().template make_coro_command<long long>([this, key, ... args = std::forward<Args>(args)](auto &&callback) mutable {
-            this->lpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                this->lpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            });
     }
 
     /**
@@ -146,9 +148,10 @@ public:
     template <typename... Args>
     auto
     rpush(const std::string &key, Args &&...args) {
-        return derived().template make_coro_command<long long>([this, key, ... args = std::forward<Args>(args)](auto &&callback) mutable {
-            this->rpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                this->rpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            });
     }
 
     /**
@@ -179,9 +182,10 @@ public:
     template <typename... Args>
     auto
     rpushx(const std::string &key, Args &&...args) {
-        return derived().template make_coro_command<long long>([this, key, ... args = std::forward<Args>(args)](auto &&callback) mutable {
-            this->rpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                this->rpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            });
     }
 
     /**

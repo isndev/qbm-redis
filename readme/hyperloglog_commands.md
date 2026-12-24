@@ -158,12 +158,12 @@ std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 pfcount(Func &&func, Keys &&...keys);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/hyperloglog_commands.h:89-113 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/hyperloglog_commands.h:89-114 -->
 
 The keys are taken purely variadically — there is no mandatory leading key parameter — so `pfcount()` with zero keys
 compiles. It never reaches the server: the callback overload rejects an empty pack **client-side** with
 `fail_client<long long>(func, "PFCOUNT requires at least one key")` and returns, so the handler fires (and the awaiting
-coroutine resumes) with `.ok() == false` and that text in `.error()` (`hyperloglog_commands.h:112-115`). Always pass at
+coroutine resumes) with `.ok() == false` and that text in `.error()` (`hyperloglog_commands.h:113-116`). Always pass at
 least one key. The result is a plain integer; it is never wrapped in `std::optional`, and a non-existent key counts as
 cardinality `0` rather than an error.
 
@@ -201,13 +201,13 @@ std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 pfmerge(Func &&func, const std::string &destination, Keys &&...keys);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/hyperloglog_commands.h:124-150 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/hyperloglog_commands.h:125-152 -->
 
 The source keys are variadic and follow the required `destination`. As with `pfcount`, passing zero source keys (
 `pfmerge(dest)`) compiles — and, as with `pfcount`, it never reaches the server: the callback overload rejects an empty
 `destination` **or** an empty source pack client-side with
 `fail_client<status>(func, "PFMERGE requires a destination and at least one source key")`
-(`hyperloglog_commands.h:150-153`), so you get a failed `Reply<status>` rather than an empty HyperLogLog at `dest`.
+(`hyperloglog_commands.h:152-155`), so you get a failed `Reply<status>` rather than an empty HyperLogLog at `dest`.
 
 ```cpp
 // Coroutine
@@ -246,8 +246,8 @@ redis.pfmerge(
   leading key beyond `pfmerge`'s `destination`, so there is no compile-time guard — but neither call ever reaches Redis:
   each callback overload tests the pack and routes an empty one through `fail_client`, which resolves the callback (and
   therefore the awaiter) with a failed `Reply<T>` carrying
-  `"PFCOUNT requires at least one key"` (`hyperloglog_commands.h:112-115`) or
-  `"PFMERGE requires a destination and at least one source key"` (`hyperloglog_commands.h:150-153`).
+  `"PFCOUNT requires at least one key"` (`hyperloglog_commands.h:113-116`) or
+  `"PFMERGE requires a destination and at least one source key"` (`hyperloglog_commands.h:152-155`).
   Always supply at least one key.
 - **`PFADD` returning `false` is success, not failure.** Check `.ok()` to detect a transport or protocol error. A
   `false` *result* means the elements were already represented — the call succeeded and changed nothing. Do not treat
