@@ -92,9 +92,24 @@ public:
     template <typename Told>
     void
     operator()(Told &&) {
-        ++tally.calls;
+        tell();
         ++calls;
+    }
+
+protected:
+    void
+    tell() const {
+        ++tally.calls;
         tally.dead += _alive == 0;
+    }
+};
+
+/// A callback that may be called through a const name.
+struct Steady : Callback<true> {
+    template <typename Told>
+    void
+    operator()(Told &&) const {
+        tell();
     }
 };
 
@@ -349,6 +364,12 @@ TEST_P(NamedCallbacks, ATemporaryIsNeverCopied) {
     EXPECT_EQ(through_the_door([](auto &&door) { door(Callback<false>{}); }).copies, 0);
     Callback<true> moved;
     EXPECT_EQ(through_the_door([&](auto &&door) { door(std::move(moved)); }).copies, 0);
+}
+
+TEST_P(NamedCallbacks, AConstNameIsCopiedOnce) {
+    // What is kept is a plain object, not a const one: moved on from there, it is not copied again.
+    const Steady callback;
+    EXPECT_EQ(through_the_door([&](auto &&door) { door(callback); }).copies, 1);
 }
 
 TEST_P(NamedCallbacks, OneGivenByStdRefIsShared) {
