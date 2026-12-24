@@ -292,9 +292,10 @@ public:
     template <typename... Fields>
     auto
     hdel(const std::string &key, Fields &&...fields) {
-        return derived().template make_coro_command<long long>([this, key, ... fields = std::forward<Fields>(fields)](auto &&callback) mutable {
-            this->hdel(std::move(callback), key, std::forward<decltype(fields)>(fields)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, key, ... fields = detail::kept_argument(std::forward<Fields>(fields))](auto &&callback) mutable {
+                this->hdel(std::move(callback), key, std::forward<decltype(fields)>(fields)...);
+            });
     }
 
     /**
@@ -540,7 +541,7 @@ public:
     auto
     hmget(const std::string &key, Fields &&...fields) {
         return derived().template make_coro_command<std::vector<std::optional<std::string>>>(
-            [this, key, ... fields = std::forward<Fields>(fields)](auto &&callback) mutable {
+            [this, key, ... fields = detail::kept_argument(std::forward<Fields>(fields))](auto &&callback) mutable {
                 this->hmget(std::move(callback), key, std::forward<decltype(fields)>(fields)...);
             });
     }
@@ -581,7 +582,7 @@ public:
     auto
     hmset(const std::string &key, FieldValues &&...field_values) {
         return derived().template make_coro_command<status>(
-            [this, key, ... field_values = std::forward<FieldValues>(field_values)](auto &&callback) mutable {
+            [this, key, ... field_values = detail::kept_argument(std::forward<FieldValues>(field_values))](auto &&callback) mutable {
                 this->hmset(std::move(callback), key, std::forward<decltype(field_values)>(field_values)...);
             });
     }

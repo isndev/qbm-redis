@@ -1254,6 +1254,63 @@ redis_count(T const &cnt) {
 }
 
 // ============================================================================
+// Arguments kept until a command is written
+// ============================================================================
+
+namespace detail {
+/// Whether a T holds text it does not own: a C string or a view, alone or inside the argument.
+template <typename T>
+struct borrows_text : std::false_type {};
+template <>
+struct borrows_text<char *> : std::true_type {};
+template <>
+struct borrows_text<const char *> : std::true_type {};
+template <>
+struct borrows_text<std::string_view> : std::true_type {};
+template <typename T>
+struct borrows_text<std::optional<T>> : borrows_text<std::remove_cv_t<T>> {};
+template <typename A, typename B>
+struct borrows_text<std::pair<A, B>> : std::disjunction<borrows_text<std::remove_cv_t<A>>, borrows_text<std::remove_cv_t<B>>> {};
+template <typename... Args>
+struct borrows_text<std::tuple<Args...>> : std::disjunction<borrows_text<std::remove_cv_t<Args>>...> {};
+template <typename T>
+requires(qb::container<T> && !std::is_same_v<typename T::value_type, T>) // a json is a container of itself
+struct borrows_text<T> : borrows_text<std::remove_cv_t<typename T::value_type>> {};
+
+/**
+ * @brief An argument as an awaitable command keeps it: by value, and any text it only pointed at copied.
+ * @details The callback form writes its arguments inside the call, while the caller's text is there. An awaitable writes
+ *          them when it is awaited, which the program may do long after: nobody would own a literal's pointer or a view
+ *          until then but the awaitable.
+ */
+template <typename T>
+[[nodiscard]] auto
+kept_argument(T &&argument) {
+    using Kept = std::decay_t<T>;
+    if constexpr (!borrows_text<Kept>::value) {
+        return Kept(std::forward<T>(argument));
+    } else if constexpr (std::is_pointer_v<Kept>) {
+        const char *const text = argument;
+        return text ? std::string{text} : std::string{}; // to_redis_string() writes a null pointer as an empty string
+    } else if constexpr (std::is_same_v<Kept, std::string_view>) {
+        return std::string{argument};
+    } else if constexpr (qb::container<Kept>) {
+        std::vector<decltype(kept_argument(*argument.begin()))> kept;
+        for (const auto &element : argument)
+            kept.push_back(kept_argument(element));
+        return kept;
+    } else if constexpr (requires { argument.has_value(); }) {
+        std::optional<decltype(kept_argument(*argument))> kept;
+        if (argument.has_value())
+            kept.emplace(kept_argument(*argument));
+        return kept;
+    } else { // a pair or a tuple: a tuple writes the same words
+        return std::apply([](const auto &...elements) { return std::make_tuple(kept_argument(elements)...); }, argument);
+    }
+}
+} // namespace detail
+
+// ============================================================================
 // put_in_pipe - main command serialization
 // ============================================================================
 

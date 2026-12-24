@@ -99,7 +99,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   decorated errors keep the server message. `raw()` owns the complete original value,
   and `attributes()` borrows its outermost `const parser::Map *` (null when absent).
   Metadata blocks are not merged; moving or releasing `raw()` transfers their lifetime
-  (`src/qbm/redis/reply.h:1348-1362`).
+  (`src/qbm/redis/reply.h:1405-1419`).
 - **Command groups are CRTP mixins** (`key_commands<Derived>`,
   `string_commands<Derived>`, …) composed into the client. You never
   instantiate them directly. Method names are lowercase Redis verbs, with
@@ -133,7 +133,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `Reply` that owns their raw data. Custom parse-result types carry their own ownership
   responsibility. Terminal page errors survive aggregation; ordinary page setup or merge
   exceptions fail the automatic scan once. Completion callback exceptions are logged and
-  cannot trigger a second completion (`hash_commands.h:50-63`, `:89-102`, `:132-183`, `:677-686`).
+  cannot trigger a second completion (`hash_commands.h:50-63`, `:89-102`, `:132-183`, `:678-687`).
 - **Automatic scan failures retain their reason and partial items.** SCAN, SSCAN,
   HSCAN and ZSCAN deliver a failed terminal page as `ok()==false` with its `error()`;
   earlier successful pages remain in the result. Aggregated replies have no single
@@ -483,7 +483,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1422-1444,1447-1452,1456-1489; src/qbm/redis/reply.cpp:67-76)_
+  _(src/qbm/redis/reply.h:1479-1501,1504-1509,1513-1546; src/qbm/redis/reply.cpp:67-76)_
 
 ---
 

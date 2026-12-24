@@ -127,9 +127,10 @@ public:
     template <typename... Keys>
     auto
     script_exists(Keys &&...keys) {
-        return derived().template make_coro_command<std::vector<bool>>([this, ... keys = std::forward<Keys>(keys)](auto &&callback) mutable {
-            this->script_exists(std::move(callback), std::forward<decltype(keys)>(keys)...);
-        });
+        return derived().template make_coro_command<std::vector<bool>>(
+            [this, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+                this->script_exists(std::move(callback), std::forward<decltype(keys)>(keys)...);
+            });
     }
 
     /**

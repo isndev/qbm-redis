@@ -237,7 +237,7 @@ does not decode into `T` and a lost connection (`"disconnected"`). So does a usa
 throws `SecurityError` while the command is serialized, and the client turns it into that command's failed `Reply`
 (`"String too large"`), leaving no handler queued and no partial frame in the outbound pipe (Huly QB-255; until 3.3 the
 throw reached the caller and left both behind).
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1290-1372 (Reply), 1417-1418,1422-1444,1447-1452,1456-1485 (failure dispatch and decoding), 845 (the limit), 869-889 (the throw); qbm/redis/src/qbm/redis/redis.h:1492-1516 (caught where the command is serialized, the pipe rolled back) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1347-1429 (Reply), 1474-1475,1479-1501,1504-1509,1513-1542 (failure dispatch and decoding), 845 (the limit), 869-889 (the throw); qbm/redis/src/qbm/redis/redis.h:1492-1516 (caught where the command is serialized, the pipe rolled back) -->
 
 ### Driving the loop
 
@@ -254,7 +254,7 @@ You never block the qb-io thread. Reach completion one of three ways:
 is yours; inside an actor it is the `VirtualCore`, and every other actor on it stops with you — silently, because
 nothing in the framework diagnoses it.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3145-3148 (await), qb/src/qb/io/async/coroutine/utils.h:302 (run_sync) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3146-3149 (await), qb/src/qb/io/async/coroutine/utils.h:302 (run_sync) -->
 
 ### Pipelining
 
@@ -271,7 +271,7 @@ redis.await();   // drains all three on the current loop
 
 See [readme/pipeline_and_await.md](./readme/pipeline_and_await.md). `RedisPipeline::flush()` is unrelated to the
 `FLUSHDB`/`FLUSHALL` commands.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2974-2994 (command, by name or resolved), qbm/redis/src/qbm/redis/redis.h:2767-2793 (submit_: serialized, then the handler queued -- before any byte leaves), qbm/redis/src/qbm/redis/redis.h:3050-3058 (coroutine command), qbm/redis/src/qbm/redis/redis.h:3370-3374 (RedisPipeline::flush calls await, not FLUSHDB), tests/integration/connection/pipeline.cpp:425 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2974-2994 (command, by name or resolved), qbm/redis/src/qbm/redis/redis.h:2767-2793 (submit_: serialized, then the handler queued -- before any byte leaves), qbm/redis/src/qbm/redis/redis.h:3050-3059 (coroutine command), qbm/redis/src/qbm/redis/redis.h:3371-3375 (RedisPipeline::flush calls await, not FLUSHDB), tests/integration/connection/pipeline.cpp:425 -->
 
 ---
 
@@ -335,7 +335,7 @@ qb::io::async::task<void> chat() {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3396-3399 (consumer base), qbm/redis/src/qbm/redis/redis.h:4176-4187 (cb_consumer constructor), subscription_commands.h:63/207, publish_commands.h:58 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3397-3400 (consumer base), qbm/redis/src/qbm/redis/redis.h:4177-4188 (cb_consumer constructor), subscription_commands.h:63/207, publish_commands.h:58 -->
 
 Prefer to receive sequentially? Use `co_consumer` and `co_await receive()`, which yields `std::nullopt` once the
 consumer is down (`down_reason()` says why) and, across a reconnection, one gap marker (`msg->is_gap()`) where the stream
@@ -358,7 +358,7 @@ qb::io::async::task<void> notifications() {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4376-4378 (RedisCoroConsumer::receive), qbm/redis/src/qbm/redis/redis.h:4304-4306 (going down closes the channel), qbm/redis/src/qbm/redis/redis.h:4316-4323 (the next lifecycle's queue) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4377-4379 (RedisCoroConsumer::receive), qbm/redis/src/qbm/redis/redis.h:4305-4307 (going down closes the channel), qbm/redis/src/qbm/redis/redis.h:4317-4324 (the next lifecycle's queue) -->
 
 ---
 
@@ -481,7 +481,7 @@ Two build-time conditions are worth knowing:
   TCP-only — the `#ifdef QB_HAS_SSL` block in `redis.h` is excluded, and CMake prints an informational message rather
   than failing.
 
-<!-- src: qbm/redis/CMakeLists.txt:50-53 (the NOT QB_FOUND early return), :56-58 (the TCP-only status message), qbm/redis/src/qbm/redis/redis.h:5108-5119 (the #ifdef QB_HAS_SSL ssl:: alias block) -->
+<!-- src: qbm/redis/CMakeLists.txt:50-53 (the NOT QB_FOUND early return), :56-58 (the TCP-only status message), qbm/redis/src/qbm/redis/redis.h:5112-5123 (the #ifdef QB_HAS_SSL ssl:: alias block) -->
 
 A module **cannot be configured standalone**: it calls `qb_register_module()` and `qb_add_test()`, development-time
 helpers an installed qb does not ship. The repository's own CI configures `.github/ci/superbuild/CMakeLists.txt`, a
@@ -529,7 +529,7 @@ cannot fail one mid-queue command without desynchronizing later replies) and pen
 `"command timed out"`; auto-reconnect resumes if enabled. Blocking commands (`BLPOP`, `WAIT`, `XREAD`, …) suspend the
 deadline so their own server-side timeout governs. The same window bounds how long a command HELD while the client is
 not ready waits. The default is `qb::duration::zero()` (disabled).
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3174-3184 (set_command_timeout), qbm/redis/src/qbm/redis/redis.h:2393-2402 (arm_deadline), qbm/redis/src/qbm/redis/redis.h:2404-2430 (deadline_watch), qbm/redis/src/qbm/redis/redis.h:2439-2456 (on_command_deadline) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3175-3185 (set_command_timeout), qbm/redis/src/qbm/redis/redis.h:2393-2402 (arm_deadline), qbm/redis/src/qbm/redis/redis.h:2404-2430 (deadline_watch), qbm/redis/src/qbm/redis/redis.h:2439-2456 (on_command_deadline) -->
 
 > **Time-unit boundary.** Connect/command timeouts and `RetryPolicy` delays are `qb::duration`. **Redis command
 arguments keep native units by design** and are exposed through `std::chrono`-unit overloads, not `qb::duration`:
@@ -538,7 +538,7 @@ arguments keep native units by design** and are exposed through `std::chrono`-un
 > unit lives in the method name. Do not push these onto `qb::duration`. (The retired tokens `qb::Timestamp`,
 `qb::Duration`, `qb::TimePoint`, `to_timestamp(`, and `to_time_point(` were removed from the framework and must not
 > appear in your code.)
-<!-- src: key_commands.h:240/393/282/438, string_commands.h:499/676 -->
+<!-- src: key_commands.h:242/393/282/438, string_commands.h:499/676 -->
 
 ---
 
@@ -555,7 +555,7 @@ arguments keep native units by design** and are exposed through `std::chrono`-un
 The consumers carry the connection and subscription commands (`connect`, `hello`, `subscribe`, `psubscribe`,
 `unsubscribe`), but not the data or `publish` commands — publish from a `tcp::client`. The full `tcp::client` does not
 subscribe; that surface belongs to the consumers.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:5091-5120 (aliases), qbm/redis/src/qbm/redis/redis.h:3396-3399 (consumer mixins), qbm/redis/src/qbm/redis/redis.h:2026-2046 (client mixins) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:5095-5124 (aliases), qbm/redis/src/qbm/redis/redis.h:3397-3400 (consumer mixins), qbm/redis/src/qbm/redis/redis.h:2026-2046 (client mixins) -->
 
 ---
 
@@ -585,7 +585,7 @@ auto keys = co_await redis.command<std::vector<std::string>>(
     "COMMAND", "GETKEYS", "SET", "mykey", "value");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3052-3058 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3052-3059 -->
 
 ---
 

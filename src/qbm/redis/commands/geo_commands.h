@@ -53,7 +53,7 @@ public:
     auto
     geoadd(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<long long>(
-            [this, key, ... members = std::forward<Members>(members)](auto &&callback) mutable {
+            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->geoadd(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
@@ -127,7 +127,7 @@ public:
     auto
     geohash(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<std::vector<std::optional<std::string>>>(
-            [this, key, ... members = std::forward<Members>(members)](auto &&callback) mutable {
+            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->geohash(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
@@ -167,7 +167,7 @@ public:
     auto
     geopos(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<std::vector<std::optional<geo_pos>>>(
-            [this, key, ... members = std::forward<Members>(members)](auto &&callback) mutable {
+            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->geopos(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }

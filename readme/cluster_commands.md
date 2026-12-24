@@ -28,7 +28,7 @@ SFINAE-gated on the handler accepting `Reply<T>&&` for that command's `T` (`clus
 These are thin RESP wrappers around the server-side `CLUSTER` subcommands. They carry no client-side validation of
 subcommand strings or slot ranges and no extra guard rails: `cluster_reset`, `cluster_failover`, and `cluster_setslot`
 mutate live cluster topology, and an invalid `cluster_setslot` subcommand or `cluster_reset` mode is passed straight to
-the server and only fails there (`cluster_commands.h:213,851,853`). Against a standalone (non-cluster) server most of
+the server and only fails there (`cluster_commands.h:213,853,855`). Against a standalone (non-cluster) server most of
 these return an error reply rather than throwing; the snippets below check `reply.ok()` accordingly.
 
 No command in this group takes a time argument, so the EXPIRE-seconds / PEXPIRE-milliseconds unit boundary documented
@@ -256,7 +256,7 @@ auto reply = co_await redis.cluster_replicas(master_node_id);
 ### `cluster_slaves`
 
 `CLUSTER SLAVES node-id` — the deprecated alias of `cluster_replicas`; prefer `cluster_replicas` (
-`cluster_commands.h:882-889`). Same signature and `qb::json` reply.
+`cluster_commands.h:884-891`). Same signature and `qb::json` reply.
 
 ```cpp
 auto cluster_slaves(const std::string &node_id);              // -> Reply<qb::json>
@@ -564,7 +564,7 @@ auto reply = co_await redis.cluster_flushslots();
 ### `cluster_setslot`
 
 `CLUSTER SETSLOT slot MIGRATING|IMPORTING|STABLE|NODE [node-id]` — set the migration state of a single slot. `node_id`
-defaults to empty and is omitted from the wire command when empty (`cluster_commands.h:850-851`); it is required for the
+defaults to empty and is omitted from the wire command when empty (`cluster_commands.h:852-853`); it is required for the
 `NODE` and `MIGRATING`/`IMPORTING` subcommands. The subcommand string is forwarded without client-side validation.
 
 ```cpp

@@ -77,7 +77,7 @@ is truthy when the server answered `OK`. `Reply<status>` itself is truthy when t
 layers if you need to distinguish a transport error from a non-`OK` server answer —
 see [error_handling.md](./error_handling.md).
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1306-1308 (the Reply bool conversion), src/qbm/redis/types.h:563 (status) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1363-1365 (the Reply bool conversion), src/qbm/redis/types.h:563 (status) -->
 
 ### Structured replies decode to `qb::json`
 
@@ -109,7 +109,7 @@ does not parse or validate these tokens; it forwards them to the server, which i
 grammar. A malformed rule is rejected by Redis, surfacing as a non-`OK` `status` (or an error on the `Reply`), not at
 compile time.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/acl_commands.h:376-398 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/acl_commands.h:376-399 -->
 
 ### `ACL DRYRUN` tests a grant without applying it
 
@@ -147,7 +147,7 @@ template <typename Func, typename... Args>
 Derived &acl_setuser(Func &&func, const std::string &username, Args &&...rules);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/acl_commands.h:376-398 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/acl_commands.h:376-399 -->
 
 Creates `username` if it does not exist, then applies each rule token in order. Returns `status` (`OK` on success).
 
@@ -390,7 +390,7 @@ Derived &acl_dryrun(Func &&func, const std::string &username,
                     const std::vector<std::string> &args = {});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/acl_commands.h:411-431 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/acl_commands.h:412-432 -->
 
 Returns `"OK"` (as a `qb::json` string) if `username` would be allowed to run `command` with `args`, or a denial message
 otherwise. The command is never executed. Requires Redis 7.0+.

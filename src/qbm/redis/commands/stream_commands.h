@@ -147,9 +147,10 @@ public:
     template <typename... Ids>
     auto
     xdel(const std::string &key, Ids &&...ids) {
-        return derived().template make_coro_command<long long>([this, key, ... ids = std::forward<Ids>(ids)](auto &&callback) mutable {
-            this->xdel(std::move(callback), key, std::forward<Ids>(ids)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, key, ... ids = detail::kept_argument(std::forward<Ids>(ids))](auto &&callback) mutable {
+                this->xdel(std::move(callback), key, std::forward<decltype(ids)>(ids)...);
+            });
     }
 
     /**
@@ -287,9 +288,10 @@ public:
     template <typename... Ids>
     auto
     xack(const std::string &key, const std::string &group, Ids &&...ids) {
-        return derived().template make_coro_command<long long>([this, key, group, ... ids = std::forward<Ids>(ids)](auto &&callback) mutable {
-            this->xack(std::move(callback), key, group, std::forward<Ids>(ids)...);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, key, group, ... ids = detail::kept_argument(std::forward<Ids>(ids))](auto &&callback) mutable {
+                this->xack(std::move(callback), key, group, std::forward<decltype(ids)>(ids)...);
+            });
     }
 
     /**

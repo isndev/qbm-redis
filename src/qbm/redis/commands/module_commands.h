@@ -86,9 +86,10 @@ public:
     template <typename... Args>
     auto
     module_load(const std::string &path, Args &&...args) {
-        return derived().template make_coro_command<status>([this, path, ... args = std::forward<Args>(args)](auto &&callback) mutable {
-            this->module_load(std::move(callback), path, std::forward<decltype(args)>(args)...);
-        });
+        return derived().template make_coro_command<status>(
+            [this, path, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                this->module_load(std::move(callback), path, std::forward<decltype(args)>(args)...);
+            });
     }
 
     /**

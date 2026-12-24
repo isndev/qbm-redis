@@ -292,6 +292,13 @@ All notable changes to the qbm-redis module are documented here. The format is b
   once it is gone. A client with static storage that never connected -- the two unit tests `empty-arg-guards` and
   `transaction-args-validation` hold one -- is also released without reading the destroyed listener
   (`listener::release()`, in qb), a read that was silent on 3.3.0. Requires qb of the same version.
+- **An awaited variadic command takes a string literal, and keeps its text (Huly QB-1284).** `co_await redis.xdel("s",
+  "1-0")`, and the same for `xack`, `cluster_addslots` and `cluster_delslots`, did not compile: the 28 variadic commands
+  take a literal, a `const char *`, a `std::string`, a `std::string_view` or a number in both forms. An awaitable that
+  is awaited later wrote whatever a `std::string_view` or a `const char *` it was given pointed at by then; the 28
+  commands and the raw `command<Ret>(name, args...)` copy that text, inside a pair, a tuple, an optional or a container
+  too. The callback form writes its arguments inside the call and copies nothing. Held by
+  `qbm-redis-test-system-variadic-commands`.
 
 ## [3.3.0] - 2026-10-26
 

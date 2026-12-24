@@ -3050,11 +3050,12 @@ public:
     template <typename Ret, typename... Args>
     auto
     command(std::string const &name, Args &&...args) {
-        return make_coro_command<Ret>([this, name, args_tuple = std::make_tuple(std::forward<Args>(args)...)](auto &&callback) mutable {
-            std::apply(
-                [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
-                std::move(args_tuple));
-        });
+        return make_coro_command<Ret>(
+            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+                std::apply(
+                    [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
+                    std::move(args_tuple));
+            });
     }
 
     /**
@@ -4450,11 +4451,12 @@ public:
     template <typename Ret, typename... Args>
     auto
     command(std::string const &name, Args &&...args) {
-        return make_redis_awaiter<Ret>([this, name, args_tuple = std::make_tuple(std::forward<Args>(args)...)](auto &&callback) mutable {
-            std::apply([this, &callback,
-                        &name](auto &&...a) { this->template command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
-                       std::move(args_tuple));
-        });
+        return make_redis_awaiter<Ret>(
+            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+                std::apply([this, &callback,
+                            &name](auto &&...a) { this->template command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
+                           std::move(args_tuple));
+            });
     }
 
     template <typename T, typename Func>
@@ -4824,11 +4826,12 @@ public:
     template <typename Ret, typename... Args>
     auto
     command(std::string const &name, Args &&...args) {
-        return make_coro_command<Ret>([this, name, args_tuple = std::make_tuple(std::forward<Args>(args)...)](auto &&callback) mutable {
-            std::apply(
-                [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
-                std::move(args_tuple));
-        });
+        return make_coro_command<Ret>(
+            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+                std::apply(
+                    [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
+                    std::move(args_tuple));
+            });
     }
 
     template <typename T, typename Func>
@@ -5066,11 +5069,12 @@ public:
     template <typename Ret, typename... Args>
     auto
     command(std::string const &name, Args &&...args) {
-        return make_coro_command<Ret>([this, name, args_tuple = std::make_tuple(std::forward<Args>(args)...)](auto &&callback) mutable {
-            std::apply(
-                [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
-                std::move(args_tuple));
-        });
+        return make_coro_command<Ret>(
+            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+                std::apply(
+                    [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
+                    std::move(args_tuple));
+            });
     }
 
     template <typename T, typename Func>

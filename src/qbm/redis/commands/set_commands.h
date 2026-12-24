@@ -139,7 +139,7 @@ public:
     auto
     sadd(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<long long>(
-            [this, key, ... members = std::forward<Members>(members)](auto &&callback) mutable {
+            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->sadd(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
@@ -429,7 +429,7 @@ public:
     auto
     smismember(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<std::vector<bool>>(
-            [this, key, ... members = std::forward<Members>(members)](auto &&callback) mutable {
+            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->smismember(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
@@ -683,7 +683,7 @@ public:
     auto
     srem(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<long long>(
-            [this, key, ... members = std::forward<Members>(members)](auto &&callback) mutable {
+            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->srem(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
