@@ -364,6 +364,46 @@ TEST_F(LifecycleInReplyHandler, AConnectMadeInAReplyHandlerThatThenRunsTheLoopWa
     EXPECT_EQ(answer, "vc") << "the new link answers";
 }
 
+TEST_F(LifecycleInReplyHandler, AConnectThatReachesNothingUnderTheHandlerLeavesTheOldLinksCauseAlone) {
+    // The attempt fails without a link, under the handler, before the old link's end is told: that end is still the
+    // application's own disconnect(), told once, and the client goes down once, for the attempt.
+    FakeRedis server;
+    Client    client{server.uri()};
+    Told      told;
+    told.watch(client);
+    client.on_down(
+        [&](qb::io::down_reason cause) { told.events.push_back(std::string{"down:"} + std::string{qb::io::down_reason_name(cause)}); });
+    auto first = connect(client, server);
+    ASSERT_TRUE(first);
+    qb::io::uri nowhere;
+    {
+        FakeRedis gone;
+        nowhere = gone.uri();
+    }
+    bool handled = false, called = false, connected = true;
+    client.command<std::string>(
+        [&](qb::redis::Reply<std::string> &&) {
+            client.disconnect();
+            client.connect(
+                [&](bool ok) {
+                    called    = true;
+                    connected = ok;
+                },
+                nowhere);
+            EXPECT_TRUE(run_until([&] { return called; })) << "a refused connect() is told without waiting for the handler";
+            handled = true;
+        },
+        "GET", "a");
+    ASSERT_TRUE(first->expect(1));
+    first->send(bulk("va"));
+    ASSERT_TRUE(run_until([&] { return handled; }));
+    run_until([] { return false; }, 20ms);
+    EXPECT_FALSE(connected);
+    EXPECT_EQ(told.events, (std::vector<std::string>{"down:peer", "disconnected:user"}));
+    EXPECT_EQ(client.state(), qb::io::connection_state::down);
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+}
+
 TEST_F(LifecycleInReplyHandler, ASetupConnectionMadeInAReplyHandlerThatThenRunsTheLoopWaitsForTheOldLinkToEnd) {
     // As above with an adopted socket: the adoption runs at the scheduler's next drain, which the handler's own loop
     // reaches while the old link's teardown is still owed.
