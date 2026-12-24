@@ -339,12 +339,12 @@ instead of guessing how many confirmations the server will send. Await `reset()`
 After success, an unsubscribe-all from the empty state resolves on Redis's single empty-state confirmation; re-authenticate
 if the server requires it, and call `hello(3)` again to regain RESP3. The connection itself remains open. The live
 RESP2/RESP3 tests cover channels, patterns, a pipelined command after the barrier and a command rejected during it.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3654-3692,3735-3746; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3680-3718,3761-3772; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
 
 
 
 > Three unrelated APIs share the name `reset`/`reset_*` in this module — the protocol parser's `redis<IO_>::reset()` (
-`redis.h:210`), the transaction mixin's internal `reset_transaction_state()` (`transaction_commands.h:321`), and this user-facing
+`redis.h:211`), the transaction mixin's internal `reset_transaction_state()` (`transaction_commands.h:321`), and this user-facing
 `RESET` command. This page documents only the last one.
 
 ---

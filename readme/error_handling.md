@@ -113,9 +113,9 @@ preserve that source response's error and raw value.
 
 ### Coroutine and callback paths return the same `Reply<T>`
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2046-2048 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2072-2074 -->
 
-The coroutine awaiter's `await_resume()` returns `Reply<T>` by value (`redis.h:2046-2048`). The callback overload invokes your
+The coroutine awaiter's `await_resume()` returns `Reply<T>` by value (`redis.h:2072-2074`). The callback overload invokes your
 handler with `Reply<T>&&`. The check is identical on both paths:
 
 ```cpp
@@ -214,7 +214,7 @@ The exception hierarchy (all in `reply.h`, all deriving from `qb::redis::Error :
 | `ProtoError`                                   | `parse<double>` (`reply.h:411-436`; its error raised by `parse_double_mismatch`, `reply.cpp:129-133`), `parse_scan_reply` (`reply.h:668-715`), container parsers | reply shape is wrong (e.g. "not a double reply", odd-length flat array)                                                                                                                                    |
 | `ReplyParseError` (: `ProtoError`)             | the typed `parse()` overloads: the primitives through their cold mismatch tails (`reply.cpp:102-126`), the containers in place (`reply.h:531,…`) | reply type does not match the expected type; the message names both                                                                                                                                        |
 | `CommandError`                                 | the JSON parsers, `parse<json_value>` / `parse<qb::json>` (`reply.cpp:609,687`)            | a JSON command's reply was a server error                                                                                                                                                                  |
-| `SecurityError`                                | `to_redis_string` (`reply.h:879,889`)                                                      | an outbound argument exceeds `REDIS_MAX_STRING_SIZE` (512 MB); caught where the command is serialized (`redis.h:1530-1554`), so the command fails with `"String too large"` and nothing reaches your call site (Huly QB-255) |
+| `SecurityError`                                | `to_redis_string` (`reply.h:879,889`)                                                      | an outbound argument exceeds `REDIS_MAX_STRING_SIZE` (512 MB); caught where the command is serialized (`redis.h:1547-1571`), so the command fails with `"String too large"` and nothing reaches your call site (Huly QB-255) |
 | `ConnectionError`, `AuthError`, `TimeoutError` | nothing (declared, currently unthrown)                                                     | reserved lifecycle types; connect/auth/deadline failures reach you as `reply.error()` strings (`"disconnected"`, `"command timed out"`), never as these exceptions — do not write `catch` clauses for them |
 
 Because the dispatcher catches `const Error&` — and, as a backstop, any other `std::exception` (e.g. a `std::bad_alloc`
@@ -249,30 +249,30 @@ The practical consequence: a reply that is *almost* a number is treated as corru
 
 ### Containment 1 — the `noexcept` `onMessage` boundary
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:180-207 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:181-208 -->
 
 The protocol's `onMessage(std::size_t)` runs under the libev C callback and is declared `noexcept final` (
-`redis.h:181`). An exception escaping it would call `std::terminate`. The framework provides defense in depth:
+`redis.h:182`). An exception escaping it would call `std::terminate`. The framework provides defense in depth:
 
 1. Each pending reply is dispatched to the owning IO handler inside a `try { … } catch (...) { … }`. The per-handler
    path already catches `std::exception` gracefully; this outer `catch (...)` is a backstop for anything it misses — for
    example, a user callback that throws a non-`std` type. A single bad reply or a throwing callback is logged and
-   dropped; the remaining pending replies still dispatch (`redis.h:198-202`).
+   dropped; the remaining pending replies still dispatch (`redis.h:199-203`).
 2. The command-reply dispatch in the client (`on(message&&)`) wraps the handler call in
    `try { … } catch (const std::exception&) { … }` for the same reason — it also runs under the libev read dispatch (
-   `redis.h:2595-2599`).
+   `redis.h:2621-2625`).
 3. The disconnect drain (`fail_next_in_flight_()`) catches both `const std::exception&` and `...`, because a failing
-   callback may legitimately re-issue a command and that nested call could throw (`redis.h:2640-2671`).
+   callback may legitimately re-issue a command and that nested call could throw (`redis.h:2666-2697`).
 4. The consumer's protocol-error fallback also catches and logs both exception kinds when completing
    its failed head callback. It then reports the original protocol error; later queued replies remain
-   deliverable. This logging is compiled out when logging support is disabled (`redis.h:4006-4023`).
+   deliverable. This logging is compiled out when logging support is disabled (`redis.h:4032-4049`).
 
 The contract for *your* callbacks: a throw will not crash the process, but it will cause that reply to be dropped with
 only a log line. Handle your own errors inside the callback; do not rely on the backstop as control flow.
 
 ### Containment 2 — the sticky parser fault on a corrupt terminator
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,373-380; qbm/redis/src/qbm/redis/redis.h:136-207 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,373-380; qbm/redis/src/qbm/redis/redis.h:137-208 -->
 
 The streaming `RespParser` distinguishes a missing byte from a protocol error. Its result-returning
 functions are templates with a default argument tied to the caller's `ParseResult<Value>`. This gives
@@ -313,8 +313,8 @@ result may allocate. If decoding throws, the input bytes for that call remain bu
 
 The protocol layer acts on the fault. After `parse_all()`, `getMessageSize()` checks `_parser.has_error()`; if set, it
 calls `not_ok()`, clears the pending queue, and returns `0`, which tears the connection down instead of looping forever
-on a byte the parser cannot advance past (`redis.h:166-170`). A feed failure (buffer overflow) takes the same
-`not_ok()` + reset path (`redis.h:143-149`).
+on a byte the parser cannot advance past (`redis.h:167-171`). A feed failure (buffer overflow) takes the same
+`not_ok()` + reset path (`redis.h:144-150`).
 
 When the connection is torn down, every pending command fails. Auto-reconnect (if enabled)
 re-establishes the connection and its handshake -- a consumer's confirmed subscriptions included -- but does **not**
@@ -428,7 +428,7 @@ if (!r)
 
 ### A command timeout surfaces as a failed reply
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2447-2450 (is_blocking_command), :2614-2671 (link-loss drain), :3236-3253 (set_command_timeout/getter) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2473-2476 (is_blocking_command), :2640-2697 (link-loss drain), :3262-3279 (set_command_timeout/getter) -->
 
 `command_timeout` defaults to `qb::duration::zero()` (disabled). It is a connection-health watchdog, not a per-command
 timer: when the deadline trips, the client drops the whole connection and fails **every** pending reply with
@@ -463,14 +463,14 @@ split is a documented boundary; see [key_commands.md](./key_commands.md).
   `reply.ok() && !reply.result().has_value()` means it succeeded with a nil (absent key). `value_or(fallback)` collapses
   both to `fallback` — use it only when you do not need to tell them apart.
 - **A throwing callback is contained, not handled.** The `noexcept` boundary logs and drops the offending reply (
-  `redis.h:198-202`); it is a process-safety backstop, not error handling. Catch your own exceptions inside the
+  `redis.h:199-203`); it is a process-safety backstop, not error handling. Catch your own exceptions inside the
   callback.
 - **Auto-reconnect does not replay work.** On disconnect, every pending command is failed with `Reply{ok=false}`;
   in-flight commands are not re-issued -- only the configured handshake is, with a consumer's confirmed
-  subscriptions. Re-send after you observe the failure (`redis.h:2614-2671`).
+  subscriptions. Re-send after you observe the failure (`redis.h:2640-2697`).
 - **A batch fault persists until reset.** The protocol drops the connection when `parse_all()` faults on a corrupt frame. You
   cannot keep feeding the same socket. Reconnect (or rely on auto-reconnect) to get a fresh parser (
-  `src/qbm/redis/parser/parser.h:155-156`, `redis.h:209-214`).
+  `src/qbm/redis/parser/parser.h:155-156`, `redis.h:210-215`).
 - **`reply.error()` is the per-command message; `qb::redis::error` is a different thing.** Command failures hand you a
   `std::string` through `reply.error()` — compare and log it as text. `qb::redis::error` (`src/qbm/redis/types.h:629-632`) is the pub/sub
   consumer's error event struct (`.what` message + `.raw` reply), routed to a consumer `on_error` callback, not to a
@@ -518,7 +518,7 @@ called -- as the client's own pending replies are. While it waits for its backof
 "Inside MULTI" is read from what was submitted: a command sent behind a `multi()` whose `+OK` has not arrived yet is
 inside the transaction already, and passes through.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:250-260 (command_retry), :3317-3320 (retrying), :4624-4697 (what is retried), :4709-4930 (the view); qbm/redis/tests/system/connection/command-retry.cpp -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:251-261 (command_retry), :3343-3346 (retrying), :4650-4723 (what is retried), :4735-4956 (the view); qbm/redis/tests/system/connection/command-retry.cpp -->
 
 ## Following cluster redirections: `following_redirects()`
 
@@ -568,7 +568,7 @@ or a hook that runs there and asks the pool for a node gets none -- `get()` retu
 destroyed, as its resolver resolves nothing. A node pool is not thread-safe and keeps the clients it created for
 its lifetime: one pool per client, on that client's thread.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:270-274 (redirect_policy), :3337-3352 (following_redirects), :4942-5173 (the view), :5240-5316 (node_pool); qbm/redis/tests/system/connection/cluster-redirects.cpp -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:271-275 (redirect_policy), :3363-3378 (following_redirects), :4968-5199 (the view), :5266-5342 (node_pool); qbm/redis/tests/system/connection/cluster-redirects.cpp -->
 
 ---
 

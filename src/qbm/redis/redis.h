@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -747,6 +748,21 @@ private:
         return false;
     }
 
+    /// Whether a socket given to `setup_connection()` can be a link: open, and connected or on its way. One that was never
+    /// connected reports nothing to the loop on some systems, and its client would wait for ever; refused or ended by its
+    /// peer, it says so once it is read. (Windows tells a connect in progress as it tells none: not looked at there.)
+    [[nodiscard]] static bool
+    can_be_link_(typename QB_IO_::transport_io_type const &socket) noexcept {
+        if (!socket.is_open())
+            return false;
+#if !defined(_WIN32)
+        char octet = 0;
+        if (qb::io::socket::recv(socket.native_handle(), &octet, 1, MSG_PEEK | MSG_DONTWAIT) < 0)
+            return qb::io::socket::get_last_errno() != ENOTCONN;
+#endif
+        return true;
+    }
+
     /// Install an opened socket as the client's link and start reading: the handshake comes next.
     void
     install_link_(typename QB_IO_::transport_io_type &&raw_io) {
@@ -1223,7 +1239,8 @@ private:
     handshake_(qb::duration limit, std::shared_ptr<bool> alive, std::uint64_t epoch) {
         const std::uint64_t id = ++_handshake_seq;
         _live_handshake        = id;
-        if (!handshake_has_steps_()) {
+        // An adopted link may be gone before this first runs, and ready would then never be left: judged below, as a step is.
+        if (_link_open && !handshake_has_steps_()) {
             enter_ready_();
             co_return attempt_outcome::ready;
         }
@@ -1784,6 +1801,10 @@ public:
      * teardown is over, as `connect()`'s is: when that handler returns, or in the `await()` it makes. A `disconnect()` made meanwhile
      * supersedes the adoption: the socket is closed.
      *
+     * A socket that is no link -- closed, never connected, its connect refused, its peer gone -- is a failed attempt: the
+     * client, `connecting` or `handshaking` until then, goes `down` from the loop with `down_reason::peer`, and what it
+     * held fails with `connect failed -- the attempt: ` and how it ended, as after a `connect()` that failed.
+     *
      * @param uri    URI associated with this connection (stored).
      * @param raw_io An opened transport socket to take ownership of.
      * @return `true` if the socket was adopted, `false` if the client was busy.
@@ -1793,7 +1814,7 @@ public:
         if (!begin_lifecycle_())
             return false;
         _uri = std::move(uri);
-        if (_link_ending) {
+        if (_link_ending || !can_be_link_(raw_io)) {
             ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::move(raw_io), _alive, _epoch));
         } else {
             install_link_(std::move(raw_io));
@@ -1985,6 +2006,11 @@ private:
             co_await link_ended_awaiter{*this};
             if (!*alive || epoch != _epoch)
                 co_return;
+            if (!can_be_link_(*owed)) {
+                _attempt_error = "connection / TLS handshake failed";
+                enter_down_(qb::io::down_reason::peer);
+                co_return;
+            }
             install_link_(std::move(*owed));
         }
         const auto outcome = co_await handshake_(qb::duration{std::chrono::seconds(3)}, alive, epoch);

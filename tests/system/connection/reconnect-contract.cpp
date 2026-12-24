@@ -64,6 +64,7 @@ namespace reconnect_contract_test {
 
 using Client  = qb::redis::tcp::client;
 using Command = std::vector<std::string>;
+using Events  = std::vector<std::string>;
 
 static_assert(!std::is_copy_constructible_v<Client::connect_awaiter> && !std::is_move_constructible_v<Client::connect_awaiter>,
               "a connect awaiter's completion is its own: a copy would settle the original's (QB-1000)");
@@ -872,6 +873,82 @@ TEST_F(ReconnectContract, AFailedAdoptionSaysHowItsHandshakeEnded) {
     ASSERT_TRUE(run_until([&] { return held.calls == 1; }));
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_EQ(held.error, "connect failed -- the attempt: LOADING Redis is loading the dataset in memory");
+}
+
+// An adopted socket may be no link at all: its connect was refused, its peer has hung up, it was never opened, or never
+// connected. Nothing else happens on it, so what the client was given is answered then: once, from the loop, in the words
+// of a failed attempt -- by callback and by co_await, whether the handshake has a step to wait for or none.
+TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
+    enum class Socket { refused, hung_up, unopened, unconnected };
+    for (const Socket kind : {Socket::refused, Socket::hung_up, Socket::unopened, Socket::unconnected})
+        for (const bool steps : {false, true})
+            for (const bool under_a_handler : {false, true}) {
+#if defined(_WIN32)
+                if (kind == Socket::unconnected)
+                    continue; // nothing there tells it from a connect in progress: the command timeout bounds it
+#endif
+                SCOPED_TRACE("socket " + std::to_string(static_cast<int>(kind)) + (steps ? ", a handshake step" : ", no step")
+                             + (under_a_handler ? ", from a reply handler" : ""));
+                FakeRedis  server;
+                Client     client{server.uri()};
+                Events     told;
+                bool       adopting = false;
+                const auto adopt    = [&] {
+                    const auto          dead = dead_uri();
+                    qb::io::tcp::socket socket, peer;
+                    if (kind == Socket::refused) {
+                        ASSERT_NE(socket.connect(dead), 0);
+                    } else if (kind == Socket::hung_up) {
+                        ASSERT_EQ(socket.connect_v4("127.0.0.1", server.port), 0);
+                        while (server.listener.accept(peer) != qb::io::SocketStatus::Done)
+                            continue;
+                        peer.close();
+                    } else if (kind == Socket::unconnected) {
+                        ASSERT_EQ(socket.init(), 0);
+                    }
+                    adopting = true;
+                    ASSERT_TRUE(client.setup_connection(dead, std::move(socket)));
+                    const auto told_by = [&](char const *who, qb::redis::Reply<std::string> const &reply) {
+                        told.push_back((adopting ? std::string{"inside the call, "} : std::string{}) + who
+                                       + (reply.ok() ? std::string{"ok"} : reply.error()));
+                    };
+                    client.command<std::string>([told_by](qb::redis::Reply<std::string> &&reply) { told_by("callback: ", reply); }, "PING");
+                    qb::io::async::coro_scheduler().spawn([](Client &client, auto told_by) -> qb::io::async::task<void> {
+                        const auto reply = co_await client.ping("x");
+                        told_by("co_await: ", reply);
+                    }(client, told_by));
+                    adopting = false;
+                };
+                std::unique_ptr<Peer> first;
+                if (under_a_handler) {
+                    auto up = start_connect(client);
+                    first   = server.accept();
+                    ASSERT_TRUE(first);
+                    ASSERT_TRUE(run_until([&] { return up->has_value(); }));
+                    client.command<std::string>(
+                        [&](qb::redis::Reply<std::string> &&) {
+                            client.disconnect();
+                            adopt();
+                        },
+                        "PING");
+                    ASSERT_EQ(first->expect(1).size(), 1u);
+                }
+                if (steps)
+                    client.with_select(1);
+                if (under_a_handler)
+                    first->send("+PONG\r\n");
+                else
+                    adopt();
+                // The bound is the case's own: nothing in the client takes this long to say so.
+                ASSERT_TRUE(run_until([&] { return told.size() >= 2; }, 20000ms)) << "a waiter was left without an answer";
+                settle(5ms);
+                ASSERT_EQ(told.size(), 2u) << "a waiter was told twice";
+                for (auto const &answer : told)
+                    EXPECT_TRUE(answer.starts_with("callback: ") || answer.starts_with("co_await: ")) << answer;
+                EXPECT_NE(told[0].substr(0, 9), told[1].substr(0, 9));
+                EXPECT_EQ(client.state(), qb::io::connection_state::down);
+                EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+            }
 }
 
 // The control: a READY session's loss says "disconnected", whatever an earlier attempt of its lifecycle said -- here a
