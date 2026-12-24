@@ -2833,6 +2833,26 @@ TEST(ProtocolErrorBetweenReads, ALoopOverTheQuestionAndParseEndsAndTellsTheError
     }
 }
 
+// The other forms of the question: asked as often as one likes before parse(), and parse() called without asking.
+TEST(ProtocolParserResumed, AProgramThatAsksFirstHearsTheErrorAndOneThatDoesNotHearsItToo) {
+    for (const auto &c : malformed_replies()) {
+        SCOPED_TRACE(c.wire);
+        for (const bool asks : {true, false}) {
+            SCOPED_TRACE(asks ? "asked first" : "not asked");
+            RespParser parser(config_of(c));
+            ASSERT_TRUE(parser.feed(c.wire));
+            for (int again = 0; asks && again < 3; ++again)
+                ASSERT_TRUE(parser.has_complete_value()) << "true until parse() has told the error";
+            for (int again = 0; again < 3; ++again) {
+                const auto result = parser.parse();
+                ASSERT_FALSE(result.has_value());
+                EXPECT_EQ(result.error().code(), c.code) << "parse() answers the error each time it is asked";
+                EXPECT_FALSE(parser.has_complete_value()) << "false once parse() has told it";
+            }
+        }
+    }
+}
+
 // The kept error leaves nothing behind. Handed out by parse(), it is gone: a second parse() decodes the bytes again and
 // gives the same error, message included. Dropped by reset(), it is gone too: a reply that a later read completes is
 // decoded as itself.

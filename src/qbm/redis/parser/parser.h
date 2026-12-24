@@ -183,8 +183,8 @@ public:
      * Success consumes just this reply. Incomplete input and protocol errors consume no bytes.
      * The input storage stays in place. The decoded value, saved frames or diagnostic may allocate.
      * A protocol error leaves a nonfaulted parser READY. See @ref parse_all() for batch faults.
-     * @return An owning value, INCOMPLETE_DATA if the reply needs more bytes, or a protocol error: told
-     *         from then on, has_complete_value() answers false for it until reset().
+     * @return An owning value, INCOMPLETE_DATA if the reply needs more bytes, or a protocol error: the same
+     *         one each time it is asked, until reset().
      */
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] ParseResult<Value>
@@ -256,8 +256,12 @@ public:
      * delivery by parse() or parse_all(), never on the probe.
      *
      * This const operation updates decode state. Do not call concurrently on one parser. It never changes
-     * input storage or sets FAULT. A loop that calls parse() while this answers true ends, malformed input included.
-     * @return False while more data is needed, and once parse() has told the error, until reset(). Else true.
+     * input storage or sets FAULT.
+     *
+     * After a protocol error it answers true until parse() has told that error once, and false after, until
+     * reset(); parse() still answers the error each time it is asked. So a loop that calls parse() while this
+     * answers true hears the error once and ends.
+     * @return True if parse() has a value, or an error it has not told yet, to answer.
      */
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] bool

@@ -228,16 +228,16 @@ stream-id path).
 
 ### Numeric-parse strictness
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,668-715; qbm/redis/src/qbm/redis/parser/parser.h:847-914 -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,668-715; qbm/redis/src/qbm/redis/parser/parser.h:851-918 -->
 
 Numeric decoding is strict on purpose, at two layers. The RESP parser validates integers and doubles as it reads the
 wire, and the typed `parse()` overloads re-validate when converting a string reply to a number.
 
 - **Integers** accept an optional sign followed by digits. The overflow check has one special case for the
   exact spelling `-9223372036854775808`. As in 3.3.0, an extra leading zero on that spelling gives
-  `INVALID_INTEGER` (`src/qbm/redis/parser/parser.h:515-525`).
+  `INVALID_INTEGER` (`src/qbm/redis/parser/parser.h:519-529`).
 - **Doubles** accept `inf`, `+inf`, `-inf` and `nan` explicitly. Other inputs must pass `std::from_chars` with
-  full consumption. For example, `1.5junk` gives `INVALID_DOUBLE` (`src/qbm/redis/parser/parser.h:532-542`).
+  full consumption. For example, `1.5junk` gives `INVALID_DOUBLE` (`src/qbm/redis/parser/parser.h:536-546`).
   The typed `parse<double>` also requires full consumption (`reply.h:427-433`) and falls back to
   `ProtoError("not a double reply")`.
 - **SCAN cursors** are unsigned 64-bit reverse-binary bucket indices that can legitimately set the high bit. The scan
@@ -272,11 +272,11 @@ only a log line. Handle your own errors inside the callback; do not rely on the 
 
 ### Containment 2 — the sticky parser fault on a corrupt terminator
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,369-376; qbm/redis/src/qbm/redis/redis.h:136-207 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,373-380; qbm/redis/src/qbm/redis/redis.h:136-207 -->
 
 The streaming `RespParser` distinguishes a missing byte from a protocol error. Its result-returning
 functions are templates with a default argument tied to the caller's `ParseResult<Value>`. This gives
-C++20 and C++23 callers separate symbols (`parser/parser.h:191`, `:1532`). Direct calls keep their spelling.
+C++20 and C++23 callers separate symbols (`parser/parser.h:191`, `:1536`). Direct calls keep their spelling.
 Without a target type use
 `auto p = &RespParser::parse<>`. A target such as `ParseResult<Value> (RespParser::*p)() = &RespParser::parse`
 deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-argument function
@@ -284,7 +284,7 @@ deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-arg
 
 - **Incomplete input.** `parse()` returns `INCOMPLETE_DATA` and consumes no bytes. `parse_all()` returns and
   consumes the complete replies before the partial one. For example, `+\r\n+` returns one value and leaves
-  the final `+`. The bytes of the incomplete reply stay buffered (`src/qbm/redis/parser/parser.h:339-355,216-248`).
+  the final `+`. The bytes of the incomplete reply stay buffered (`src/qbm/redis/parser/parser.h:343-359,216-248`).
 - **Protocol error.** On `%-7\r\n`, `has_complete_value()` answers true, `parse()` returns `INVALID_LENGTH`
   and both leave a nonfaulted parser `READY`. Once `parse()` has returned the error, `has_complete_value()`
   answers false until `reset()`: `while (parser.has_complete_value()) parser.parse();` ends, and sees the error
@@ -294,8 +294,8 @@ deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-arg
   (`src/qbm/redis/parser/parser.h:115-119,154-156,192-196,235-238`).
 - **Fixed terminators.** Bulk payloads (`$`, `!`, `=`), nulls and booleans require CRLF. A lone wrong byte
   still needs a successor. For example, `_x` needs more input and `_x\r` yields `PROTOCOL_ERROR`
-  (`src/qbm/redis/parser/parser.h:369-376,1447-1454`). Only `-1` denotes a null length
-  (`src/qbm/redis/parser/parser.h:576-583`).
+  (`src/qbm/redis/parser/parser.h:373-380,1451-1458`). Only `-1` denotes a null length
+  (`src/qbm/redis/parser/parser.h:580-587`).
 - **Views.** `ViewBuffer::consume` saturates at the end even for `SIZE_MAX`
   (`src/qbm/redis/parser/buffer.h:482-485`). A probe or drain keeps input storage in place. A later
   `feed()` or `compact()` with held bytes can invalidate a view. Returned values own their data.
@@ -327,7 +327,7 @@ how that attempt ended, `"handshake refused: …"`).
 
 ### Reply size and depth checks
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:38-44,383-384,611-613,703-706,728-731,753-756,778-781,812-815,1470-1489 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:38-44,387-388,615-617,707-710,732-735,757-760,782-785,816-819,1474-1493 -->
 
 The configuration defaults match 3.3.0. The protocol driver drains with `parse_all()`, which faults on
 these errors. A direct `parse()` reports the code without faulting.
