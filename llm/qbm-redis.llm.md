@@ -397,9 +397,11 @@ if (!r.ok()) {
   `connect()` there owns the client). No link is installed while the last link's
   teardown is owed or running (3.4): a `connect()` or `setup_connection()` made from
   a reply handler after its `disconnect()`, or from a failure callback of a lost
-  link, installs its link once that handler has returned -- never wait synchronously
-  for it there, no timeout bounds that wait --, and a consumer drops the frames of a
-  link whose teardown has begun. `on_connected` / `on_disconnected(reason)`
+  link, installs its link once that handler has returned. `await()` called there ends
+  the old link itself (in-flight failures, then the hook, each once), then serves the
+  next one until its work is done; any other synchronous wait there (`run_sync`, a loop
+  run by hand) never sees that link, and no timeout bounds it. A consumer drops the
+  frames of a link whose teardown has begun. `on_connected` / `on_disconnected(reason)`
   strictly alternate; `on_disconnected` runs after the in-flight work failed and
   before the reconnection decision, so disarming the policy there prevents the run.
 - **Sharded pub/sub** (Redis 7+, Huly QB-127): `consumer.ssubscribe(ch)` /

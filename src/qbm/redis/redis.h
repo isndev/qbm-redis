@@ -31,6 +31,7 @@
 #ifndef QBM_REDIS_H
 #define QBM_REDIS_H
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -309,19 +310,6 @@ oneway_refusal(std::string_view const verb) noexcept {
     return nullptr;
 }
 
-/// The pump of `await()`, the client's and the consumer's: non-blocking passes of the thread's loop while
-/// `waiting()`. A pump makes the loop forget a break asked while it runs -- every pass begins by clearing it -- so it
-/// ends by saying it again, as qb-io's own pumps do (`listener::relay_break()`, qb, Huly QB-1246): called from a
-/// watcher's handler of a main loop (`async::run()`), a `break_parent()` another handler asked meanwhile still ends
-/// that loop when the handler returns.
-template <typename Waiting>
-void
-pump_while(Waiting &&waiting) {
-    while (waiting())
-        qb::io::async::listener::current.run(EVRUN_NOWAIT);
-    qb::io::async::listener::current.relay_break();
-}
-
 } // namespace detail
 
 /**
@@ -587,6 +575,23 @@ private:
     qb::redis::stats                         _stats{}; ///< what this client or consumer has done (stats(), Huly QB-134)
     bool                  _lost_since_ready = false;   ///< a ready link was lost, not by disconnect(): the next ready is a reconnect
     std::shared_ptr<bool> _alive{std::make_shared<bool>(true)};
+    /// What the application has still to be told of the lost link, in this order. Each step is left before the
+    /// application runs, so that a wait it makes there (`await()`) goes on with the next one: nothing is told twice.
+    enum class loss_step : std::uint8_t {
+        none,      ///< all of it was told, or no link was lost
+        in_flight, ///< what was in flight fails, one command after the other
+        hook,      ///< on_disconnected
+        decision,  ///< a reconnection run, or down
+    };
+    loss_step           _loss_step      = loss_step::none;
+    bool                _loss_was_ready = false;                     ///< the lost link had reached ready: its loss has a hook and a decision
+    qb::io::down_reason _loss_told      = qb::io::down_reason::peer; ///< the cause of the loss being told
+    std::uint64_t       _loss_epoch     = 0;                         ///< the epoch the link was lost in: moved since, another owner decides
+    /// The io's own dispatch below this call is over a link that has ended since: until it returns, the io refuses
+    /// every readiness of the next link, and `await()` reads and writes that link itself.
+    bool          _dispatch_held = false;
+    std::uint32_t _links         = 0; ///< the links installed so far: which one a frame below was dispatching
+    std::uint32_t _link_served   = 0; ///< the link whose replies `await()` is handing out: never entered again under its own handler
     /// The attempts and adoptions that wait for the last link's teardown to be over. Shared: an awaiter whose frame
     /// is destroyed after the client leaves the list by it, not by the client.
     struct link_gate {
@@ -596,10 +601,11 @@ private:
 
     /**
      * @brief Suspends an attempt or an adoption while the last link's teardown is owed or running.
-     * @details Resumed by `on(event::dispose&&)`, from the scheduler's next drain. A link installed before that
-     *          was installed over the link being torn down: `install_link_()` replaces the transport and resets
-     *          the io state the teardown still reads. Neither copyable nor movable: its place in the list is its
-     *          own.
+     * @details Resumed by `tell_loss_()`, from the scheduler's next drain. A link installed before that was
+     *          installed over the link being torn down: `install_link_()` replaces the transport and resets the io
+     *          state the teardown still reads -- and what was in flight on the old link would fail, and its hook be
+     *          called, once the new one is up. A wait made under the old link's own frame, `await()`, ends that
+     *          teardown itself first (`end_old_link_()`). Neither copyable nor movable: its place in the list is its own.
      */
     struct link_ended_awaiter {
         connector                 &_client;
@@ -633,7 +639,7 @@ private:
 
         void
         await_resume() noexcept {
-            _self = {}; // resumed: on(event::dispose&&) took the list
+            _self = {}; // resumed: tell_loss_() took the list
         }
     };
 
@@ -747,6 +753,7 @@ private:
         this->out().reset();
         this->template switch_protocol<redis_protocol>(*this);
         this->start();
+        ++_links;
         _link_open     = true;
         _cause_set     = false;
         _session_ready = false;
@@ -762,8 +769,121 @@ private:
         _loss_cause  = cause;
         _cause_set   = true;
         _link_open   = false;
-        _link_ending = true; // owed from here when the link's own dispatch is on the stack; over at on(event::dispose&&)
+        _link_ending = true; // owed from here when the link's own dispatch is on the stack; over once tell_loss_() has told it
         qb::io::async::io<connector<QB_IO_, Derived>>::disconnect_now();
+    }
+
+    /// The io's read pass drops the message it has just handed out. This hides the transport's for the one pass that
+    /// must leave the buffer alone: the link it read from was ended under it (`end_old_link_()`), `in()` is the next one's.
+    void
+    flush(std::size_t size) noexcept {
+        if (_dispatch_held) [[unlikely]] {
+            _dispatch_held = false; // that pass is over: the io serves the link from its next readiness on
+            return;
+        }
+        this->in().free_front(size);
+    }
+
+    /**
+     * @brief End the old link now, for a wait that needs the next one: `await()`, called from a frame of the old link.
+     * @details The teardown is either being told -- the wait is made from a failure callback or from the hook --, and
+     *          the rest of it is told from here; or it is owed: `disconnect()` was called from a reply handler, and the io
+     *          runs it once that handler has returned, which it does not before the wait is over. Owed, it runs here,
+     *          whole. What was queued leaves as far as the socket takes it, as it does when the handler returns; the
+     *          replies the same read had brought are dropped. The dispatch below finds its link disposed when it goes on,
+     *          and `_dispatch_held` keeps it off the buffers, which are no longer its own.
+     */
+    void
+    end_old_link_() {
+        if (_loss_step != loss_step::none) {
+            tell_loss_();
+            return;
+        }
+        (void) write_queued_();
+        _dispatch_held = true;
+        this->protocol()->reset();
+        this->dispose();
+    }
+
+    /**
+     * @brief One pass over the link, read then write, made by `await()` while the io refuses to dispatch it.
+     * @details The io hands out one message at a time, and until the handler below returns it hands out nothing, of
+     *          whatever link: a link installed since that handler's own ended is served here. The pass does what the io's
+     *          does -- the read under its cap, the protocol's messages, the write, the teardown on an error of any of
+     *          them -- and, as the io, never enters a link one of whose handlers is on the stack.
+     */
+    void
+    serve_link_() {
+        if (!_link_open || _link_served == _links)
+            return;
+        const auto alive  = _alive; // a handler may destroy the client: nothing of it is read after
+        const auto before = std::exchange(_link_served, _links);
+        if (!pass_over_link_(*alive))
+            this->dispose();
+        if (*alive)
+            _link_served = before;
+    }
+
+    /// serve_link_()'s pass; false when the link ended in it, its teardown then the caller's.
+    [[nodiscard]] bool
+    pass_over_link_(bool const &alive) {
+        using qb::io::async::event::disconnect_reason;
+        using base      = qb::io::async::io<connector<QB_IO_, Derived>>; // its disconnect() names the reason
+        const auto link = _links;
+        if (!this->reading_paused()) {
+            if (!read_link_())
+                return false;
+            while (const std::size_t size = this->protocol()->getMessageSize()) {
+                if (size > this->max_message_size()) {
+                    base::disconnect(disconnect_reason::message_too_large);
+                    return false;
+                }
+                this->protocol()->onMessage(size);
+                if (!alive || _links != link)
+                    return true; // a handler destroyed the client, or ended this link and waited for the next one
+                if (!_link_open) {
+                    (void) write_queued_(); // a handler ended this link: what it had queued leaves first
+                    return false;
+                }
+                this->in().free_front(size);
+            }
+            if (!this->protocol()->ok()) {
+                (void) write_queued_();
+                base::disconnect(disconnect_reason::protocol_error);
+                return false;
+            }
+        }
+        return write_queued_();
+    }
+
+    /// One read, of at most the room left under the cap; false when the link ended on it.
+    [[nodiscard]] bool
+    read_link_() {
+        auto &in = this->in();
+        if (in.size() >= this->max_read_buffer_size()) {
+            qb::io::async::io<connector<QB_IO_, Derived>>::disconnect(qb::io::async::event::disconnect_reason::buffer_overflow);
+            return false;
+        }
+        const std::size_t room = std::min(this->max_read_buffer_size() - in.size(), QB_DEFAULT_READ_BUFFER_SIZE);
+        const int         got  = this->transport().read(in.allocate_back(room), room);
+        const bool        gone = got < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno());
+        in.free_back(room - static_cast<std::size_t>(std::max(got, 0)));
+        return !gone;
+    }
+
+    /// One write of what is queued; false when the socket is gone.
+    [[nodiscard]] bool
+    write_queued_() noexcept {
+        auto &queued = this->out();
+        if (!queued.size())
+            return true;
+        const int sent = this->transport().write(queued.begin(), queued.size());
+        if (sent < 0)
+            return qb::io::socket::not_send_error(qb::io::socket::get_last_errno());
+        queued.free_front(static_cast<std::size_t>(sent));
+        if (!queued.size())
+            queued.reset();
+        return true;
     }
 
     template <typename Fn, typename... Args>
@@ -845,15 +965,10 @@ private:
     }
 
     /**
-     * @brief The link is gone: whatever was in flight on it fails, and the client decides what follows.
-     * @details A handshake's link only fails the handshake's commands: the attempt that installed it decides.
-     *          A ready link's loss fires on_disconnected with its cause, AFTER the in-flight work failed and
-     *          BEFORE the reconnection decision -- a hook that disarms the policy prevents the run (QB-663);
-     *          then a run starts when the cause is not `user` and a policy is armed, else the client is down.
-     *          A failure callback or the hook that calls `connect()` owns the client from then on: this loss
-     *          decides nothing after it. One that calls `disconnect()` ends the matter: no run starts, whatever
-     *          policy was armed when the link was lost (`down` with `down_reason::user`, at once) or is armed by
-     *          that callback (the client stays `down` as the loss left it).
+     * @brief The link is gone: the state it leaves the client in, before anything the application wrote runs.
+     * @details What the application is told of it -- what was in flight fails, the hook, what follows -- comes with
+     *          `on(event::dispose&&)`, once the watcher is stopped and the transport ended: a callback may then begin
+     *          the next link, and wait for it, over nothing that is still being torn down.
      */
     void
     on(qb::io::async::event::disconnected &&ev) {
@@ -884,52 +999,88 @@ private:
                 _down_reason = cause;
             }
         }
-        // Read before anything user code runs: a failure callback below, or the on_disconnected hook, that moves
+        // Read before anything user code runs: a failure callback, or the on_disconnected hook, that moves
         // the epoch -- connect(), or disconnect() on a client this loss left reconnecting -- owns the client from
         // then on, and this loss decides nothing after it. (A disconnect() on a client it left down: _stay_down.)
-        const auto epoch = _epoch;
-        try {
-            derived().on_link_lost_(was_ready);
-        } catch (const std::exception &ex) {
-            QB_LOG_WARN("[qbm][redis] disconnected handler error: " << ex.what());
-        } catch (...) {
-            QB_LOG_WARN("[qbm][redis] disconnected handler threw a non-std exception");
+        _loss_epoch     = _epoch;
+        _loss_told      = cause;
+        _loss_was_ready = was_ready;
+        _loss_step      = loss_step::in_flight;
+        derived().on_link_lost_();
+    }
+
+    /// The teardown is over -- the last thing a standalone io's dispose() does, after `on(disconnected)`, the stop of
+    /// the watcher and the end of the transport: the loss is told from here, and the next link may come.
+    void
+    on(qb::io::async::event::dispose &&) {
+        tell_loss_();
+    }
+
+    /**
+     * @brief Tell the application of the lost link, then let the next one come.
+     * @details A handshake's link only fails the handshake's commands: the attempt that installed it decides.
+     *          A ready link's loss fires on_disconnected with its cause, AFTER the in-flight work failed and
+     *          BEFORE the reconnection decision -- a hook that disarms the policy prevents the run (QB-663);
+     *          then a run starts when the cause is not `user` and a policy is armed, else the client is down.
+     *          A failure callback or the hook that calls `connect()` owns the client from then on: this loss
+     *          decides nothing after it. One that calls `disconnect()` ends the matter: no run starts, whatever
+     *          policy was armed when the link was lost (`down` with `down_reason::user`, at once) or is armed by
+     *          that callback (the client stays `down` as the loss left it).
+     *
+     *          Called again from one of those callbacks -- it waits, `await()`, for work the next link will carry --,
+     *          this goes on from the step the one below had reached, to the end; the one below then finds nothing
+     *          left to tell. So the old link's end is always told before the next link is up, and told once.
+     */
+    void
+    tell_loss_() {
+        const auto alive = _alive; // a callback may destroy the client: nothing of it is read after
+        while (_loss_step == loss_step::in_flight) {
+            if (!derived().fail_next_in_flight_())
+                _loss_step = _loss_was_ready ? loss_step::hook : loss_step::decision;
+            if (!*alive)
+                return;
         }
-        if (!was_ready)
-            return;
-        if (cause == qb::io::down_reason::user) {
+        if (_loss_step == loss_step::hook) {
+            // The state the client is heading for -- set above, readable from the hook; the hook may still change
+            // the policy. The hook fires whatever a failure callback did: it reports this link's loss, and
+            // on_connected / on_disconnected strictly alternate.
+            _loss_step = loss_step::decision;
+            notify_(_on_disconnected, "on_disconnected", _loss_told);
+            if (!*alive)
+                return;
+        }
+        if (_loss_step != loss_step::decision)
+            return; // a wait made under one of those callbacks told the rest
+        _loss_step   = loss_step::none;
+        _link_ending = false;
+        // What waited to install a link goes on, from the scheduler's next drain.
+        auto waiters = std::exchange(_link_gate->waiters, {});
+        for (const auto waiter : waiters)
+            ::qb::io::async::resume_via_current(waiter);
+        if (_loss_was_ready)
+            decide_after_loss_();
+    }
+
+    /// What follows a ready link's loss.
+    void
+    decide_after_loss_() {
+        if (_loss_told == qb::io::down_reason::user) {
             // disconnect() is already down: what remains is to say so, in order -- unless a connect() since
             // then started another lifecycle, whose held work is not this down's to fail.
-            const bool current = _epoch == _user_down_epoch;
-            notify_(_on_disconnected, "on_disconnected", cause);
-            if (current && _epoch == _user_down_epoch)
-                settle_down_(cause, _epoch);
+            if (_epoch == _user_down_epoch)
+                settle_down_(_loss_told, _epoch);
             return;
         }
-        // The state the client is heading for -- set above, readable from the hook; the hook may still change
-        // the policy. The hook fires whatever a failure callback did: it reports this link's loss, and
-        // on_connected / on_disconnected strictly alternate.
-        notify_(_on_disconnected, "on_disconnected", cause);
-        if (epoch != _epoch)
+        if (_loss_epoch != _epoch)
             return; // a failure callback or the hook disconnected or connected: that call owns the state now
         if (!_reconnect_policy || _stay_down) {
-            enter_down_(cause); // no policy, or a disconnect() made by a callback of this loss: it stays down
+            enter_down_(_loss_told); // no policy, or a disconnect() made by a callback of this loss: it stays down
             return;
         }
         _state      = qb::io::connection_state::reconnecting;
         _recovering = true;
         auto policy = *_reconnect_policy;
         ::qb::io::async::coro_scheduler().spawn(run_(std::move(policy), _alive, _epoch));
-    }
-
-    /// The teardown is over -- the last thing a standalone io's dispose() does, after `on(disconnected)` and the
-    /// end of the transport: what waited to install a link goes on, from the scheduler's next drain.
-    void
-    on(qb::io::async::event::dispose &&) {
-        _link_ending = false;
-        auto waiters = std::exchange(_link_gate->waiters, {});
-        for (const auto waiter : waiters)
-            ::qb::io::async::resume_via_current(waiter);
     }
 
     /// The reconnection run: the policy's attempts, until ready, refused, spent or superseded.
@@ -1265,6 +1416,39 @@ protected:
     /// Failures fail_soon_() scheduled and the loop has not run yet (await() drains them too).
     std::size_t _failing_soon = 0;
 
+    /**
+     * @brief The pump of `await()`, the client's and the consumer's: non-blocking passes of the thread's loop while
+     *        `waiting()`, or until the client is destroyed under it.
+     * @details Called from a frame of a link that has ended -- a reply handler that called `disconnect()`, a failure
+     *          callback, the `on_disconnected` hook --, a wait for the next link, or for what was in flight on that one,
+     *          first ends the old link (`end_old_link_()`): its teardown would otherwise wait for the caller, and the caller
+     *          for it. While the old link's read pass is on the stack the io dispatches nothing of this client: the next
+     *          link is served from here (`serve_link_()`).
+     *
+     *          A pump makes the loop forget a break asked while it runs -- every pass begins by clearing it -- so it
+     *          ends by saying it again, as qb-io's own pumps do (`listener::relay_break()`, qb, Huly QB-1246): called from a
+     *          watcher's handler of a main loop (`async::run()`), a `break_parent()` another handler asked meanwhile still
+     *          ends that loop when the handler returns.
+     */
+    template <typename Waiting>
+    void
+    pump_while_(Waiting &&waiting) {
+        const auto alive = _alive;
+        while (*alive && waiting()) {
+            if (_link_ending && (holding_() || derived().has_in_flight_())) [[unlikely]] {
+                end_old_link_();
+                continue;
+            }
+            if (_dispatch_held) [[unlikely]] {
+                serve_link_();
+                if (!*alive)
+                    break;
+            }
+            qb::io::async::listener::current.run(EVRUN_NOWAIT);
+        }
+        qb::io::async::listener::current.relay_break();
+    }
+
     /// The counts, for the derived class's paths (Huly QB-134).
     [[nodiscard]] qb::redis::stats &
     stats_mut_() noexcept {
@@ -1519,8 +1703,8 @@ public:
      * of a lost link is inside that teardown. A link installed there was installed over the one being torn down
      * (the old link's next reply was delivered, its end was never told, the new link answered nothing). The
      * socket is then kept, the client is `connecting`, and the link is installed from the loop once that
-     * teardown is over, as `connect()`'s is. A `disconnect()` made meanwhile supersedes the adoption: the
-     * socket is closed.
+     * teardown is over, as `connect()`'s is: when that handler returns, or in the `await()` it makes. A `disconnect()` made meanwhile
+     * supersedes the adoption: the socket is closed.
      *
      * @param uri    URI associated with this connection (stored).
      * @param raw_io An opened transport socket to take ownership of.
@@ -2162,7 +2346,7 @@ private:
     std::size_t _deadline_gen{0};
     /// Incremented on every reply; lets a woken watcher detect forward progress.
     std::size_t _reply_progress{0};
-    /// Set when the deadline tripped, so on(disconnected) fails pending commands
+    /// Set when the deadline tripped, so the link's teardown fails pending commands
     /// with a "command timed out" reason instead of the generic "disconnected".
     bool _deadline_tripped{false};
 
@@ -2231,9 +2415,9 @@ private:
      * A FIFO pipelined protocol cannot time out a single mid-queue command
      * without desynchronizing every later reply, so the correct action is to
      * drop the connection (auto-reconnect takes over if enabled). disconnect()
-     * completes the teardown before it returns: on(disconnected) has failed
+     * completes the teardown before it returns: tell_loss_() has failed
      * every pending command with the timeout reason by then (_deadline_tripped
-     * is read there) -- we deliberately do NOT resolve awaiters here.
+     * is read in on_link_lost_()) -- we deliberately do NOT resolve awaiters here.
      */
     void
     on_command_deadline() {
@@ -2328,47 +2512,75 @@ private:
         }
     }
 
-    /// The link is gone (the connector's on(disconnected)): what was in flight on it fails once.
+    /// What was in flight on a lost link, held apart until the last of it has failed. Out of `_replies`: a failure
+    /// callback may legitimately re-issue a command (e.g. trigger a reconnect + retry), which is another link's work.
+    struct lost_work {
+        std::queue<PendingReply>        replies;
+        sent_times                      sent;
+        std::shared_ptr<MonitorSession> monitor;
+        bool                            timed_out = false;
+    };
+    std::unique_ptr<lost_work> _lost;
+
+    /// The link is gone (the connector's on(disconnected)): what was in flight on it is set apart. Runs nothing of the
+    /// application's: fail_next_in_flight_() does.
     void
-    on_link_lost_(bool /*was_ready*/) {
-        // First, so that a failure callback below that submits a MULTI again keeps its marker.
+    on_link_lost_() {
+        // First, so that a failure callback that submits a MULTI again keeps its marker.
         transaction_commands<Redis<QB_IO_>>::transaction_link_lost_(transaction_boundary_held_());
         _inflight_blocking = 0;
         cancel_deadline();
+        auto lost = std::make_unique<lost_work>();
         // If the command deadline tripped, report it as a timeout rather than a
         // plain disconnect so callers can distinguish a slow/dead peer.
-        const bool timed_out = _deadline_tripped;
-        _deadline_tripped    = false;
-        // Swap the queue out before failing: a failing callback may legitimately
-        // re-issue a command (e.g. trigger a reconnect + retry), and that brand
-        // new command must NOT be failed by this same drain loop.
-        std::queue<PendingReply> pending;
-        std::swap(pending, _replies);
-        sent_times sent;
+        lost->timed_out = std::exchange(_deadline_tripped, false);
+        std::swap(lost->replies, _replies);
         if (_latency)
-            std::swap(sent, _latency->sent);
-        auto session = std::move(_monitor);
-        end_monitor(session, timed_out ? "command timed out" : "disconnected");
-        const std::string_view lost = timed_out ? "command timed out" : "disconnected";
-        while (!pending.empty()) {
-            auto entry = std::move(pending.front());
-            pending.pop();
-            complete_failed_(entry.verb, entry.family, sent.take(), lost);
-            if (entry.kind == PendingReply::Kind::monitor_admission)
-                continue; // the session was failed exactly once above
-            try {
-                if (timed_out)
-                    entry.handler->fail("command timed out");
-                else
-                    (*entry.handler)(nullptr);
-            } catch (const std::exception &ex) {
-                QB_LOG_WARN("[qbm][redis] callback error: " << ex.what());
-            } catch (...) {
-                // on(disconnected) runs from dispose() under the libev C callback — a
-                // non-std exception escaping here would terminate the process.
-                QB_LOG_WARN("[qbm][redis] callback threw a non-std exception");
-            }
+            std::swap(lost->sent, _latency->sent);
+        lost->monitor = std::move(_monitor);
+        _lost         = std::move(lost);
+    }
+
+    /// Whether a command sent on the link waits for its reply.
+    [[nodiscard]] bool
+    has_in_flight_() const noexcept {
+        return !_replies.empty();
+    }
+
+    /// Fail the next thing the lost link had in flight -- its MONITOR session first --, once each; false when nothing is
+    /// left. The callback runs last: it may wait for the next link, which fails the rest from inside it, or destroy the client.
+    bool
+    fail_next_in_flight_() {
+        if (!_lost)
+            return false;
+        const bool        timed_out = _lost->timed_out;
+        const std::string lost      = timed_out ? "command timed out" : "disconnected";
+        if (auto session = std::move(_lost->monitor)) {
+            end_monitor(session, lost);
+            return true;
         }
+        if (_lost->replies.empty()) {
+            _lost.reset();
+            return false;
+        }
+        auto entry = std::move(_lost->replies.front());
+        _lost->replies.pop();
+        complete_failed_(entry.verb, entry.family, _lost->sent.take(), lost);
+        if (entry.kind == PendingReply::Kind::monitor_admission)
+            return true; // the session was failed exactly once above
+        try {
+            if (timed_out)
+                entry.handler->fail(lost);
+            else
+                (*entry.handler)(nullptr);
+        } catch (const std::exception &ex) {
+            QB_LOG_WARN("[qbm][redis] callback error: " << ex.what());
+        } catch (...) {
+            // This runs from dispose() under the libev C callback — a
+            // non-std exception escaping here would terminate the process.
+            QB_LOG_WARN("[qbm][redis] callback threw a non-std exception");
+        }
+        return true;
     }
 
     /// Whether a MULTI, an EXEC or a DISCARD is held for the next link: the last boundary submitted then is one.
@@ -2890,11 +3102,16 @@ public:
      *          run are coroutines too -- from a coroutine, @c co_await the command.
      *
      * @note A @c break_parent() asked while it spins is not lost to it (3.4): it relays the
-     *       break when it returns, as qb-io's own pumps do (@c detail::pump_while()).
+     *       break when it returns, as qb-io's own pumps do.
+     *
+     * @note From a frame of a link that has ended -- a reply handler that called @c disconnect(), a failure callback,
+     *       the @c on_disconnected hook -- it ends that link itself when what it waits for is the next link's, or was in
+     *       flight on the ended one: what was in flight fails and the hook fires before it returns, each once, and the
+     *       link a @c connect() made there asked for comes up and is served under it (Huly QB-1278).
      */
     Redis &
     await() {
-        detail::pump_while([this] { return !_replies.empty() || !_held.empty() || this->_failing_soon != 0 || _view_held != 0; });
+        this->pump_while_([this] { return !_replies.empty() || !_held.empty() || this->_failing_soon != 0 || _view_held != 0; });
         return *this;
     }
 
@@ -3521,8 +3738,6 @@ private:
     void
     consumer_down_() {}
     void
-    consumer_link_lost_(bool /*was_ready*/) {}
-    void
     consumer_lifecycle_start_() {}
 
     template <typename Ret, typename... Args>
@@ -3758,32 +3973,45 @@ private:
         co_return std::nullopt;
     }
 
-    /// The link is gone (the connector's on(disconnected)): what was in flight on it fails once.
+    /// The link is gone (the connector's on(disconnected)). Runs nothing of the application's: fail_next_in_flight_() does.
     void
-    on_link_lost_(bool was_ready) {
+    on_link_lost_() {
         // Predicted subscription state is meaningless across a reconnect. A RESET in flight clears
         // _reset_pending through its own completion, failed below; a held one keeps it set.
         _pred_channels.clear();
         _pred_patterns.clear();
         _pred_shards.clear();
-        while (!_replies.empty()) {
-            auto handler = std::move(_replies.front().handler);
-            _replies.pop();
-            try {
-                (*handler)(nullptr);
-            } catch (const std::exception &ex) {
-                QB_LOG_WARN("[qbm][redis] consumer callback error: " << ex.what());
-            } catch (...) {
-                // Runs from dispose() under the libev C callback: a non-std exception
-                // escaping here would terminate the process.
-                QB_LOG_WARN("[qbm][redis] consumer callback threw a non-std exception");
-            }
-        }
         // Whatever the server publishes until the next connection is ready is lost: a gap (R5). A link that
         // never carried a message -- the first connection's failed handshake -- leaves none.
         if (this->ever_ready_())
             mark_gap_(qb::io::gap_reason::reconnect, 0);
-        derived().consumer_link_lost_(was_ready);
+    }
+
+    /// Whether a command sent on the link waits for its reply.
+    [[nodiscard]] bool
+    has_in_flight_() const noexcept {
+        return !_replies.empty();
+    }
+
+    /// Fail the next command the lost link had in flight; false when none is left. `_replies` holds that link's alone
+    /// until the last has failed: only a ready client adds to it. The callback runs last: it may wait for the next link,
+    /// which fails the rest from inside it, or destroy the consumer.
+    bool
+    fail_next_in_flight_() {
+        if (_replies.empty())
+            return false;
+        auto handler = std::move(_replies.front().handler);
+        _replies.pop();
+        try {
+            (*handler)(nullptr);
+        } catch (const std::exception &ex) {
+            QB_LOG_WARN("[qbm][redis] consumer callback error: " << ex.what());
+        } catch (...) {
+            // Runs from dispose() under the libev C callback: a non-std exception
+            // escaping here would terminate the process.
+            QB_LOG_WARN("[qbm][redis] consumer callback threw a non-std exception");
+        }
+        return true;
     }
 
     /// A connect() leaves idle or down: a consumer's stream reopens (R6).
@@ -3804,9 +4032,10 @@ public:
     explicit RedisConsumer(qb::io::uri uri)
         : connector<QB_IO_, RedisConsumer<QB_IO_, Derived>>(std::move(uri)) {}
 
+    /** @brief The client's `await()`, over this consumer's commands: see `Redis::await()`. */
     Derived &
     await() {
-        detail::pump_while([this] { return !_replies.empty() || !_held.empty() || this->_failing_soon != 0; });
+        this->pump_while_([this] { return !_replies.empty() || !_held.empty() || this->_failing_soon != 0; });
         return derived();
     }
 
