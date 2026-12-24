@@ -3763,6 +3763,10 @@ private:
         RedisConsumer        *owner;
         kept_callable_t<Func> callback;
 
+        ResetCompletion(RedisConsumer *consumer, Func &&func)
+            : owner(consumer)
+            , callback(std::forward<Func>(func)) {}
+
         void
         operator()(Reply<status> &&reply) {
             owner->_reset_pending = false;
@@ -3786,7 +3790,7 @@ private:
             return derived();
         }
         const client_life<Func> life{*this};
-        auto                    completion = ResetCompletion<Func>{this, std::forward<Func>(func)};
+        ResetCompletion<Func>   completion{this, std::forward<Func>(func)};
         if (!life) [[unlikely]]
             return derived();
         _reset_pending = true;
