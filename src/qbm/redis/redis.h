@@ -578,6 +578,14 @@ private:
     qb::redis::stats                                          _stats{}; ///< what this client or consumer has done (stats(), Huly QB-134)
     bool                  _lost_since_ready = false; ///< a ready link was lost, not by disconnect(): the next ready is a reconnect
     std::shared_ptr<bool> _alive{std::make_shared<bool>(true)};
+
+    template <typename>
+    friend class client_life;
+    [[nodiscard]] std::shared_ptr<bool> const &
+    life_() const noexcept {
+        return _alive;
+    }
+
     /// What the application has still to be told of the lost link, in this order. Each step is left before the
     /// application runs, so that a wait it makes there (`await()`) goes on with the next one: nothing is told twice.
     enum class loss_step : std::uint8_t {
@@ -1361,6 +1369,17 @@ protected:
         *_alive = false;
     }
 
+    /// Set a hook the client holds by pointer: the new one is moved before the client is touched, the one it replaces ends
+    /// after. Either may own the last reference to the client.
+    template <typename Hook>
+    void
+    set_hook_(std::shared_ptr<Hook> &kept, std::type_identity_t<Hook> &&hook) const {
+        const client_life<Hook> life{*this};
+        auto                    next = std::make_shared<Hook>(std::move(hook));
+        if (life)
+            kept.swap(next);
+    }
+
     // The derived class's part of the lifecycle. A derived class that needs one declares its own, which hides
     // the default; the connector calls them through derived().
     /// A connect() leaves idle or down: the session of a new lifecycle begins.
@@ -1390,6 +1409,20 @@ protected:
     [[nodiscard]] std::shared_ptr<bool>
     connector_alive() const noexcept {
         return _alive;
+    }
+
+    /**
+     * @brief The handler of a callback, made with the client's life held (`client_life`).
+     * @return Null when the callback's own end destroyed the client: the caller returns, and touches nothing of it.
+     */
+    template <typename Handler, typename Func, typename... More>
+    [[nodiscard]] std::unique_ptr<Handler>
+    handler_of_(Func &&func, More &&...more) const {
+        const client_life<Func> life{*this};
+        auto                    handler = std::make_unique<Handler>(std::forward<Func>(func), std::forward<More>(more)...);
+        if (!life) [[unlikely]]
+            handler.reset();
+        return handler;
     }
 
     /// Whether frames of the installed link are still dispatched (false once its teardown began).
@@ -1919,7 +1952,7 @@ public:
     /** @brief Called each time the client becomes ready: the first connection, and after every reconnection. */
     auto &
     on_connected(std::function<void()> hook) {
-        _on_connected = std::make_shared<std::function<void()>>(std::move(hook));
+        set_hook_(_on_connected, std::move(hook));
         return derived().self_();
     }
 
@@ -1931,7 +1964,7 @@ public:
      */
     auto &
     on_disconnected(std::function<void(qb::io::down_reason)> hook) {
-        _on_disconnected = std::make_shared<std::function<void(qb::io::down_reason)>>(std::move(hook));
+        set_hook_(_on_disconnected, std::move(hook));
         return derived().self_();
     }
 
@@ -1942,7 +1975,7 @@ public:
      */
     auto &
     on_down(std::function<void(qb::io::down_reason)> hook) {
-        _on_down = std::make_shared<std::function<void(qb::io::down_reason)>>(std::move(hook));
+        set_hook_(_on_down, std::move(hook));
         return derived().self_();
     }
 
@@ -3066,8 +3099,10 @@ public:
     requires std::invocable<Func, Reply<Ret> &&>
     Redis &
     command(Func &&func, std::string const &name, Args &&...args) {
-        auto                handler = std::make_unique<TReply<Func, Ret>>(std::forward<Func>(func));
-        const std::uint16_t verb    = verb_id_(name);
+        auto handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
+        if (!handler) [[unlikely]]
+            return *this;
+        const std::uint16_t verb = verb_id_(name);
         submit_(std::move(handler), verb, name, std::forward<Args>(args)...);
         return *this;
     }
@@ -3080,7 +3115,10 @@ public:
     requires std::invocable<Func, Reply<Ret> &&>
     Redis &
     command(Func &&func, detail::known_verb const verb, Args &&...args) {
-        submit_(std::make_unique<TReply<Func, Ret>>(std::forward<Func>(func)), verb.row, verb.name(), std::forward<Args>(args)...);
+        auto handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
+        if (!handler) [[unlikely]]
+            return *this;
+        submit_(std::move(handler), verb.row, verb.name(), std::forward<Args>(args)...);
         return *this;
     }
 
@@ -3630,7 +3668,9 @@ private:
     requires std::invocable<Func, Reply<Ret> &&>
     Derived &
     command(Func &&func, std::string_view const name, Args &&...args) {
-        auto handler = std::make_unique<TReply<Func, Ret>>(std::forward<Func>(func));
+        auto handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
+        if (!handler) [[unlikely]]
+            return derived();
         if (!this->ready_()) [[unlikely]] {
             hold_command_(std::move(handler), name, std::forward<Args>(args)...);
             return derived();
@@ -3712,12 +3752,16 @@ private:
             std::forward<Func>(func)(Reply<status>{false, {}, nullptr, "RESET already pending"});
             return derived();
         }
-        auto completion = ResetCompletion<Func>{this, std::forward<Func>(func)};
-        _reset_pending  = true;
+        const client_life<Func> life{*this};
+        auto                    completion = ResetCompletion<Func>{this, std::forward<Func>(func)};
+        if (!life) [[unlikely]]
+            return derived();
+        _reset_pending = true;
         try {
             return command<status>(std::move(completion), "RESET");
         } catch (...) {
-            _reset_pending = false;
+            if (life)
+                _reset_pending = false;
             throw;
         }
     }
@@ -4528,6 +4572,13 @@ protected:
         return static_cast<Self &>(*this);
     }
 
+    template <typename>
+    friend class client_life;
+    [[nodiscard]] std::shared_ptr<bool> const &
+    life_() const noexcept {
+        return _alive;
+    }
+
 public:
     handshake_writer(Owner &owner, std::shared_ptr<bool> alive, std::uint64_t id) noexcept
         : _owner(&owner)
@@ -4761,6 +4812,13 @@ class RetryingClient<Redis<QB_IO_>>
     Client                  *_client;
     std::shared_ptr<bool>    _alive; ///< the client's liveness token: a pending retry never touches a client gone
     qb::redis::command_retry _retry;
+
+    template <typename>
+    friend class client_life;
+    [[nodiscard]] std::shared_ptr<bool> const &
+    life_() const noexcept {
+        return _alive;
+    }
 
     /// One command being retried: the arguments it was serialized with, the attempts made, its callback.
     template <typename Ret, typename Func>
@@ -5000,6 +5058,13 @@ private:
     std::shared_ptr<bool>      _alive; ///< the client's liveness token
     resolver                   _resolve;
     qb::redis::redirect_policy _policy;
+
+    template <typename>
+    friend class client_life;
+    [[nodiscard]] std::shared_ptr<bool> const &
+    life_() const noexcept {
+        return _alive;
+    }
 
     /// One command being followed: the arguments it was serialized with, where it was last sent, its callback.
     template <typename Ret, typename Func>

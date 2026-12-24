@@ -204,6 +204,10 @@ qredis_test(system cluster-redirects system/connection/cluster-redirects.cpp EXT
 # before its reply (Huly QB-1284). A loopback peer refuses every command, no daemon.
 qredis_test(system copied-callbacks system/connection/copied-callbacks.cpp EXTRA_LABELS commands)
 
+# SYSTEM -- a callback that owns the last reference to its client and ends inside the call it is given to: that call touches
+# nothing of the client after (Huly QB-1284). A loopback peer that never answers, no daemon.
+qredis_test(system callback-ends-in-the-call system/connection/callback-ends-in-the-call.cpp EXTRA_LABELS commands)
+
 # UNIT, SYSTEM, INTEGRATION -- one-way batches: CLIENT REPLY OFF, the commands, ON, completed at the ON's +OK
 # (Huly QB-902). What a batch refuses; the client's side against a scripted loopback server; the real server.
 qredis_test(unit oneway-batch unit/commands/oneway-batch.cpp EXTRA_LABELS commands)
