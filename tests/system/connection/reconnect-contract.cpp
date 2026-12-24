@@ -952,8 +952,12 @@ TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
                 ASSERT_TRUE(run_until([&] { return told.size() >= 2; }, 20000ms)) << "a waiter was left without an answer";
                 settle(5ms);
                 ASSERT_EQ(told.size(), 2u) << "a waiter was told twice";
-                // A socket that was a link says it was lost; one that never was, that there was none.
-                const bool        never = kind == Socket::unopened || kind == Socket::unconnected;
+                // A socket that was a link says it was lost; one that never was, that there was none. Refused, it is the
+                // system that says which of the two it looks like.
+                bool never = kind == Socket::unopened || kind == Socket::unconnected;
+#if defined(__linux__)
+                never = never || kind == Socket::refused;
+#endif
                 const std::string ended =
                     std::string{"connect failed -- the attempt: "} + (never ? "connection / TLS handshake failed" : "disconnected");
                 for (auto const &answer : told)

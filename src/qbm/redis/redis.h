@@ -763,7 +763,7 @@ private:
         if (error == ENOTCONN)
             return no_link;
         if (got == 0 || (got < 0 && !qb::io::socket::not_recv_error(error)))
-            return "disconnected"; // refused, or left by its peer
+            return "disconnected"; // left by its peer, or refused: Linux tells a refused one as never connected
 #endif
         return nullptr;
     }
