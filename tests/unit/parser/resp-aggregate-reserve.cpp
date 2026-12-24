@@ -302,22 +302,27 @@ TEST(RespAggregateReserve, DepthIsCheckedOnEntryToTheChild) {
     }
 }
 
+// The sizes the decoder computes, members of the parser that a program does not call.
+struct DecoderSizes : RespParser {
+    using RespParser::checked_size;
+    using RespParser::resumed_capacity;
+};
+
 // 3.3.0 on a 64-bit host rejects both 2^32 declarations. Its early 32-bit cast
 // would yield zero, turning the array and the bulk with a trailing CRLF into empty values.
 TEST(RespAggregateReserve, LengthFitsBeforeConversion) {
-    using qb::redis::parser::detail::checked_size;
     constexpr int64_t wrap  = 4'294'967'296;
     constexpr auto    max32 = std::numeric_limits<std::uint32_t>::max();
     constexpr auto    limit = std::numeric_limits<std::size_t>::max();
-    EXPECT_FALSE(checked_size<std::uint32_t>(wrap, 1'000'000));
-    EXPECT_FALSE(checked_size<std::uint32_t>(wrap, 512 * 1024 * 1024));
-    EXPECT_FALSE(checked_size<std::uint32_t>(wrap, limit));
-    EXPECT_EQ(checked_size<std::uint32_t>(wrap - 1, limit), max32);
-    EXPECT_FALSE(checked_size<std::uint32_t>(-1, limit));
-    EXPECT_EQ(checked_size<std::uint32_t>(4, 4), 4u);
-    EXPECT_FALSE(checked_size<std::uint32_t>(5, 4));
-    EXPECT_FALSE(checked_size<std::uint32_t>(4, 4, 3));
-    EXPECT_EQ(checked_size<std::uint32_t>(4, 4, 4), 4u);
+    EXPECT_FALSE(DecoderSizes::checked_size<std::uint32_t>(wrap, 1'000'000));
+    EXPECT_FALSE(DecoderSizes::checked_size<std::uint32_t>(wrap, 512 * 1024 * 1024));
+    EXPECT_FALSE(DecoderSizes::checked_size<std::uint32_t>(wrap, limit));
+    EXPECT_EQ(DecoderSizes::checked_size<std::uint32_t>(wrap - 1, limit), max32);
+    EXPECT_FALSE(DecoderSizes::checked_size<std::uint32_t>(-1, limit));
+    EXPECT_EQ(DecoderSizes::checked_size<std::uint32_t>(4, 4), 4u);
+    EXPECT_FALSE(DecoderSizes::checked_size<std::uint32_t>(5, 4));
+    EXPECT_FALSE(DecoderSizes::checked_size<std::uint32_t>(4, 4, 3));
+    EXPECT_EQ(DecoderSizes::checked_size<std::uint32_t>(4, 4, 4), 4u);
 }
 
 // 3.3.0 reports BUFFER_OVERFLOW on this host for each prefix.
@@ -336,12 +341,11 @@ TEST(RespAggregateReserve, WideWireDeclarationsCannotBecomeEmptyReplies) {
 // 3.3.0 caps the first reservation at 4096 and starts over on a split.
 // A full resumed vector can grow by more than 4096. Check the request independently of STL rounding.
 TEST(RespAggregateReserve, EstimateDoublingAndFinalSlot) {
-    using qb::redis::parser::detail::resumed_capacity;
-    EXPECT_EQ(resumed_capacity(0, 16385, 4095), 4096u);
-    EXPECT_EQ(resumed_capacity(0, 16385, 4096), 4096u);
-    EXPECT_EQ(resumed_capacity(4096, 12289, 4095), 8192u);
-    EXPECT_EQ(resumed_capacity(8192, 8193, 0), 16384u);
-    EXPECT_EQ(resumed_capacity(2, 1, 0), 3u);
+    EXPECT_EQ(DecoderSizes::resumed_capacity(0, 16385, 4095), 4096u);
+    EXPECT_EQ(DecoderSizes::resumed_capacity(0, 16385, 4096), 4096u);
+    EXPECT_EQ(DecoderSizes::resumed_capacity(4096, 12289, 4095), 8192u);
+    EXPECT_EQ(DecoderSizes::resumed_capacity(8192, 8193, 0), 16384u);
+    EXPECT_EQ(DecoderSizes::resumed_capacity(2, 1, 0), 3u);
 }
 
 TEST(RespAggregateReserve, NestedDeclaredCountsStayWithinBudget) {

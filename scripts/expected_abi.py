@@ -70,9 +70,8 @@ READER = ("QB_EXPECTED_ABI_READER", "LLVM_VERSION")  # a clang++ by its name, or
 FLOOR = {"clang": 300, "gcc": 360}
 MARGIN = 40
 # Every function of the parser that calls, takes or returns qb::expected or qb::unexpected, and every class of the
-# parser that has a function of its own, with its namespace `detail`: a reading that loses one fails by its name, and so
-# does one that finds another.
-EXPECTED_USERS = set("""detail::error_without_message make_parse_error make_parse_result parse
+# parser that has a function of its own: a reading that loses one fails by its name, and so does one that finds another.
+EXPECTED_USERS = set("""make_parse_error make_parse_result parse
     RespParser::has_complete_value RespParser::keep_elements RespParser::keep_entries RespParser::parse
     RespParser::parse_all RespParser::parse_array RespParser::parse_attribute RespParser::parse_big_number
     RespParser::parse_boolean RespParser::parse_bulk_error RespParser::parse_bulk_or_aggregate
@@ -82,8 +81,7 @@ EXPECTED_USERS = set("""detail::error_without_message make_parse_error make_pars
     RespParser::parse_verbatim_string RespParser::resume_held RespParser::resume_value RespParser::take_failure
     RespParser::try_parse_from_view""".split())
 SCOPES = set("""Array Attribute BigNumber Boolean BulkError BulkString CommandBuilder Double InputBuffer Integer Map
-    Null ParseError Push RespParser Serializer Set SimpleError SimpleString Value VerbatimString ViewBuffer
-    detail""".split())
+    Null ParseError Push RespParser Serializer Set SimpleError SimpleString Value VerbatimString ViewBuffer""".split())
 # The unit's own (tests/abi/parser-cross-standard.cpp), which nobody calls. A free function and a member have one name
 # and two bodies each; the third has the same instructions in both modes and calls another symbol in each. The fourth,
 # outside qb::redis, calls qb::expected under a name that says nothing of it.

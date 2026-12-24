@@ -59,6 +59,7 @@ qredis_test(unit resp-aggregate-reserve unit/parser/resp-aggregate-reserve.cpp E
 qredis_test(unit resp-buffer unit/parser/resp-buffer.cpp EXTRA_LABELS parser)
 qredis_test(unit resp-types unit/parser/resp-types.cpp EXTRA_LABELS parser)
 qredis_test(unit platform-macros unit/parser/platform-macros.cpp EXTRA_LABELS parser)
+qredis_test(unit program-names unit/parser/program-names.cpp EXTRA_LABELS parser)
 qredis_test(unit reply-parse unit/reply/reply-parse.cpp EXTRA_LABELS reply)
 qredis_test(unit redirection unit/reply/redirection.cpp EXTRA_LABELS reply)
 qredis_test(unit reply-serialize unit/reply/reply-serialize.cpp EXTRA_LABELS reply)

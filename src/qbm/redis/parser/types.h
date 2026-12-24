@@ -121,14 +121,6 @@ private:
 template <typename T>
 using ParseResult = expected<T, ParseError>;
 
-namespace detail {
-template <typename Abi = unexpected<ParseError>>
-[[nodiscard]] inline unexpected<ParseError>
-error_without_message(ParseErrorCode code) {
-    return unexpected<ParseError>(ParseError(code));
-}
-} // namespace detail
-
 template <typename Abi = unexpected<ParseError>>
 [[nodiscard]] inline unexpected<ParseError>
 make_parse_error(ParseErrorCode code, std::string_view message = {}) {

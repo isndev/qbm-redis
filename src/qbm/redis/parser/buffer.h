@@ -36,31 +36,6 @@ namespace qb::redis::parser {
 // Contiguous buffer for streaming RESP data
 // ============================================================================
 
-namespace detail {
-/**
- * @brief The storage a request of @p needed more bytes takes when the tail of @p capacity cannot: @p size bytes are
- *        held, one byte stays free, under @p limit.
- * @return 0 if `size + needed + 1 > limit`, computed without wrapping: refused, whatever @p capacity is. @p capacity
- *         -- the held bytes go back to the start -- if `size + needed + 1` fits in it: a request that fits never grows
- *         the storage. Else twice `size + needed + 1`, at most @p limit.
- */
-[[nodiscard]] constexpr size_t
-input_capacity_for(size_t size, size_t needed, size_t capacity, size_t limit) noexcept {
-    if (needed >= limit || size >= limit - needed)
-        return 0;
-    const size_t required = size + needed + 1;
-    if (required <= capacity)
-        return capacity;
-    return required <= limit / 2 ? 2 * required : limit;
-}
-
-/// The storage a buffer constructed for @p requested bytes takes: at least one byte, at most @p limit.
-[[nodiscard]] constexpr size_t
-initial_capacity(size_t requested, size_t limit) noexcept {
-    return requested == 0 ? 1 : requested < limit ? requested : limit;
-}
-} // namespace detail
-
 /**
  * @class InputBuffer
  * @brief Owning buffer for streaming RESP data ingestion: the buffered bytes are always one contiguous run.
@@ -69,7 +44,7 @@ initial_capacity(size_t requested, size_t limit) noexcept {
  * @ref find_crlf, @ref extract_line and @ref extract_bytes. The bytes never wrap around the end of the storage: when
  * its tail cannot take a read, @ref append brings the unread bytes back to the start of the storage if they fit there
  * with the read, else grows the storage to twice what they and the read need, up to @ref MAX_CAPACITY
- * (detail::input_capacity_for() says which): an append that fits in the storage never grows it. A caller that leaves
+ * (input_capacity_for() says which): an append that fits in the storage never grows it. A caller that leaves
  * unread bytes close to the capacity pays that move on every append; consuming every complete reply after each append
  * (RespParser::parse_all()), or a larger capacity, avoids it. The storage is decided at an append that does not fit
  * behind the unread bytes, and when an append finds the buffer empty over storage larger than its floor -- the
@@ -107,7 +82,7 @@ public:
      *                         storage brought down stops there; one that starts below it grows as its appends need.
      */
     explicit InputBuffer(size_t initial_capacity = DEFAULT_CAPACITY)
-        : _capacity(detail::initial_capacity(initial_capacity, MAX_CAPACITY))
+        : _capacity(starting_capacity(initial_capacity, MAX_CAPACITY))
         , _buffer(new char[_capacity])
         , _read_pos(0)
         , _write_pos(0)
@@ -321,6 +296,30 @@ public:
         move_to_front();
     }
 
+protected:
+    /**
+     * @brief The storage a request of @p needed more bytes takes when the tail of @p capacity cannot: @p size bytes are
+     *        held, one byte stays free, under @p limit.
+     * @return 0 if `size + needed + 1 > limit`, computed without wrapping: refused, whatever @p capacity is. @p capacity
+     *         -- the held bytes go back to the start -- if `size + needed + 1` fits in it: a request that fits never grows
+     *         the storage. Else twice `size + needed + 1`, at most @p limit.
+     */
+    [[nodiscard]] static constexpr size_t
+    input_capacity_for(size_t size, size_t needed, size_t capacity, size_t limit) noexcept {
+        if (needed >= limit || size >= limit - needed)
+            return 0;
+        const size_t required = size + needed + 1;
+        if (required <= capacity)
+            return capacity;
+        return required <= limit / 2 ? 2 * required : limit;
+    }
+
+    /// The storage a buffer constructed for @p requested bytes takes: at least one byte, at most @p limit.
+    [[nodiscard]] static constexpr size_t
+    starting_capacity(size_t requested, size_t limit) noexcept {
+        return requested == 0 ? 1 : requested < limit ? requested : limit;
+    }
+
 private:
     /// The unread bytes, moved in place to the front of the storage.
     void
@@ -342,13 +341,13 @@ private:
      * A storage above the floor whose measure is at most 1/@ref SHRINK_DIVISOR of it is replaced by twice the measure,
      * at least the floor; if that allocation fails, the storage is kept and the rule below goes on. Otherwise, when the
      * tail cannot take the request, the unread bytes go back to the start of the storage in place if they and the
-     * request fit there, else the storage grows (detail::input_capacity_for()). A new storage receives the unread
+     * request fit there, else the storage grows (input_capacity_for()). A new storage receives the unread
      * bytes only.
      * @return @c false if the request would take the storage past @ref MAX_CAPACITY.
      */
     QB_NOINLINE QB_COLD bool
     make_room(size_t needed) {
-        const size_t grown = detail::input_capacity_for(size(), needed, _capacity, MAX_CAPACITY);
+        const size_t grown = input_capacity_for(size(), needed, _capacity, MAX_CAPACITY);
         if (grown == 0) {
             return false; // Exceeds max capacity, whatever capacity the storage has now
         }
