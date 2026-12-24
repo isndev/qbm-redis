@@ -271,7 +271,7 @@ redis.await();   // drains all three on the current loop
 
 See [readme/pipeline_and_await.md](./readme/pipeline_and_await.md). `RedisPipeline::flush()` is unrelated to the
 `FLUSHDB`/`FLUSHALL` commands.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2976-2996 (command, by name or resolved), qbm/redis/src/qbm/redis/redis.h:2768-2794 (submit_: serialized, then the handler queued -- before any byte leaves), qbm/redis/src/qbm/redis/redis.h:3052-3061 (coroutine command), qbm/redis/src/qbm/redis/redis.h:3374-3378 (RedisPipeline::flush calls await, not FLUSHDB), tests/integration/connection/pipeline.cpp:425 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2976-2996 (command, by name or resolved), qbm/redis/src/qbm/redis/redis.h:2768-2794 (submit_: serialized, then the handler queued -- before any byte leaves), qbm/redis/src/qbm/redis/redis.h:3052-3061 (coroutine command), qbm/redis/src/qbm/redis/redis.h:3374-3378 (RedisPipeline::flush calls await, not FLUSHDB), tests/integration/connection/pipeline.cpp:454 -->
 
 ---
 

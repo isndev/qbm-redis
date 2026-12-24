@@ -29,6 +29,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <gtest/gtest.h>
 #include <limits>
 #include <memory>
@@ -622,28 +623,49 @@ TEST(ReplyJsonCommands, RoleNamesThatLookLikeJsonRemainStrings) {
     ASSERT_TRUE(reply.result()[1][1].is_string());
 }
 
-TEST(ReplyJsonCommands, LvalueCallbackStateRemainsCallerOwned) {
+// ROLE and COMMAND STATS transform the reply, so they wrap the callback: the wrapper keeps it as every command does. Given by
+// name it is copied, and the caller's object is left as it was; std::ref() shares the caller's.
+TEST(ReplyJsonCommands, ANamedCallbackIsCopiedAndStdRefSharesIt) {
     struct Counter {
-        size_t calls{0};
+        size_t &all; // of the caller's object and of its copies
+        size_t  calls{0};
         void
-        operator()(qb::redis::Reply<qb::json> &&) {
+        operator()(qb::redis::Reply<qb::json> &&reply) {
+            EXPECT_TRUE(reply.ok()) << reply.error();
+            ++all;
             ++calls;
         }
     };
-    {
+    const auto role = [] {
         std::vector<std::unique_ptr<Value>> elements;
         elements.push_back(mk_bulk("master"));
         elements.push_back(mk_int(0));
         elements.push_back(std::make_unique<Value>(make_array({})));
-        ScriptedServerCommands server(make_array(std::move(elements)));
-        Counter                counter;
-        server.role(counter);
+        return make_array(std::move(elements));
+    };
+    const auto stats = [] {
+        return Value(BulkString{"# Commandstats\r\n"});
+    };
+    {
+        size_t                 all = 0;
+        Counter                counter{all};
+        ScriptedServerCommands named(role()), shared(role());
+        named.role(counter);
+        EXPECT_EQ(all, 1u);
+        EXPECT_EQ(counter.calls, 0u);
+        shared.role(std::ref(counter));
+        EXPECT_EQ(all, 2u);
         EXPECT_EQ(counter.calls, 1u);
     }
     {
-        ScriptedServerCommands server(Value(BulkString{"# Commandstats\r\n"}));
-        Counter                counter;
-        server.command_stats(counter);
+        size_t                 all = 0;
+        Counter                counter{all};
+        ScriptedServerCommands named(stats()), shared(stats());
+        named.command_stats(counter);
+        EXPECT_EQ(all, 1u);
+        EXPECT_EQ(counter.calls, 0u);
+        shared.command_stats(std::ref(counter));
+        EXPECT_EQ(all, 2u);
         EXPECT_EQ(counter.calls, 1u);
     }
 }
