@@ -227,12 +227,12 @@ public:
             Value      value;
             const Step step = resume_value(view, value);
 
-            if (step != Step::DONE) {
+            if (step != Step::done) {
                 // INCOMPLETE_DATA: keep the bytes; the next call resumes the value.
                 // Any other code is a fatal protocol error — fault the parser so
                 // the driver tears the connection down instead of re-parsing the
                 // same corrupt byte forever (a silent permanent stall).
-                if (step == Step::FAILED) {
+                if (step == Step::failed) {
                     _failure.reset();
                     _state = State::FAULT;
                 }
@@ -271,13 +271,13 @@ public:
         auto      &self = const_cast<RespParser &>(*this);
         ViewBuffer view(_buffer.readable_span());
         if (!_held) {
-            if (const Answer answer = self.answer_line(view); answer != Answer::DECODE)
-                return answer == Answer::YES;
+            if (const Answer answer = self.answer_line(view); answer != Answer::decode)
+                return answer == Answer::ready;
         }
         Value      value;
         const Step step = self.resume_value(view, value);
-        if (step != Step::DONE) // an error is kept, as a value is
-            return step == Step::FAILED && keep_error();
+        if (step != Step::done) // an error is kept, as a value is
+            return step == Step::failed && keep_error();
 
         _ready.emplace(std::move(value));
         _ready_bytes = view.position();
@@ -299,24 +299,24 @@ public:
     }
 
 private:
-    // The decode passes a status and writes the value where its caller says; the result type the public calls return
-    // is built once, there. A protocol error is written to _failure, which the public call takes.
+    // The decode's status: the value is written where its caller says, a protocol error to _failure, and the public
+    // call builds its result from them. In lower case, as Answer: platform headers have macros DONE, FAILED, YES, NO.
     enum class Step : unsigned char {
-        DONE,  ///< The value is written (or, for expect_crlf(), the CRLF consumed).
-        MORE,  ///< More bytes are needed: INCOMPLETE_DATA at the public calls.
-        FAILED ///< A protocol error, in _failure.
+        done,  ///< The value is written (or, for expect_crlf(), the CRLF consumed).
+        more,  ///< More bytes are needed: INCOMPLETE_DATA at the public calls.
+        failed ///< A protocol error, in _failure.
     };
 
     QB_NOINLINE QB_COLD Step
     fail(ParseErrorCode code) noexcept {
         _failure.emplace(code);
-        return Step::FAILED;
+        return Step::failed;
     }
 
     QB_NOINLINE QB_COLD Step
     fail(ParseErrorCode code, std::string_view message) {
         _failure.emplace(code, message);
-        return Step::FAILED;
+        return Step::failed;
     }
 
     // The protocol error the decode wrote, handed out: nothing of it stays. Its type is the language mode's, so its
@@ -345,12 +345,12 @@ private:
         ViewBuffer view(span1);
         Value      value;
         const Step step = resume_value(view, value);
-        if (step == Step::DONE) {
+        if (step == Step::done) {
             // Success - consume the value's bytes, from its first.
             _buffer.consume(view.position());
             return make_parse_result(std::move(value));
         }
-        if (step == Step::MORE)
+        if (step == Step::more)
             return detail::error_without_message(ParseErrorCode::INCOMPLETE_DATA);
         return take_failure();
     }
@@ -369,11 +369,11 @@ private:
     expect_crlf(ViewBuffer &view) {
         const auto code = detail::fixed_terminator(view);
         if (code == ParseErrorCode::INCOMPLETE_DATA)
-            return Step::MORE;
+            return Step::more;
         if (code != ParseErrorCode::OK)
             return fail(code, "Expected CRLF terminator");
         view.consume(2);
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse value from view buffer
@@ -386,7 +386,7 @@ private:
 
         auto type_opt = view.peek();
         if (!type_opt) {
-            return Step::MORE;
+            return Step::more;
         }
 
         char type = *type_opt;
@@ -426,7 +426,7 @@ private:
         // Parse length line
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return Step::MORE;
+            return Step::more;
         }
 
         return parse_bulk_or_aggregate(type, *line_opt, view, depth, out);
@@ -436,11 +436,11 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_null(ViewBuffer &view, Value &out) {
-        if (const Step step = expect_crlf(view); step != Step::DONE) {
+        if (const Step step = expect_crlf(view); step != Step::done) {
             return step;
         }
         out.emplace<Null>();
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse boolean: #t\r\n or #f\r\n
@@ -449,19 +449,19 @@ private:
     parse_boolean(ViewBuffer &view, Value &out) {
         const auto code = detail::boolean_byte(view);
         if (code == ParseErrorCode::INCOMPLETE_DATA)
-            return Step::MORE;
+            return Step::more;
         if (code != ParseErrorCode::OK)
             return fail(code, qb::format_message("Invalid boolean value: ", *view.peek()));
 
         const bool value = *view.peek() == 't';
         view.consume(1);
 
-        if (const Step step = expect_crlf(view); step != Step::DONE) {
+        if (const Step step = expect_crlf(view); step != Step::done) {
             return step;
         }
 
         out.emplace<Boolean>(Boolean{value});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse simple string: +...\r\n
@@ -470,11 +470,11 @@ private:
     parse_simple_string(ViewBuffer &view, Value &out) {
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return Step::MORE;
+            return Step::more;
         }
 
         out.emplace<SimpleString>(SimpleString{std::string(*line_opt)});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse simple error: -...\r\n
@@ -483,7 +483,7 @@ private:
     parse_simple_error(ViewBuffer &view, Value &out) {
         auto line_opt = line_of(view);
         if (!line_opt) {
-            return Step::MORE;
+            return Step::more;
         }
 
         // Parse prefix (first word)
@@ -499,7 +499,7 @@ private:
         }
 
         out.emplace<SimpleError>(SimpleError{std::move(prefix), std::move(message)});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse integer: :[+-]?\d+\r\n
@@ -509,13 +509,13 @@ private:
         const bool probed   = _line_scan.end != 0;
         auto       line_opt = line_of(view);
         if (!line_opt) {
-            return Step::MORE;
+            return Step::more;
         }
 
         if (probed && _line_scan.integer) {
             out.emplace<Integer>(Integer{*_line_scan.integer});
             _line_scan.integer.reset();
-            return Step::DONE;
+            return Step::done;
         }
         int64_t value = 0;
         if (probed || !parse_integer(*line_opt, value)) {
@@ -523,7 +523,7 @@ private:
         }
 
         out.emplace<Integer>(Integer{value});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse double: ,[+-]?\d*\.?\d*(e[+-]?\d+)?\r\n
@@ -533,7 +533,7 @@ private:
         const bool invalid  = _line_scan.end != 0; // A successful probe stores the Double in _ready.
         auto       line_opt = line_of(view);
         if (!line_opt) {
-            return Step::MORE;
+            return Step::more;
         }
 
         double value = 0.0;
@@ -542,7 +542,7 @@ private:
         }
 
         out.emplace<Double>(Double{value});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse big number: ([+-]?\d+)\r\n
@@ -554,14 +554,14 @@ private:
         const bool probed = _line_scan.end != 0;
         const auto line   = line_of(view);
         if (!line)
-            return Step::MORE;
+            return Step::more;
         if (line->empty())
             return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Empty big number");
         if (!(probed ? _line_scan.valid_big_number : detail::valid_big_number(*line)))
             return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Big number contains non-digit characters");
 
         out.emplace<BigNumber>(BigNumber{std::string(*line), line->front() == '-'});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse bulk or aggregate types
@@ -576,7 +576,7 @@ private:
         // As in 3.3.0 only -1 is null. Reject any other negative before checking the size.
         if (len == -1) {
             out.emplace<Null>();
-            return Step::DONE;
+            return Step::done;
         }
         if (len < 0) {
             return fail(ParseErrorCode::INVALID_LENGTH, qb::format_message("Negative length is not a valid null marker: ", len));
@@ -617,12 +617,12 @@ private:
             return owe_payload(type_id::BULK_STRING, len, view.position());
         }
 
-        if (const Step step = expect_crlf(view); step != Step::DONE) {
+        if (const Step step = expect_crlf(view); step != Step::done) {
             return owe_payload_or(step, type_id::BULK_STRING, len, view.position() - *size);
         }
 
         out.emplace<BulkString>(BulkString{std::string(*data_opt)});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse bulk error: !N\r\n<error>\r\n
@@ -638,7 +638,7 @@ private:
             return owe_payload(type_id::BULK_ERROR, len, view.position());
         }
 
-        if (const Step step = expect_crlf(view); step != Step::DONE) {
+        if (const Step step = expect_crlf(view); step != Step::done) {
             return owe_payload_or(step, type_id::BULK_ERROR, len, view.position() - *size);
         }
 
@@ -655,7 +655,7 @@ private:
         }
 
         out.emplace<BulkError>(BulkError{std::move(prefix), std::move(message)});
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse verbatim string: =N\r\n<encoding>:<data>\r\n
@@ -673,7 +673,7 @@ private:
             return owe_payload(type_id::VERBATIM_STRING, len, view.position());
         }
 
-        if (const Step step = expect_crlf(view); step != Step::DONE) {
+        if (const Step step = expect_crlf(view); step != Step::done) {
             return owe_payload_or(step, type_id::VERBATIM_STRING, len, view.position() - *size);
         }
 
@@ -688,7 +688,7 @@ private:
         result.value = data_opt->substr(4);
 
         out.emplace<VerbatimString>(std::move(result));
-        return Step::DONE;
+        return Step::done;
     }
 
     // Reserve on receipt of the first full element or pair. Otherwise a header alone (or
@@ -709,7 +709,7 @@ private:
 
         Value elem;
         for (size_t i = 0; i < count; ++i) {
-            if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
+            if (const Step step = parse_child(view, depth + 1, elem); step != Step::done) {
                 return keep_elements(type_id::ARRAY, depth, count - i, result.elements, step);
             }
             if (i == 0)
@@ -718,7 +718,7 @@ private:
         }
 
         out.emplace<Array>(std::move(result));
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse set: ~N\r\n<elements...>
@@ -734,7 +734,7 @@ private:
 
         Value elem;
         for (size_t i = 0; i < count; ++i) {
-            if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
+            if (const Step step = parse_child(view, depth + 1, elem); step != Step::done) {
                 return keep_elements(type_id::SET, depth, count - i, result.elements, step);
             }
             if (i == 0)
@@ -743,7 +743,7 @@ private:
         }
 
         out.emplace<Set>(std::move(result));
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse push: >N\r\n<elements...>
@@ -759,7 +759,7 @@ private:
 
         Value elem;
         for (size_t i = 0; i < count; ++i) {
-            if (const Step step = parse_child(view, depth + 1, elem); step != Step::DONE) {
+            if (const Step step = parse_child(view, depth + 1, elem); step != Step::done) {
                 return keep_elements(type_id::PUSH, depth, count - i, result.elements, step);
             }
             if (i == 0)
@@ -768,7 +768,7 @@ private:
         }
 
         out.emplace<Push>(std::move(result));
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse map: %N\r\n<key1><value1><key2><value2>...
@@ -784,11 +784,11 @@ private:
 
         Value key, val;
         for (size_t i = 0; i < count; ++i) {
-            if (const Step step = parse_child(view, depth + 1, key); step != Step::DONE) {
+            if (const Step step = parse_child(view, depth + 1, key); step != Step::done) {
                 return keep_entries(type_id::MAP, depth, 2 * (count - i), result.entries, nullptr, step);
             }
 
-            if (const Step step = parse_child(view, depth + 1, val); step != Step::DONE) {
+            if (const Step step = parse_child(view, depth + 1, val); step != Step::done) {
                 return keep_entries(type_id::MAP, depth, 2 * (count - i) - 1, result.entries, &key, step);
             }
 
@@ -798,7 +798,7 @@ private:
         }
 
         out.emplace<Map>(std::move(result));
-        return Step::DONE;
+        return Step::done;
     }
 
     // Parse attribute: |N\r\n<key1><value1>...<keyN><valueN><actual-reply>
@@ -818,10 +818,10 @@ private:
 
         Value key, val;
         for (size_t i = 0; i < count; ++i) {
-            if (const Step step = parse_child(view, depth + 1, key); step != Step::DONE)
+            if (const Step step = parse_child(view, depth + 1, key); step != Step::done)
                 return keep_entries(type_id::ATTRIBUTE, depth, 2 * (count - i) + 1, result.data.entries, nullptr, step);
 
-            if (const Step step = parse_child(view, depth + 1, val); step != Step::DONE)
+            if (const Step step = parse_child(view, depth + 1, val); step != Step::done)
                 return keep_entries(type_id::ATTRIBUTE, depth, 2 * (count - i), result.data.entries, &key, step);
 
             if (i == 0)
@@ -835,12 +835,12 @@ private:
         // max_nesting_depth. Recursing at the same depth here let an attribute chain
         // bypass the depth guard entirely and exhaust the stack (DoS from a hostile
         // or MITM'd server).
-        if (const Step step = parse_child(view, depth + 1, key); step != Step::DONE)
+        if (const Step step = parse_child(view, depth + 1, key); step != Step::done)
             return keep_entries(type_id::ATTRIBUTE, depth, 1, result.data.entries, nullptr, step);
         result.value = std::make_unique<Value>(std::move(key));
 
         out.emplace<Attribute>(std::move(result));
-        return Step::DONE;
+        return Step::done;
     }
 
     // Helper: parse integer from string
@@ -955,13 +955,13 @@ private:
             const Step step = type == type_id::SIMPLE_STRING  ? parse_simple_string(view, out)
                               : type == type_id::SIMPLE_ERROR ? parse_simple_error(view, out)
                                                               : parse_integer(view, out);
-            if (step == Step::MORE)
+            if (step == Step::more)
                 _state = State::PARSING_SIMPLE;
             return step;
         }
 
         const Step step = parse_value(view, 0, out);
-        if (step == Step::MORE)
+        if (step == Step::more)
             hold_first(view);
         return step;
     }
@@ -974,29 +974,29 @@ private:
         if (_error) [[unlikely]] { // the protocol error has_complete_value() found: handed out, not decoded again
             _failure.emplace(std::move(*_error));
             forget_partial_value();
-            return Step::FAILED;
+            return Step::failed;
         }
         if (_state == State::COMPLETE) {
             view.consume(_ready_bytes);
             out = std::move(*_ready);
             forget_partial_value();
-            return Step::DONE;
+            return Step::done;
         }
         view.consume(_resume);
         std::optional<Value> done; // a value this call completed, for the innermost open aggregate
         if (_bulk_type != 0) {
             // Owed by count: nothing of the payload is read before all of it and its CRLF are buffered.
             if (static_cast<int64_t>(view.remaining()) < _bulk_len + 2)
-                return Step::MORE;
+                return Step::more;
             const bool alone = _stack.empty(); // the value itself: decoded where the caller wants it
-            if (const Step step = parse_owed_payload(view, alone ? out : done.emplace()); step != Step::DONE) {
+            if (const Step step = parse_owed_payload(view, alone ? out : done.emplace()); step != Step::done) {
                 forget_partial_value(); // a wrong terminator: nothing kept, as when the reply arrives whole
                 return step;
             }
             _bulk_type = 0;
             if (alone) {
                 forget_partial_value();
-                return Step::DONE;
+                return Step::done;
             }
         }
         while (!done || !_stack.empty()) {
@@ -1013,8 +1013,8 @@ private:
             _resume           = view.position();
             // The value itself, no aggregate open, is decoded where the caller wants it, not moved through `done`.
             const Step step = parse_value(view, open == 0 ? 0 : _stack.back().depth + 1, open == 0 ? out : done.emplace());
-            if (step != Step::DONE) {
-                if (step == Step::MORE)
+            if (step != Step::done) {
+                if (step == Step::more)
                     hold(view, open, _resume);
                 else
                     forget_partial_value(); // an error keeps nothing, as when the reply arrives whole
@@ -1022,12 +1022,12 @@ private:
             }
             if (open == 0) {
                 forget_partial_value();
-                return Step::DONE;
+                return Step::done;
             }
         }
         out = std::move(*done);
         forget_partial_value();
-        return Step::DONE;
+        return Step::done;
     } catch (...) {
         forget_partial_value();
         throw;
@@ -1064,7 +1064,7 @@ private:
     parse_child(ViewBuffer &view, size_t depth, Value &out) {
         const size_t at   = view.position();
         const Step   step = parse_value(view, depth, out);
-        if (step == Step::MORE && _noted == NO_OFFSET) [[unlikely]]
+        if (step == Step::more && _noted == NO_OFFSET) [[unlikely]]
             _noted = at;
         return step;
     }
@@ -1073,7 +1073,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] QB_NOINLINE QB_COLD Step
     keep_elements(char type, size_t depth, size_t owed, std::vector<std::unique_ptr<Value>> &elements, Step child) try {
-        if (child == Step::MORE) {
+        if (child == Step::more) {
             Frame frame{type, depth, owed, {}, {}, nullptr};
             keep_children(elements, frame.elements);
             _stack.push_back(std::move(frame));
@@ -1089,7 +1089,7 @@ private:
     [[nodiscard]] QB_NOINLINE QB_COLD Step
     keep_entries(char type, size_t depth, size_t owed, std::vector<std::pair<std::unique_ptr<Value>, std::unique_ptr<Value>>> &entries,
                  Value *key, Step child) try {
-        if (child == Step::MORE) {
+        if (child == Step::more) {
             Frame frame{type, depth, owed, {}, {}, key ? std::make_unique<Value>(std::move(*key)) : nullptr};
             keep_children(entries, frame.entries);
             _stack.push_back(std::move(frame));
@@ -1129,13 +1129,13 @@ private:
         _bulk_type = type;
         _bulk_len  = len;
         _noted     = at;
-        return Step::MORE;
+        return Step::more;
     }
 
-    // The payload is all there but its CRLF is not (MORE: owed by count), or the CRLF is wrong (FAILED, as written).
+    // The payload is all there but its CRLF is not (more: owed by count), or the CRLF is wrong (failed, as written).
     QB_NOINLINE QB_COLD Step
     owe_payload_or(Step crlf, char type, int64_t len, size_t at) noexcept {
-        if (crlf == Step::MORE)
+        if (crlf == Step::more)
             return owe_payload(type, len, at);
         return crlf;
     }
@@ -1253,9 +1253,9 @@ private:
     }
 
     enum class Answer : unsigned char {
-        DECODE, ///< A length-prefixed value or an unknown type needs the general decoder.
-        NO,     ///< Incomplete scalar.
-        YES     ///< A value or a protocol error is available.
+        decode,  ///< A length-prefixed value or an unknown type needs the general decoder.
+        partial, ///< Incomplete scalar.
+        ready    ///< A value or a protocol error is available.
     };
 
     // A scalar probe in 3.3.0 allocates neither text nor a diagnostic. Check the framing and
@@ -1266,9 +1266,9 @@ private:
         const char type = view.data()[0];
         if (type != type_id::SIMPLE_STRING && type != type_id::SIMPLE_ERROR && type != type_id::INTEGER) {
             if (type != type_id::DOUBLE && type != type_id::BIG_NUMBER && type != type_id::BOOLEAN && type != type_id::NULL_)
-                return Answer::DECODE;
+                return Answer::decode;
             if (_config.protocol_version == ProtocolVersion::RESP2)
-                return Answer::YES; // Disallowed type. Delivery reports it at the type byte.
+                return Answer::ready; // Disallowed type. Delivery reports it at the type byte.
 
             // Fixed-width scalars have no delimiter search. An invalid boolean is decidable
             // as soon as its byte arrives. A wrong terminator needs both bytes.
@@ -1283,22 +1283,22 @@ private:
                     code = detail::fixed_terminator(view);
                 if (code == ParseErrorCode::INCOMPLETE_DATA) {
                     _state = State::PARSING_SIMPLE;
-                    return Answer::NO;
+                    return Answer::partial;
                 }
                 _state = code == ParseErrorCode::OK ? State::COMPLETE : State::READY;
-                return Answer::YES;
+                return Answer::ready;
             }
         }
         // COMPLETE is handled at entry to has_complete_value(). An end here is
         // therefore the end of a malformed number from a previous probe.
         if (_line_scan.end != 0)
-            return Answer::YES;
+            return Answer::ready;
 
         view.consume(1);
         const auto line = line_of(view);
         if (!line) {
             _state = State::PARSING_SIMPLE;
-            return Answer::NO;
+            return Answer::partial;
         }
 
         _line_scan.end = view.position() - 2;
@@ -1326,7 +1326,7 @@ private:
             if (!_line_scan.valid_big_number)
                 _state = State::READY;
         }
-        return Answer::YES;
+        return Answer::ready;
     }
 
     // A diagnostic already built by the general decoder during a probe.
