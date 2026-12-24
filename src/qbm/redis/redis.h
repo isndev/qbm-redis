@@ -764,21 +764,32 @@ private:
 
     /// How the attempt of a socket given to `setup_connection()` has ended already; null for a link, or one on its way. One
     /// that was never connected reports nothing to the loop on some systems, and its client would wait for ever. (Windows
-    /// tells a connect in progress as it tells none: only a closed socket is seen there, the others once they are read.)
+    /// tells a socket never connected as it tells a connect in progress: the command timeout bounds that one.)
     [[nodiscard]] static char const *
     ended_socket_(typename QB_IO_::transport_io_type const &socket) noexcept {
         constexpr char const *no_link = "connection / TLS handshake failed";
         if (!socket.is_open())
             return no_link;
-#if !defined(_WIN32)
+        const auto handle = socket.native_handle();
+#if defined(_WIN32)
+        // No read there is asked not to wait, and the socket may be a blocking one: read once there is something to read.
+        // A connect that failed is the exceptional condition of its socket.
+        constexpr int dont_wait = 0;
+        fd_set        readable, failed; // select() below puts the socket in both
+        if (qb::io::socket::select(handle, &readable, nullptr, &failed, qb::duration::zero()) <= 0)
+            return nullptr;
+        if (FD_ISSET(handle, &failed))
+            return no_link;
+#else
+        constexpr int dont_wait = MSG_DONTWAIT;
+#endif
         char      octet = 0;
-        const int got   = qb::io::socket::recv(socket.native_handle(), &octet, 1, MSG_PEEK | MSG_DONTWAIT);
+        const int got   = qb::io::socket::recv(handle, &octet, 1, MSG_PEEK | dont_wait);
         const int error = got < 0 ? qb::io::socket::get_last_errno() : 0;
         if (error == ENOTCONN)
             return no_link;
         if (got == 0 || (got < 0 && !qb::io::socket::not_recv_error(error)))
             return "disconnected"; // left by its peer, or refused: Linux tells a refused one as never connected
-#endif
         return nullptr;
     }
 

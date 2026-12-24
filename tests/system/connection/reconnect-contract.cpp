@@ -955,7 +955,7 @@ TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
                 // A socket that was a link says it was lost; one that never was, that there was none. Refused, it is the
                 // system that says which of the two it looks like.
                 bool never = kind == Socket::unopened || kind == Socket::unconnected;
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
                 never = never || kind == Socket::refused;
 #endif
                 const std::string ended =
