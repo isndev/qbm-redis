@@ -23,7 +23,7 @@ how the command surface is organized.
 ### Where the methods come from
 
 The client class composes a stack of CRTP mixins, one per Redis command group. `qb::redis::tcp::client` is an alias for
-`qb::redis::detail::Redis<qb::io::transport::tcp>` (`redis.h:5106`), and that class inherits — in this order — from
+`qb::redis::detail::Redis<qb::io::transport::tcp>` (`redis.h:5105`), and that class inherits — in this order — from
 `connection_commands`, `server_commands`, `key_commands`, `string_commands`, `list_commands`, `hash_commands`,
 `set_commands`, `sorted_set_commands`, `hyperloglog_commands`, `geo_commands`, `scripting_commands`, `publish_commands`,
 `stream_commands`, `bitmap_commands`, `transaction_commands`, `cluster_commands`, `acl_commands`, `module_commands`, and
@@ -265,9 +265,9 @@ units by design** — `EXPIRE` is seconds, `PEXPIRE` is milliseconds — and the
 
 ```cpp
 #include <chrono>
-// key_commands.h:239-242 — EXPIRE takes seconds
+// key_commands.h:241-244 — EXPIRE takes seconds
 co_await redis.expire("k", std::chrono::seconds{60});
-// key_commands.h:395-398 — PEXPIRE takes milliseconds
+// key_commands.h:397-400 — PEXPIRE takes milliseconds
 co_await redis.pexpire("k", std::chrono::milliseconds{1500});
 // raw integer overloads also exist, in the command's native unit
 co_await redis.expire("k", 60);          // seconds
@@ -280,7 +280,7 @@ as value types, not durations. The framework `qb::duration` type *is* used elsew
 command timeouts and the `RetryPolicy` delays (`redis.h:234`) — but those are transport-level deadlines, not Redis
 command arguments. See [Connection](./connection.md).
 
-<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:216-252,372-408 (expire/pexpire native-unit overloads) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:218-254,374-410 (expire/pexpire native-unit overloads) -->
 
 ## Command groups
 

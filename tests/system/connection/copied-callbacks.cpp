@@ -94,6 +94,15 @@ TEST_P(CopiedCallbacks, ItsMemoryMayGoWithIt) {
     });
 }
 
+TEST_P(CopiedCallbacks, OneOfAPolymorphicClassMayGoBeforeItsReplyToo) {
+    std::optional<Answering> callback{std::in_place};
+    const auto               told = given([&](auto &&call) {
+        call(*callback);
+        callback.reset();
+    });
+    EXPECT_EQ(told.copies, 1);
+}
+
 TEST_P(CopiedCallbacks, ATemporaryIsNeverCopied) {
     EXPECT_EQ(given([](auto &&call) { call(Callback<true>{}); }).copies, 0);
     EXPECT_EQ(given([](auto &&call) { call(Callback<false>{}); }).copies, 0);

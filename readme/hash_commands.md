@@ -29,11 +29,11 @@ Each command exposes two overloads:
   must accept exactly `Reply<T>&&` for the command's `T`. **Seven** callback overloads across six command names
   (`hdel`, `hkeys`, `hlen`, `hmget`, `hmset`, and *both* `hscan` forms) add an explicit
   `std::enable_if_t<std::is_invocable_v<Func, Reply<T>&&>, …>` gate so the compiler can tell the callback overload apart
-  from the coroutine overload (`hash_commands.h:310`, `:496`, `:523`, `:558`, `:599`, `:644`, `:676`); the remaining
+  from the coroutine overload (`hash_commands.h:313`, `:499`, `:526`, `:561`, `:602`, `:647`, `:679`); the remaining
   callback overloads disambiguate by argument position and return a plain `Derived &` with no such gate
-  (`hash_commands.h:346`, `:376`, `:468`). Either way the requirement on your callback is the same.
+  (`hash_commands.h:349`, `:379`, `:471`). Either way the requirement on your callback is the same.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/hash_commands.h:289-291,309-311 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/hash_commands.h:292-294,312-314 -->
 
 Two operations are **callback-only** and have no coroutine form: the pattern-only auto-iterating
 `hscan(func, key, pattern)`, and the multi-key `hvals(func, std::vector<std::string> keys)` fan-out. Both are covered
@@ -66,7 +66,7 @@ types. Read the table below rather than assuming either family.
 | `hmset`                                      | `qb::redis::status`                                                                     |
 | `hscan` (cursor form)                        | `qb::redis::scan<Out>`, `Out` defaults to `qb::unordered_map<std::string, std::string>` |
 
-<!-- src: qbm/redis/src/qbm/redis/commands/hash_commands.h:291, 419, 509, 694, 815, 451, 330, 755, 360, 389, 481, 844, 539, 580, 622-624; qbm/redis/src/qbm/redis/types.h:564,622-626 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/hash_commands.h:294, 422, 512, 701, 822, 454, 333, 762, 363, 392, 484, 851, 542, 583, 625-627; qbm/redis/src/qbm/redis/types.h:564,622-626 -->
 
 ---
 
@@ -86,17 +86,17 @@ Sets `field` to `value` in the hash at `key`. Returns the number of **new** fiel
 existing field).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:693-694
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:700-701
 auto hset(const std::string &key, const std::string &field, const std::string &val);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:710-712
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:717-719
 template <typename Func>
 Derived &hset(Func &&func, const std::string &key, const std::string &field,
               const std::string &val);
 ```
 
 A `std::pair<std::string, std::string>` overload exists for both forms — `hset(key, {field, value})` — and forwards to
-the field/value version (`hash_commands.h:724-725`, `:739-741`).
+the field/value version (`hash_commands.h:731-732`, `:746-748`).
 
 ```cpp
 // Coroutine
@@ -117,16 +117,16 @@ redis.hset([](qb::redis::Reply<long long> &&r) {
 Sets `field` only if it does not already exist. Returns `true` when the field was set, `false` when it already existed.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:754-755
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:761-762
 auto hsetnx(const std::string &key, const std::string &field, const std::string &val);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:771-773
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:778-780
 template <typename Func>
 Derived &hsetnx(Func &&func, const std::string &key, const std::string &field,
                 const std::string &val);
 ```
 
-A `std::pair` overload exists for both forms (`hash_commands.h:785-786`, `:800-802`).
+A `std::pair` overload exists for both forms (`hash_commands.h:792-793`, `:807-809`).
 
 ```cpp
 // Coroutine
@@ -148,11 +148,11 @@ for `"OK"`).
 > returns `long long`.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:578-580
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:581-583
 template <typename... FieldValues>
 auto hmset(const std::string &key, FieldValues &&...field_values);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:598-600
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:601-603
 template <typename Func, typename... FieldValues>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 hmset(Func &&func, const std::string &key, FieldValues &&...field_values);
@@ -172,10 +172,10 @@ Returns the value of `field`, or an empty `std::optional` (`nil`) when the field
 `result().has_value()` before dereferencing.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:359-360
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:362-363
 auto hget(const std::string &key, const std::string &field);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:375-377
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:378-380
 template <typename Func>
 Derived &hget(Func &&func, const std::string &key, const std::string &field);
 ```
@@ -200,11 +200,11 @@ Returns one optional per requested field, in request order. Missing fields are e
 length always matches the field count.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:537-539
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:540-542
 template <typename... Fields>
 auto hmget(const std::string &key, Fields &&...fields);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:557-559
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:560-562
 template <typename Func, typename... Fields>
 std::enable_if_t<
     std::is_invocable_v<Func, Reply<std::vector<std::optional<std::string>>> &&>, Derived &>
@@ -228,10 +228,10 @@ Returns every field/value pair as a `qb::unordered_map<std::string, std::string>
 still `ok()`).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:388-389
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:391-392
 auto hgetall(const std::string &key);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:403-405
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:406-408
 template <typename Func>
 Derived &hgetall(Func &&func, const std::string &key);
 ```
@@ -251,10 +251,10 @@ if (r.ok())
 Returns all field names as `std::vector<std::string>`.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:480-481
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:483-484
 auto hkeys(const std::string &key);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:495-497
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:498-500
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::string>> &&>, Derived &>
 hkeys(Func &&func, const std::string &key);
@@ -270,10 +270,10 @@ if (r.ok()) { /* r.result() == {"field1", "field2", ...} */ }
 Returns all values as `std::vector<std::string>`.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:843-844
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:850-851
 auto hvals(const std::string &key);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:858-860
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:865-867
 template <typename Func>
 Derived &hvals(Func &&func, const std::string &key);
 ```
@@ -292,7 +292,7 @@ A second `hvals` callback overload takes a `std::vector<std::string>` of keys an
 `std::vector<std::string>` — there are no key boundaries in the result. There is **no coroutine form** of this overload.
 
 ```cpp
-// Callback only — qbm/redis/src/qbm/redis/commands/hash_commands.h:873-875
+// Callback only — qbm/redis/src/qbm/redis/commands/hash_commands.h:880-882
 template <typename Func>
 Derived &hvals(Func &&func, std::vector<std::string> keys);
 ```
@@ -303,14 +303,14 @@ redis.hvals([](qb::redis::Reply<std::vector<std::string>> &&r) {
 }, std::vector<std::string>{"user:1", "user:2", "user:3"});
 ```
 
-Semantics to know (`hash_commands.h:203-277`):
+Semantics to know (`hash_commands.h:206-280`):
 
 - Success is folded with logical-AND across the per-key replies (`_reply.ok() &= reply.ok()`); one failing key makes the
   whole reply not-ok. The first non-empty failure message remains in `error()`; later errors or successes do not replace it.
   Successful sibling values remain available as partial results. `raw()` is empty because the fan-out combines replies.
 - An **empty** keys vector still completes once, with an ok and empty result.
 - The fan-out is built on an internal `shared_ptr`-managed helper that keeps itself alive across the round-trips. An
-  `std::exception` thrown from **your** callback is caught and logged through `QB_LOG_WARN` (`hash_commands.h:264`), **not**
+  `std::exception` thrown from **your** callback is caught and logged through `QB_LOG_WARN` (`hash_commands.h:267`), **not**
   propagated — do not rely on callback exceptions surfacing to the caller.
 
 ### `HDEL key field [field ...]` — `hdel`
@@ -318,11 +318,11 @@ Semantics to know (`hash_commands.h:203-277`):
 Removes one or more fields. Returns the number of fields actually removed (absent fields are not counted).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:289-291
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:292-294
 template <typename... Fields>
 auto hdel(const std::string &key, Fields &&...fields);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:309-311
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:312-314
 template <typename Func, typename... Fields>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 hdel(Func &&func, const std::string &key, Fields &&...fields);
@@ -341,10 +341,10 @@ if (r.ok())
 Returns `true` if `field` exists in the hash, `false` otherwise.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:329-330
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:332-333
 auto hexists(const std::string &key, const std::string &field);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:345-347
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:348-350
 template <typename Func>
 Derived &hexists(Func &&func, const std::string &key, const std::string &field);
 ```
@@ -359,10 +359,10 @@ if (r.ok() && r.result()) { /* present */ }
 Returns the number of fields in the hash as `long long` (0 for an absent key).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:508-509
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:511-512
 auto hlen(const std::string &key);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:522-524
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:525-527
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 hlen(Func &&func, const std::string &key);
@@ -378,10 +378,10 @@ if (r.ok()) { /* r.result() == field count */ }
 Returns the string length of the value stored at `field` as `long long` (0 if the field or key is absent).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:814-815
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:821-822
 auto hstrlen(const std::string &key, const std::string &field);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:830-832
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:837-839
 template <typename Func>
 Derived &hstrlen(Func &&func, const std::string &key, const std::string &field);
 ```
@@ -399,10 +399,10 @@ Increments the integer value of `field` by a signed `long long` and returns the 
 negative increment to decrement.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:418-419
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:421-422
 auto hincrby(const std::string &key, const std::string &field, long long increment);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:435-437
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:438-440
 template <typename Func>
 Derived &hincrby(Func &&func, const std::string &key, const std::string &field,
                  long long increment);
@@ -423,10 +423,10 @@ decrement. The increment uses a locale-independent, round-trip `double` represen
 value.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:450-451
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:453-454
 auto hincrbyfloat(const std::string &key, const std::string &field, double increment);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:467-469
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:470-472
 template <typename Func>
 Derived &hincrbyfloat(Func &&func, const std::string &key, const std::string &field,
                       double increment);
@@ -449,19 +449,19 @@ You drive the cursor yourself: start at cursor `0`, and repeat until the returne
 is `qb::redis::scan<Out>` (`src/qbm/redis/types.h:622-626`), a struct with `cursor` (`std::size_t`) and `items` (the
 container `Out`). Note that `Out` defaults differently per call site: the `scan` template's own default is
 `std::vector<std::string>` (`src/qbm/redis/types.h:622`), but **both** `hscan` overloads re-default it to
-`qb::unordered_map<std::string, std::string>` (`hash_commands.h:622`, `:643`), which is what you get here.
+`qb::unordered_map<std::string, std::string>` (`hash_commands.h:625`, `:646`), which is what you get here.
 `pattern` defaults to `"*"` and `count` defaults to `10` (a server hint, not a hard limit).
 An explicit `Out` is preserved by both completion styles. Borrowed output such as
 `std::map<std::string_view, std::string_view>` is valid for individual cursor pages as long
 as each page's `Reply` (and therefore its `raw()` owner) stays alive while its views are read.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:622-624
+// Coroutine — qbm/redis/src/qbm/redis/commands/hash_commands.h:625-627
 template <typename Out = qb::unordered_map<std::string, std::string>>
 auto hscan(const std::string &key, long long cursor,
            const std::string &pattern = "*", long long count = 10);
 
-// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:643-645
+// Callback — qbm/redis/src/qbm/redis/commands/hash_commands.h:646-648
 template <typename Func, typename Out = qb::unordered_map<std::string, std::string>>
 std::enable_if_t<std::is_invocable_v<Func, Reply<qb::redis::scan<Out>> &&>, Derived &>
 hscan(Func &&func, const std::string &key, long long cursor,
@@ -483,7 +483,7 @@ do {
 
 > The callback cursor form sends nothing when `key` is empty — but it does not go silent: it routes through
 > `fail_client` with `"HSCAN requires a non-empty key"` and then returns `derived()`, so the handler runs with
-> `ok() == false` and an awaiting coroutine resumes instead of parking (`hash_commands.h:649-652`).
+> `ok() == false` and an awaiting coroutine resumes instead of parking (`hash_commands.h:652-655`).
 
 #### Auto-iterating form (callback-only)
 
@@ -491,7 +491,7 @@ The pattern-only overload (no `cursor`) runs the full cursor loop for you and in
 matching field/value pair collected. There is **no coroutine form** of this overload.
 
 ```cpp
-// Callback only — qbm/redis/src/qbm/redis/commands/hash_commands.h:675-677
+// Callback only — qbm/redis/src/qbm/redis/commands/hash_commands.h:678-680
 template <typename Func, typename Out = qb::unordered_map<std::string, std::string>>
 std::enable_if_t<std::is_invocable_v<Func, Reply<qb::redis::scan<Out>> &&>, Derived &>
 hscan(Func &&func, const std::string &key, const std::string &pattern = "*");
@@ -504,7 +504,7 @@ redis.hscan([](auto &&r) {
 }, "user:1", "*");
 ```
 
-Behavior to know (`hash_commands.h:76-192`):
+Behavior to know (`hash_commands.h:78-194`):
 
 - The internal scanner hardcodes a per-call `COUNT` of **100**, independent of any value you might want — the auto form
   gives you no way to tune the page size. (The cursor form's `count` defaults to 10 and is tunable.)
@@ -516,7 +516,7 @@ Behavior to know (`hash_commands.h:76-192`):
 - Automatic results must own their elements. Nested standard containers/wrappers containing `std::string_view` fail
   compilation; use cursor pages and retain each page's reply for those views. Custom parse-result types must uphold
   their own ownership contract. The aggregate does not retain every page's raw reply.
-- An exception thrown from **your** callback is caught and logged through `QB_LOG_WARN` (`hash_commands.h:93-100`),
+- An exception thrown from **your** callback is caught and logged through `QB_LOG_WARN` (`hash_commands.h:95-102`),
   **not** propagated, and cannot cause a second completion. Do not rely on callback exceptions surfacing.
 
 ---
@@ -537,7 +537,7 @@ Behavior to know (`hash_commands.h:76-192`):
 - **The auto-iterating `hscan` page size is fixed at 100.** If you need a different `COUNT`, use the cursor form and run
   the loop yourself.
 - **Only the map-shaped replies are qb-core.** `hgetall` yields `qb::unordered_map<std::string, std::string>`
-  (`hash_commands.h:389`) and the default `hscan` `Out` is the same (`hash_commands.h:622`) — do not assume
+  (`hash_commands.h:392`) and the default `hscan` `Out` is the same (`hash_commands.h:625`) — do not assume
   `std::unordered_map` there. Every other multi-value reply in this group *is* a `std::` type (`hkeys`/`hvals` →
   `std::vector<std::string>`, `hmget` → `std::vector<std::optional<std::string>>`), so the rule does not generalize.
 - **The client is not thread-safe.** Drive one client from a single I/O thread / strand; the reply queue and outbound

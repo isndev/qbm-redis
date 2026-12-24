@@ -133,7 +133,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `Reply` that owns their raw data. Custom parse-result types carry their own ownership
   responsibility. Terminal page errors survive aggregation; ordinary page setup or merge
   exceptions fail the automatic scan once. Completion callback exceptions are logged and
-  cannot trigger a second completion (`hash_commands.h:50-63`, `:87-100`, `:130-181`, `:675-680`).
+  cannot trigger a second completion (`hash_commands.h:50-63`, `:89-102`, `:132-183`, `:678-687`).
 - **Automatic scan failures retain their reason and partial items.** SCAN, SSCAN,
   HSCAN and ZSCAN deliver a failed terminal page as `ok()==false` with its `error()`;
   earlier successful pages remain in the result. Aggregated replies have no single
