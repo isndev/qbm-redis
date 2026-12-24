@@ -291,7 +291,8 @@ the subscriptions the server confirmed (RESET forgets them), and ONE gap marker 
 empty channel, `gap.reason` reconnect -- is queued before the new connection's first message. A full
 queue is a gap too: `on_message_dropped(cb)` fires for each loss (or a warning logs) and one marker
 carries the count (`gap.reason` overflow, `gap.lost`). `cb_consumer` delivers the same marker through
-`on_message`; `on_gap(cb)` is told on both.
+`on_message`; `on_gap(cb)` is told on both, just before. A `disconnect()` made by `on_gap`, or by the
+callback given the marker, is the last told of that link: no marker, no message behind it.
 
 ### Transactions (MULTI/EXEC)
 

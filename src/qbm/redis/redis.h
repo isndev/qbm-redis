@@ -1376,6 +1376,34 @@ protected:
         return _link_open;
     }
 
+    /**
+     * @brief The link a function is telling something of, kept across the callbacks it runs.
+     * @details One thing read may have several callbacks -- a gap marker, then the message behind it. `holds()` is false
+     *          once one of them has ended that link, brought the next one up and waited for it, or destroyed the client:
+     *          what is left of that read is then told to nobody, and nothing of the client is read.
+     */
+    class told_link {
+        connector const      &_client;
+        std::shared_ptr<bool> _alive;
+        std::uint32_t         _link;
+
+    public:
+        explicit told_link(connector const &client) noexcept
+            : _client(client)
+            , _alive(client._alive)
+            , _link(client._links) {}
+
+        [[nodiscard]] bool
+        holds() const noexcept {
+            return *_alive && _client._link_open && _client._links == _link;
+        }
+    };
+
+    [[nodiscard]] told_link
+    told_link_() const noexcept {
+        return told_link{*this};
+    }
+
     /// Whether work flows: the derived classes hold or fail what is submitted otherwise.
     [[nodiscard]] bool
     ready_() const noexcept {
@@ -2046,6 +2074,10 @@ make_redis_awaiter(Func &&operation) {
  * Issue multiple command(callback, ...) calls without awaiting between them; each
  * enqueues one handler and sends bytes in order. Drain with await() or your event
  * loop. See also RedisPipeline for a named wrapper.
+ *
+ * @par Destruction
+ * Never from the callback of a reply, nor from a consumer's `on_message` or `on_gap`: the read below them is the client's
+ * own. Hand the client, a `std::shared_ptr`, to the loop there: `qb::io::async::defer([last = std::move(client)] {})`.
  *
  * @tparam QB_IO_ I/O transport type (e.g. qb::io::transport::tcp)
  */
@@ -3718,13 +3750,20 @@ private:
     void
     put_pubsub_(std::unique_ptr<IReply> handler, const char *cmd, bool is_unsub, subscription_kind kind,
                 const std::vector<std::string> &names) {
-        // Serialized first, the prediction advanced only for a command that will reach the server (Huly QB-255).
-        if (auto error = names.empty() ? this->try_put_command(cmd) : this->try_put_command(cmd, names)) {
+        if (auto error = write_pubsub_(handler, cmd, is_unsub, kind, names))
             handler->fail(*error);
-            return;
-        }
+    }
+
+    /// put_pubsub_() but the failure, returned: the handler is then the caller's still.
+    [[nodiscard]] std::optional<std::string>
+    write_pubsub_(std::unique_ptr<IReply> &handler, const char *cmd, bool is_unsub, subscription_kind kind,
+                  const std::vector<std::string> &names) {
+        // Serialized first, the prediction advanced only for a command that will reach the server (Huly QB-255).
+        if (auto error = names.empty() ? this->try_put_command(cmd) : this->try_put_command(cmd, names))
+            return error;
         const int expected = predict_confirmations(is_unsub, kind, names);
         _replies.push(PendingReply{std::move(handler), expected, /*is_subscription=*/true});
+        return std::nullopt;
     }
 
     /// The handshake's write path for a (P|S)(UN)SUBSCRIBE: straight to the link.
@@ -3755,11 +3794,16 @@ private:
     void
     on_ready_() {
         if (!_held.empty()) {
+            const auto link = this->told_link_();
             while (!_held.empty()) {
                 auto entry = std::move(_held.front());
                 _held.pop_front();
                 if (entry.pubsub) {
-                    put_pubsub_(std::move(entry.handler), entry.pubsub, entry.is_unsub, entry.kind, entry.names);
+                    if (auto error = write_pubsub_(entry.handler, entry.pubsub, entry.is_unsub, entry.kind, entry.names)) {
+                        fail_held_entry_(entry, *error);
+                        if (!link.holds())
+                            return; // that callback ended the link: what is held now is the next one's
+                    }
                 } else {
                     this->put_held_bytes_(_held_out, entry.bytes);
                     _replies.push(PendingReply{std::move(entry.handler), 1});
@@ -3961,7 +4005,8 @@ private:
             }
         } catch (std::exception &e) {
             if (!_replies.empty()) {
-                auto handler = std::move(_replies.front().handler);
+                const auto link    = this->told_link_();
+                auto       handler = std::move(_replies.front().handler);
                 _replies.pop();
                 try {
                     (*handler)(nullptr); // Completes awaitable with error
@@ -3970,6 +4015,8 @@ private:
                 } catch (...) {
                     QB_LOG_WARN("[qbm][redis] consumer callback threw a non-std exception while reporting a protocol error");
                 }
+                if (!link.holds())
+                    return; // that callback ended the link: on_error is told nothing more of it
             }
             on(qb::redis::error{e.what(), nullptr});
         }
@@ -4119,6 +4166,8 @@ public:
      * @brief Called each time a gap marker enters the stream, with what it carries (R5, R7).
      * @details A reconnection leaves a gap of unknown size (`gap_reason::reconnect`); a full queue one of
      *          `lost` dropped messages (`gap_reason::overflow`). Consecutive losses coalesce into one marker.
+     *          Told just before `cb_consumer`'s `on_message` is given the marker, or as `co_consumer`'s queue takes it. A
+     *          `disconnect()` made here is the last word on that link: the marker and the message behind it go with it.
      */
     Derived &
     on_gap(std::function<void(qb::io::gap_info const &)> hook) {
@@ -4171,16 +4220,22 @@ class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallbackConsumer
     void
     on(qb::redis::message &&msg) {
         if (this->_gap_pending) [[unlikely]]
-            deliver_gap_();
+            if (!deliver_gap_())
+                return; // the ended link's, as the frames behind it: the loss that follows leaves a gap of its own
         _on_message(std::move(msg));
     }
 
-    /// The pending gap's marker, through on_message, before the next item (R5).
-    QB_NOINLINE void
+    /// The pending gap's marker, through on_message, before the next item (R5). False when on_gap or on_message ended the
+    /// link: nothing more is told of what it brought.
+    [[nodiscard]] QB_NOINLINE bool
     deliver_gap_() {
-        auto marker = this->gap_marker_();
+        const auto link   = this->told_link_();
+        auto       marker = this->gap_marker_();
         this->gap_flushed_();
+        if (!link.holds())
+            return false;
         _on_message(std::move(marker));
+        return link.holds();
     }
 
     /// Ready: the pending gap's marker goes out even when no message follows yet. This runs from the handshake,
@@ -4190,7 +4245,7 @@ class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallbackConsumer
         if (!this->_gap_pending)
             return;
         try {
-            deliver_gap_();
+            (void) deliver_gap_();
         } catch (const std::exception &ex) {
             QB_LOG_WARN("[qbm][redis] cb_consumer on_message error (gap marker): " << ex.what());
         } catch (...) {
@@ -4313,10 +4368,13 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
     void
     enqueue_pubsub_message(qb::redis::message &&msg) {
         if (this->_gap_pending) [[unlikely]] {
+            const auto link = this->told_link_();
             if (!queue_gap_()) {
                 drop_message_(std::move(msg));
                 return;
             }
+            if (!link.holds())
+                return; // on_gap ended the link: neither queued nor told dropped, as the frames behind it
         }
         if (_msg_channel->try_send(std::move(msg))) [[likely]]
             return;
