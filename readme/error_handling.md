@@ -228,16 +228,16 @@ stream-id path).
 
 ### Numeric-parse strictness
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,668-715; qbm/redis/src/qbm/redis/parser/parser.h:851-918 -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:411-436,668-715; qbm/redis/src/qbm/redis/parser/parser.h:911-978 -->
 
 Numeric decoding is strict on purpose, at two layers. The RESP parser validates integers and doubles as it reads the
 wire, and the typed `parse()` overloads re-validate when converting a string reply to a number.
 
 - **Integers** accept an optional sign followed by digits. The overflow check has one special case for the
   exact spelling `-9223372036854775808`. As in 3.3.0, an extra leading zero on that spelling gives
-  `INVALID_INTEGER` (`src/qbm/redis/parser/parser.h:519-529`).
+  `INVALID_INTEGER` (`src/qbm/redis/parser/parser.h:579-589`).
 - **Doubles** accept `inf`, `+inf`, `-inf` and `nan` explicitly. Other inputs must pass `std::from_chars` with
-  full consumption. For example, `1.5junk` gives `INVALID_DOUBLE` (`src/qbm/redis/parser/parser.h:536-546`).
+  full consumption. For example, `1.5junk` gives `INVALID_DOUBLE` (`src/qbm/redis/parser/parser.h:596-606`).
   The typed `parse<double>` also requires full consumption (`reply.h:427-433`) and falls back to
   `ProtoError("not a double reply")`.
 - **SCAN cursors** are unsigned 64-bit reverse-binary bucket indices that can legitimately set the high bit. The scan
@@ -272,32 +272,32 @@ only a log line. Handle your own errors inside the callback; do not rely on the 
 
 ### Containment 2 — the sticky parser fault on a corrupt terminator
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:130-248,373-380; qbm/redis/src/qbm/redis/redis.h:137-208 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:190-308,433-440; qbm/redis/src/qbm/redis/redis.h:137-208 -->
 
 The streaming `RespParser` distinguishes a missing byte from a protocol error. Its result-returning
 functions are templates with a default argument tied to the caller's `ParseResult<Value>`. This gives
-C++20 and C++23 callers separate symbols (`parser/parser.h:191`, `:1536`). Direct calls keep their spelling.
+C++20 and C++23 callers separate symbols (`parser/parser.h:251`, `:1526`). Direct calls keep their spelling.
 Without a target type use
 `auto p = &RespParser::parse<>`. A target such as `ParseResult<Value> (RespParser::*p)() = &RespParser::parse`
 deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-argument function
-(`src/qbm/redis/parser/types.h:132-136`).
+(`src/qbm/redis/parser/types.h:124-128`).
 
 - **Incomplete input.** `parse()` returns `INCOMPLETE_DATA` and consumes no bytes. `parse_all()` returns and
   consumes the complete replies before the partial one. For example, `+\r\n+` returns one value and leaves
-  the final `+`. The bytes of the incomplete reply stay buffered (`src/qbm/redis/parser/parser.h:343-359,216-248`).
+  the final `+`. The bytes of the incomplete reply stay buffered (`src/qbm/redis/parser/parser.h:403-419,276-308`).
 - **Protocol error.** On `%-7\r\n`, `has_complete_value()` answers true, `parse()` returns `INVALID_LENGTH`
   and both leave a nonfaulted parser `READY`. Once `parse()` has returned the error, `has_complete_value()`
   answers false until `reset()`: `while (parser.has_complete_value()) parser.parse();` ends, and sees the error
   once. Only `parse_all()` sets `FAULT`, as in 3.3.0. Then `feed()` returns false and `parse()` returns
   `PROTOCOL_ERROR` with "Parser in error state". Call `reset()` to clear the fault and discard buffered input.
   Moving the parser transfers the fault and leaves the source empty and `READY`
-  (`src/qbm/redis/parser/parser.h:115-119,154-156,192-196,235-238`).
+  (`src/qbm/redis/parser/parser.h:175-179,214-216,252-256,295-298`).
 - **Fixed terminators.** Bulk payloads (`$`, `!`, `=`), nulls and booleans require CRLF. A lone wrong byte
   still needs a successor. For example, `_x` needs more input and `_x\r` yields `PROTOCOL_ERROR`
-  (`src/qbm/redis/parser/parser.h:373-380,1451-1458`). Only `-1` denotes a null length
-  (`src/qbm/redis/parser/parser.h:580-587`).
+  (`src/qbm/redis/parser/parser.h:433-440,104-111`). Only `-1` denotes a null length
+  (`src/qbm/redis/parser/parser.h:640-647`).
 - **Views.** `ViewBuffer::consume` saturates at the end even for `SIZE_MAX`
-  (`src/qbm/redis/parser/buffer.h:482-485`). A probe or drain keeps input storage in place. A later
+  (`src/qbm/redis/parser/buffer.h:481-484`). A probe or drain keeps input storage in place. A later
   `feed()` or `compact()` with held bytes can invalidate a view. Returned values own their data.
 
 A probe continues the same decode as the drains, including open aggregates and pending bulk payloads.
@@ -327,7 +327,7 @@ how that attempt ended, `"handshake refused: …"`).
 
 ### Reply size and depth checks
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:38-44,387-388,615-617,707-710,732-735,757-760,782-785,816-819,1474-1493 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:38-44,447-448,675-677,767-770,792-795,817-820,842-845,876-879,128-140,156-160 -->
 
 The configuration defaults match 3.3.0. The protocol driver drains with `parse_all()`, which faults on
 these errors. A direct `parse()` reports the code without faulting.
@@ -470,7 +470,7 @@ split is a documented boundary; see [key_commands.md](./key_commands.md).
   subscriptions. Re-send after you observe the failure (`redis.h:2640-2697`).
 - **A batch fault persists until reset.** The protocol drops the connection when `parse_all()` faults on a corrupt frame. You
   cannot keep feeding the same socket. Reconnect (or rely on auto-reconnect) to get a fresh parser (
-  `src/qbm/redis/parser/parser.h:155-156`, `redis.h:210-215`).
+  `src/qbm/redis/parser/parser.h:215-216`, `redis.h:210-215`).
 - **`reply.error()` is the per-command message; `qb::redis::error` is a different thing.** Command failures hand you a
   `std::string` through `reply.error()` — compare and log it as text. `qb::redis::error` (`src/qbm/redis/types.h:629-632`) is the pub/sub
   consumer's error event struct (`.what` message + `.raw` reply), routed to a consumer `on_error` callback, not to a

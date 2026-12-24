@@ -92,7 +92,7 @@ See [error_handling.md](./error_handling.md) for the typed error hierarchy.
 
 ### The `status` reply type
 
-`module_load` and `module_unload` reply with `qb::redis::status` (`types.h:554`), a thin wrapper over the server's
+`module_load` and `module_unload` reply with `qb::redis::status` (`types.h:546`), a thin wrapper over the server's
 simple-string reply. `status::ok()` and its `operator bool` are `true` only when the string is exactly `"OK"`. So with
 `Reply<status>` there are two layers to check — `reply.ok()` (did the command round-trip) and `reply.result().ok()` (was
 the status `"OK"`):

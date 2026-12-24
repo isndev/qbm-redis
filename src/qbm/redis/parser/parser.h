@@ -49,26 +49,6 @@ struct ParserConfig {
 /// A 65th such header requires a child past the depth limit.
 constexpr size_t MAX_AGGREGATE_RESERVE = 4096;
 
-namespace detail {
-/// Offsets from the current reply's first byte. Only a probed integer can have a saved number.
-struct LineScan {
-    size_t                 next = 0;
-    size_t                 end  = 0;
-    std::optional<int64_t> integer;
-    bool                   valid_big_number = false;
-};
-
-[[nodiscard]] inline bool           valid_big_number(std::string_view line) noexcept;
-[[nodiscard]] inline ParseErrorCode fixed_terminator(const ViewBuffer &view) noexcept;
-[[nodiscard]] inline ParseErrorCode boolean_byte(const ViewBuffer &view) noexcept;
-
-template <typename Size = size_t>
-[[nodiscard]] constexpr std::optional<Size>   checked_size(int64_t length, size_t limit,
-                                                           int64_t room = std::numeric_limits<int64_t>::max()) noexcept;
-[[nodiscard]] constexpr std::optional<size_t> bulk_payload_size(int64_t length, size_t limit, size_t at) noexcept;
-[[nodiscard]] constexpr size_t                resumed_capacity(size_t size, size_t owed, size_t fit) noexcept;
-} // namespace detail
-
 // ============================================================================
 // Parser state
 // ============================================================================
@@ -99,6 +79,86 @@ enum class State {
  * Only @ref parse_all() sets FAULT on a protocol error. Returned values own their data.
  */
 class RespParser {
+    // The decode's own names are members, never a namespace: a program that writes `using namespace qb::redis::parser;`
+    // keeps its own `detail`.
+    /// Offsets from the current reply's first byte. Only a probed integer can have a saved number.
+    struct LineScan {
+        size_t                 next = 0;
+        size_t                 end  = 0;
+        std::optional<int64_t> integer;
+        bool                   valid_big_number = false;
+    };
+
+    /// Shared by the scalar probe and the consuming decoder. Only the decoder builds a diagnostic.
+    [[nodiscard]] static ParseErrorCode
+    boolean_byte(const ViewBuffer &view) noexcept {
+        const auto byte = view.peek();
+        if (!byte)
+            return ParseErrorCode::INCOMPLETE_DATA;
+        if (*byte != 't' && *byte != 'f')
+            return ParseErrorCode::INVALID_BOOLEAN;
+        return ParseErrorCode::OK;
+    }
+
+    /// A lone wrong byte still needs a successor. This is the error position in 3.3.0.
+    [[nodiscard]] static ParseErrorCode
+    fixed_terminator(const ViewBuffer &view) noexcept {
+        if (view.remaining() < 2)
+            return ParseErrorCode::INCOMPLETE_DATA;
+        if (*view.peek() != '\r' || *view.peek(1) != '\n')
+            return ParseErrorCode::PROTOCOL_ERROR;
+        return ParseErrorCode::OK;
+    }
+
+    /// The sign alone is accepted, as in 3.3.0. Preserve that distinction from an empty line.
+    [[nodiscard]] static bool
+    valid_big_number(std::string_view line) noexcept {
+        if (line.empty())
+            return false;
+        if (line.front() == '-' || line.front() == '+')
+            line.remove_prefix(1);
+        return std::all_of(line.begin(), line.end(), [](unsigned char digit) { return std::isdigit(digit) != 0; });
+    }
+
+protected:
+    /// Compare in the signed wire domain. A larger configured limit accepts every nonnegative int64_t.
+    /// For a bulk, room excludes the preceding reply bytes and the trailing CRLF.
+    template <typename Size = size_t>
+    [[nodiscard]] static constexpr std::optional<Size>
+    checked_size(int64_t length, size_t limit, int64_t room = std::numeric_limits<int64_t>::max()) noexcept {
+        // A user limit can exceed INT64_MAX. Clamp that limit before comparing the declaration.
+        const auto bound = static_cast<int64_t>(std::min<uint64_t>(static_cast<uint64_t>(limit), std::numeric_limits<int64_t>::max()));
+        if (length < 0 || length > bound || length > room)
+            return std::nullopt;
+
+        // A destination with at least 63 value bits holds every nonnegative wire length.
+        if constexpr (std::numeric_limits<Size>::digits < std::numeric_limits<int64_t>::digits) {
+            if (length > static_cast<int64_t>(std::numeric_limits<Size>::max()))
+                return std::nullopt;
+        }
+        return static_cast<Size>(length);
+    }
+
+    /// Explicit reserve for a full resumed vector. The estimate includes the child just decoded.
+    /// The geometric term may add more than 4096 slots. Both terms stop at the declared count.
+    [[nodiscard]] static constexpr size_t
+    resumed_capacity(size_t size, size_t owed, size_t fit) noexcept {
+        // fit counts additional minimum-width children in the remaining input. This
+        // can include data from later replies. The estimate is bounded independently
+        // of the request to double the size.
+        const size_t estimate = std::min(1 + fit, MAX_AGGREGATE_RESERVE);
+        const size_t added    = std::min(owed, std::max(size, estimate));
+        return size + added;
+    }
+
+private:
+    /// The payload offset is within this reply, bounded by the input buffer.
+    [[nodiscard]] static constexpr std::optional<size_t>
+    bulk_payload_size(int64_t length, size_t limit, size_t at) noexcept {
+        const int64_t room = static_cast<int64_t>(InputBuffer::MAX_CAPACITY - 1) - static_cast<int64_t>(at) - 2;
+        return checked_size(length, limit, room);
+    }
+
 public:
     /**
      * @brief Construct a parser with the given configuration.
@@ -343,7 +403,7 @@ private:
     try_parse_from_view() {
         auto span1 = _buffer.readable_span();
         if (span1.empty()) {
-            return detail::error_without_message(ParseErrorCode::INCOMPLETE_DATA);
+            return unexpected<ParseError>(ParseError(ParseErrorCode::INCOMPLETE_DATA));
         }
 
         ViewBuffer view(span1);
@@ -355,7 +415,7 @@ private:
             return make_parse_result(std::move(value));
         }
         if (step == Step::more)
-            return detail::error_without_message(ParseErrorCode::INCOMPLETE_DATA);
+            return unexpected<ParseError>(ParseError(ParseErrorCode::INCOMPLETE_DATA));
         return take_failure();
     }
 
@@ -371,7 +431,7 @@ private:
      */
     [[nodiscard]] Step
     expect_crlf(ViewBuffer &view) {
-        const auto code = detail::fixed_terminator(view);
+        const auto code = fixed_terminator(view);
         if (code == ParseErrorCode::INCOMPLETE_DATA)
             return Step::more;
         if (code != ParseErrorCode::OK)
@@ -451,7 +511,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_boolean(ViewBuffer &view, Value &out) {
-        const auto code = detail::boolean_byte(view);
+        const auto code = boolean_byte(view);
         if (code == ParseErrorCode::INCOMPLETE_DATA)
             return Step::more;
         if (code != ParseErrorCode::OK)
@@ -561,7 +621,7 @@ private:
             return Step::more;
         if (line->empty())
             return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Empty big number");
-        if (!(probed ? _line_scan.valid_big_number : detail::valid_big_number(*line)))
+        if (!(probed ? _line_scan.valid_big_number : valid_big_number(*line)))
             return fail(ParseErrorCode::INVALID_BIG_NUMBER, "Big number contains non-digit characters");
 
         out.emplace<BigNumber>(BigNumber{std::string(*line), line->front() == '-'});
@@ -612,7 +672,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_bulk_string(int64_t len, ViewBuffer &view, Value &out) {
-        const auto size = detail::bulk_payload_size(len, _config.max_bulk_size, view.position());
+        const auto size = bulk_payload_size(len, _config.max_bulk_size, view.position());
         if (!size)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Bulk string too large");
 
@@ -633,7 +693,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_bulk_error(int64_t len, ViewBuffer &view, Value &out) {
-        const auto size = detail::bulk_payload_size(len, _config.max_bulk_size, view.position());
+        const auto size = bulk_payload_size(len, _config.max_bulk_size, view.position());
         if (!size)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Bulk error payload too large");
 
@@ -668,7 +728,7 @@ private:
     parse_verbatim_string(int64_t len, ViewBuffer &view, Value &out) {
         if (len < 4) // Three encoding bytes and a colon.
             return fail(ParseErrorCode::INVALID_VERBATIM_FORMAT, "Verbatim string too short");
-        const auto size = detail::bulk_payload_size(len, _config.max_bulk_size, view.position());
+        const auto size = bulk_payload_size(len, _config.max_bulk_size, view.position());
         if (!size)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Verbatim string too large");
 
@@ -704,7 +764,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_array(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
-        const auto checked = detail::checked_size(length, _config.max_array_size);
+        const auto checked = checked_size(length, _config.max_array_size);
         if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Array too large");
         const size_t count = *checked;
@@ -729,7 +789,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_set(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
-        const auto checked = detail::checked_size(length, _config.max_array_size);
+        const auto checked = checked_size(length, _config.max_array_size);
         if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Set too large");
         const size_t count = *checked;
@@ -754,7 +814,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_push(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
-        const auto checked = detail::checked_size(length, _config.max_array_size);
+        const auto checked = checked_size(length, _config.max_array_size);
         if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Push too large");
         const size_t count = *checked;
@@ -779,7 +839,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_map(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
-        const auto checked = detail::checked_size(length, _config.max_array_size / 2);
+        const auto checked = checked_size(length, _config.max_array_size / 2);
         if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Map too large");
         const size_t count = *checked;
@@ -813,7 +873,7 @@ private:
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] Step
     parse_attribute(int64_t length, ViewBuffer &view, size_t depth, Value &out) {
-        const auto checked = detail::checked_size(length, _config.max_array_size / 2);
+        const auto checked = checked_size(length, _config.max_array_size / 2);
         if (!checked)
             return fail(ParseErrorCode::BUFFER_OVERFLOW, "Attribute too large");
         const size_t count = *checked;
@@ -1210,7 +1270,7 @@ private:
     room_for(Children &children, size_t owed, size_t fit) {
         if (children.size() < children.capacity()) [[likely]]
             return;
-        children.reserve(detail::resumed_capacity(children.size(), owed, fit));
+        children.reserve(resumed_capacity(children.size(), owed, fit));
     }
 
     // Hands a decoded child to an open aggregate, `readable` bytes left after it to decode; true once the aggregate has
@@ -1280,11 +1340,11 @@ private:
                 view.consume(1);
                 auto code = ParseErrorCode::OK;
                 if (type == type_id::BOOLEAN) {
-                    code = detail::boolean_byte(view);
+                    code = boolean_byte(view);
                     view.consume(1);
                 }
                 if (code == ParseErrorCode::OK)
-                    code = detail::fixed_terminator(view);
+                    code = fixed_terminator(view);
                 if (code == ParseErrorCode::INCOMPLETE_DATA) {
                     _state = State::PARSING_SIMPLE;
                     return Answer::partial;
@@ -1326,7 +1386,7 @@ private:
                 _state = State::READY;
             }
         } else if (type == type_id::BIG_NUMBER) {
-            _line_scan.valid_big_number = detail::valid_big_number(*line);
+            _line_scan.valid_big_number = valid_big_number(*line);
             if (!_line_scan.valid_big_number)
                 _state = State::READY;
         }
@@ -1427,83 +1487,13 @@ private:
     mutable std::optional<ParseError> _error;           ///< A protocol error it found, not handed out yet.
     mutable std::optional<ParseError> _failure;         ///< The protocol error a decode wrote, taken by the public call it ran in.
     mutable size_t                    _ready_bytes = 0; ///< Its bytes, from the first buffered byte.
-    mutable detail::LineScan          _line_scan;
+    mutable LineScan                  _line_scan;
     mutable size_t                    _noted     = NO_OFFSET;
     mutable int64_t                   _bulk_len  = 0;
     mutable char                      _bulk_type = 0;     ///< The type byte of a bulk payload owed, or zero.
     mutable bool                      _held      = false; ///< Resume a stack, payload, cached Value or diagnostic.
     bool                              _told      = false; ///< parse() returned the protocol error at the front: see has_complete_value().
 };
-
-namespace detail {
-/// Shared by the scalar probe and the consuming decoder. Only the decoder builds a diagnostic.
-[[nodiscard]] inline ParseErrorCode
-boolean_byte(const ViewBuffer &view) noexcept {
-    const auto byte = view.peek();
-    if (!byte)
-        return ParseErrorCode::INCOMPLETE_DATA;
-    if (*byte != 't' && *byte != 'f')
-        return ParseErrorCode::INVALID_BOOLEAN;
-    return ParseErrorCode::OK;
-}
-
-/// A lone wrong byte still needs a successor. This is the error position in 3.3.0.
-[[nodiscard]] inline ParseErrorCode
-fixed_terminator(const ViewBuffer &view) noexcept {
-    if (view.remaining() < 2)
-        return ParseErrorCode::INCOMPLETE_DATA;
-    if (*view.peek() != '\r' || *view.peek(1) != '\n')
-        return ParseErrorCode::PROTOCOL_ERROR;
-    return ParseErrorCode::OK;
-}
-
-/// The sign alone is accepted, as in 3.3.0. Preserve that distinction from an empty line.
-[[nodiscard]] inline bool
-valid_big_number(std::string_view line) noexcept {
-    if (line.empty())
-        return false;
-    if (line.front() == '-' || line.front() == '+')
-        line.remove_prefix(1);
-    return std::all_of(line.begin(), line.end(), [](unsigned char digit) { return std::isdigit(digit) != 0; });
-}
-
-/// Compare in the signed wire domain. A larger configured limit accepts every nonnegative int64_t.
-/// For a bulk, room excludes the preceding reply bytes and the trailing CRLF.
-template <typename Size>
-[[nodiscard]] constexpr std::optional<Size>
-checked_size(int64_t length, size_t limit, int64_t room) noexcept {
-    // A user limit can exceed INT64_MAX. Clamp that limit before comparing the declaration.
-    const auto bound = static_cast<int64_t>(std::min<uint64_t>(static_cast<uint64_t>(limit), std::numeric_limits<int64_t>::max()));
-    if (length < 0 || length > bound || length > room)
-        return std::nullopt;
-
-    // A destination with at least 63 value bits holds every nonnegative wire length.
-    if constexpr (std::numeric_limits<Size>::digits < std::numeric_limits<int64_t>::digits) {
-        if (length > static_cast<int64_t>(std::numeric_limits<Size>::max()))
-            return std::nullopt;
-    }
-    return static_cast<Size>(length);
-}
-
-/// The payload offset is within this reply, bounded by the input buffer.
-[[nodiscard]] constexpr std::optional<size_t>
-bulk_payload_size(int64_t length, size_t limit, size_t at) noexcept {
-    const int64_t room = static_cast<int64_t>(InputBuffer::MAX_CAPACITY - 1) - static_cast<int64_t>(at) - 2;
-    return checked_size(length, limit, room);
-}
-
-/// Explicit reserve for a full resumed vector. The estimate includes the child just decoded.
-/// The geometric term may add more than 4096 slots. Both terms stop at the declared count.
-[[nodiscard]] constexpr size_t
-resumed_capacity(size_t size, size_t owed, size_t fit) noexcept {
-    // fit counts additional minimum-width children in the remaining input. This
-    // can include data from later replies. The estimate is bounded independently
-    // of the request to double the size.
-    const size_t estimate = std::min(1 + fit, MAX_AGGREGATE_RESERVE);
-    const size_t added    = std::min(owed, std::max(size, estimate));
-    return size + added;
-}
-} // namespace detail
 
 // ============================================================================
 // Simple non-streaming parser for complete data
@@ -1536,7 +1526,7 @@ template <typename Abi = ParseResult<Value>>
 parse(std::string_view data, const ParserConfig &config = {}) {
     RespParser parser(config);
     if (!parser.feed(data)) {
-        return detail::error_without_message(ParseErrorCode::BUFFER_OVERFLOW);
+        return unexpected<ParseError>(ParseError(ParseErrorCode::BUFFER_OVERFLOW));
     }
     if (!config.strict_mode) [[likely]] {
         return parser.parse(); // constructed in place, as the permissive default always was

@@ -2921,11 +2921,17 @@ TEST(LimitsBetweenReads, ABulkThatCannotBeBufferedIsRefusedAtItsLengthLine) {
     }
 }
 
-// detail::input_capacity_for(size, needed, capacity, limit), at small numbers: one byte stays free, so a request fits
+/// What the buffer computes its storages with, members that a program does not call.
+struct BufferSizes : InputBuffer {
+    using InputBuffer::input_capacity_for;
+    using InputBuffer::starting_capacity;
+};
+
+// input_capacity_for(size, needed, capacity, limit), at small numbers: one byte stays free, so a request fits
 // when size + needed + 1 <= limit, computed without wrapping; the held bytes slide when size + needed + 1 fits in the
 // storage, the exact fit included; else the storage grows to twice size + needed + 1, clamped to the limit.
 TEST(InputBufferCapacity, TheGrowthRefusesPastTheLimitSlidesWhatFitsAndClamps) {
-    using detail::input_capacity_for;
+    constexpr auto input_capacity_for = &BufferSizes::input_capacity_for;
     EXPECT_EQ(input_capacity_for(10, 53, 16, 64), 64u) << "the exact fit, 10 + 53 + 1 = 64: twice it, clamped";
     EXPECT_EQ(input_capacity_for(10, 54, 16, 64), 0u) << "one past is refused";
     EXPECT_EQ(input_capacity_for(5, 2, 16, 64), 16u) << "5 + 2 + 1 = 8 fits in 16: the bytes slide";
@@ -2942,14 +2948,14 @@ TEST(InputBufferCapacity, TheGrowthRefusesPastTheLimitSlidesWhatFitsAndClamps) {
     EXPECT_EQ(input_capacity_for(16385, InputBuffer::MAX_CAPACITY - 16385, 16386, InputBuffer::MAX_CAPACITY), 0u);
 }
 
-// The constructor's storage, detail::initial_capacity(requested, limit), at a limit the case passes in: at least one
+// The constructor's storage, starting_capacity(requested, limit), at a limit the case passes in: at least one
 // byte, at most the limit.
 TEST(InputBufferCapacity, TheConstructorClampsToTheLimit) {
-    EXPECT_EQ(detail::initial_capacity(0, 64), 1u);
-    EXPECT_EQ(detail::initial_capacity(10, 64), 10u);
-    EXPECT_EQ(detail::initial_capacity(64, 64), 64u);
-    EXPECT_EQ(detail::initial_capacity(65, 64), 64u);
-    EXPECT_EQ(detail::initial_capacity(~std::size_t{0}, 64), 64u);
+    EXPECT_EQ(BufferSizes::starting_capacity(0, 64), 1u);
+    EXPECT_EQ(BufferSizes::starting_capacity(10, 64), 10u);
+    EXPECT_EQ(BufferSizes::starting_capacity(64, 64), 64u);
+    EXPECT_EQ(BufferSizes::starting_capacity(65, 64), 64u);
+    EXPECT_EQ(BufferSizes::starting_capacity(~std::size_t{0}, 64), 64u);
 }
 
 /// Appends a small reply to `buffer` and consumes it, `decisions` times -- each a decision on the measure -- and
