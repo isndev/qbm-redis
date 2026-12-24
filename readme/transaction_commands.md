@@ -339,7 +339,7 @@ one.
 > others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:210-213`) and the server-facing `RESET` command
 > in [connection.md](./connection.md) (`connection_commands.h:303-323`). This one only clears the client-side MULTI flag.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:72-81,315-326, qbm/redis/src/qbm/redis/redis.h:2642-2643 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:72-81,315-326, qbm/redis/src/qbm/redis/redis.h:2647-2648 -->
 
 ---
 
