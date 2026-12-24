@@ -61,6 +61,15 @@ run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
     return pred();
 }
 
+/// Run the loop until something the client always tells: it bounds each of its attempts itself. How soon a closed port refuses
+/// one is the platform's -- Windows asks it again for two seconds --, so no clock of this file's is set on it.
+template <typename Pred>
+void
+run_until_told(Pred &&pred) {
+    while (!pred())
+        qb::io::async::run(EVRUN_NOWAIT);
+}
+
 /// The server end of one connection: reads whole RESP commands (their verbs kept), writes raw replies.
 struct Peer {
     qb::io::tcp::socket      sock;
@@ -392,7 +401,7 @@ TEST_F(LifecycleInReplyHandler, AConnectThatReachesNothingUnderTheHandlerLeavesT
                     connected = ok;
                 },
                 nowhere);
-            EXPECT_TRUE(run_until([&] { return called; })) << "a refused connect() is told without waiting for the handler";
+            run_until_told([&] { return called; }); // without waiting for the handler, which waits here
             handled = true;
         },
         "GET", "a");
@@ -1076,6 +1085,7 @@ protected:
             peer = server.accept();
             return peer && run_until([&] { return !_client || _client->state() == qb::io::connection_state::ready; });
         };
+        bool                      over = false; ///< of the ends a closed port decides: the last attempt was refused
         qb::io::async::task<bool> spent;
         switch (end) {
             case End::peer_closes:
@@ -1095,25 +1105,33 @@ protected:
                 break;
             case End::refused:
             case End::abandoned:
-                _client->connect(tells(Told_by::verdict), refusing);
+                _client->connect(
+                    [&over, verdict = tells(Told_by::verdict)](bool ok) {
+                        over = true;
+                        verdict(ok);
+                    },
+                    refusing);
                 submit(Told_by::held);
                 submit(Told_by::held);
                 if (end == End::abandoned)
                     _client->disconnect();
+                run_until_told([&] { return over || !_client; });
                 break;
             case End::run_spent:
                 _client->set_uri(refusing);
                 spent = _client->connect_with_retry(
                     qb::redis::RetryPolicy{}.with_max_attempts(2).with_initial_delay(1ms).with_jitter(false).with_on_retry(
                         tells(Told_by::on_retry)));
-                qb::io::async::coro_scheduler().spawn([](auto run) -> qb::io::async::task<void> {
+                qb::io::async::coro_scheduler().spawn([](auto run, bool &over) -> qb::io::async::task<void> {
                     co_await std::move(run);
-                }(std::move(spent)));
+                    over = true;
+                }(std::move(spent), over));
                 ASSERT_TRUE(run_until([&] { return !_client || _client->state() == qb::io::connection_state::connecting; }));
                 if (_client) {
                     submit(Told_by::held);
                     submit(Told_by::held);
                 }
+                run_until_told([&] { return over; });
                 break;
             case End::held_too_long:
                 if constexpr (has_command_timeout)
