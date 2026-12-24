@@ -518,7 +518,7 @@ called -- as the client's own pending replies are. While it waits for its backof
 "Inside MULTI" is read from what was submitted: a command sent behind a `multi()` whose `+OK` has not arrived yet is
 inside the transaction already, and passes through.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:250-260 (command_retry), :3258-3261 (retrying), :4539-4612 (what is retried), :4624-4846 (the view); qbm/redis/tests/system/connection/command-retry.cpp -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:250-260 (command_retry), :3258-3261 (retrying), :4539-4612 (what is retried), :4624-4845 (the view); qbm/redis/tests/system/connection/command-retry.cpp -->
 
 ## Following cluster redirections: `following_redirects()`
 
@@ -568,7 +568,7 @@ or a hook that runs there and asks the pool for a node gets none -- `get()` retu
 destroyed, as its resolver resolves nothing. A node pool is not thread-safe and keeps the clients it created for
 its lifetime: one pool per client, on that client's thread.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:270-274 (redirect_policy), :3278-3293 (following_redirects), :4858-5089 (the view), :5156-5232 (node_pool); qbm/redis/tests/system/connection/cluster-redirects.cpp -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:270-274 (redirect_policy), :3278-3293 (following_redirects), :4857-5088 (the view), :5155-5231 (node_pool); qbm/redis/tests/system/connection/cluster-redirects.cpp -->
 
 ---
 

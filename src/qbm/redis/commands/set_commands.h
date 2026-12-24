@@ -48,8 +48,10 @@ private:
      *
      * Uses shared_ptr for automatic memory management. Safe even if exceptions occur.
      *
-     * @tparam Func What the scanner keeps of its callback (`detail::kept_callable_t`): its own copy, as it
-     *              outlives the sscan() call that built it, across the cursor round-trips.
+     * @tparam Func Decayed callback type; never a reference. The scanner owns its callback:
+     *              it keeps itself alive across the cursor round-trips and therefore outlives
+     *              the sscan() call that built it, so anything it merely referred to would be
+     *              long gone by the time the callback fires. See the sscan() call site.
      */
     template <typename Func>
     class scanner : public std::enable_shared_from_this<scanner<Func>> {
@@ -73,7 +75,7 @@ private:
             : _handler(handler)
             , _key(std::move(key))
             , _pattern(std::move(pattern))
-            , _func(std::forward<Func>(func)) {}
+            , _func(std::move(func)) {}
 
         /**
          * @brief Start the scanning process
@@ -116,7 +118,7 @@ private:
          */
         static void
         create_and_start(Derived &handler, std::string key, std::string pattern, Func func) {
-            auto ptr = std::make_shared<scanner>(handler, std::move(key), std::move(pattern), std::forward<Func>(func));
+            auto ptr = std::make_shared<scanner>(handler, std::move(key), std::move(pattern), std::move(func));
             ptr->start();
         }
     };
@@ -772,7 +774,11 @@ public:
             fail_client<scan<>>(std::forward<Func>(func), "SSCAN requires a non-empty key");
             return derived();
         }
-        scanner<detail::kept_callable_t<Func>>::create_and_start(derived(), key, pattern, std::forward<Func>(func));
+        // decay_t, not Func: for an lvalue callback Func deduces to `Cb&`, and the member declared
+        // `Func _func` in scanner<Cb&> is then a *reference* to the caller's functor. The scanner
+        // outlives this call (it drives the cursor across async round-trips), so that reference
+        // dangles before it is ever invoked. Decaying makes _func an owned copy.
+        scanner<std::decay_t<Func>>::create_and_start(derived(), key, pattern, std::forward<Func>(func));
         return derived();
     }
 

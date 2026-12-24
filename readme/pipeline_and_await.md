@@ -150,8 +150,8 @@ while (redis.pending_reply_count() > 0)
 
 ### `qb::redis::tcp::pipeline`
 
-`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5108`);
-the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5116-5119`). It is a thin, optional
+`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5107`);
+the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5115-5118`). It is a thin, optional
 wrapper that holds a reference to a `Redis` client and chains the low-level `command<Ret>(callback, name, args...)` (
 `redis.h:2976-2984`). The reply queue and ordering belong to the client; the wrapper only gives the call site a name.
 
@@ -248,7 +248,7 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(std:
   `SET`s through `redis-cli --pipe` on the same host (Redis 8.10.2, Apple M4, three runs each): 0.34--0.36 s with
   their replies, 0.30--0.31 s between OFF and ON, 0.55--0.56 s each behind its own SKIP (the host not quiet).
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:287-311 (oneway_refusal), 318-321 (oneway_result), 340-410 (oneway_batch), 2825-2869 (OnewayReply), 2873-2882 (write_oneway_), 2890-2918 (submit_oneway_), 3095-3115 (send_oneway) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:287-311 (oneway_refusal), 318-321 (oneway_result), 340-410 (oneway_batch), 2825-2869 (OnewayReply), 2873-2882 (write_oneway_), 2890-2918 (submit_oneway_), 3096-3115 (send_oneway) -->
 
 ---
 
