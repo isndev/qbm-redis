@@ -1435,6 +1435,19 @@ struct Reply {
 // Reply handler interface - Modern C++20/23 with ownership semantics
 // ============================================================================
 
+namespace detail {
+/**
+ * @brief How a call that may run its callback after it has returned keeps it: it owns it.
+ * @details A temporary, or `std::move(callback)`, is moved in. A callback given by name is copied, as `std::thread` and
+ *          `std::bind` copy theirs: the caller's scope usually ends before the reply. `std::ref(callback)` shares the
+ *          caller's object. A named callback whose type cannot be copied is kept by reference: keep it alive, or move it.
+ * @tparam Func The callback's type as a forwarding reference deduced it.
+ */
+template <typename Func>
+using kept_callable_t =
+    std::conditional_t<std::is_lvalue_reference_v<Func> && !std::is_constructible_v<std::decay_t<Func>, Func>, Func, std::decay_t<Func>>;
+} // namespace detail
+
 /**
  * @class IReply
  * @brief Abstract interface for handling Redis reply callbacks
@@ -1460,12 +1473,12 @@ public:
 /**
  * @class TReply
  * @brief Concrete reply handler that invokes a callback with Reply<T>
- * @tparam Func Callback type (invocable with Reply<T>&&)
+ * @tparam Func Callback type (invocable with Reply<T>&&), kept as `detail::kept_callable_t` says
  * @tparam T Expected result type for parsing
  */
 template <typename Func, typename T>
 class TReply final : public IReply {
-    Func func;
+    detail::kept_callable_t<Func> func;
 
 public:
     explicit TReply(Func &&func)
@@ -1589,12 +1602,12 @@ struct command_info_json_reply {
  * the server's nil for a caller that must tell it apart. A failure keeps its reason and raw reply.
  *
  * @tparam T The value type the callback receives in `Reply<T>`.
- * @param func The command's reply callback; an lvalue is held by reference, as a command holds it.
+ * @param func The command's reply callback, kept as a command keeps it (`detail::kept_callable_t`).
  */
 template <typename T, typename Func>
 [[nodiscard]] auto
 nil_as_default(Func &&func) {
-    return [f = std::tuple<Func>{std::forward<Func>(func)}](Reply<std::optional<T>> &&reply) mutable {
+    return [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<std::optional<T>> &&reply) mutable {
         std::get<0>(f)(Reply<T>{reply.ok(), std::move(reply.result()).value_or(T{}), std::move(reply.raw()), std::move(reply.error())});
     };
 }

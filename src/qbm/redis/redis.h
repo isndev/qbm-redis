@@ -1650,6 +1650,7 @@ public:
      * @brief Callback connect: `func(true)` once the client is ready, `func(false)` when the attempt failed,
      *        was refused or superseded -- always from the loop, never inside this call.
      * @details A client destroyed meanwhile never calls `func` (the completion is the client's).
+     * @param func Kept as `detail::kept_callable_t` says: copied when given by name, `std::ref` shares it.
      */
     template <std::invocable<bool> Func>
     void
@@ -1658,10 +1659,10 @@ public:
             _uri = std::move(uri);
         auto done      = std::make_shared<connect_completion>();
         auto alive     = connector_alive();
-        auto callable  = std::make_shared<std::decay_t<Func>>(std::forward<Func>(func));
+        auto callable  = std::make_shared<std::tuple<detail::kept_callable_t<Func>>>(std::forward<Func>(func));
         done->callback = [alive, callable](bool ok) {
             if (*alive)
-                (*callable)(ok);
+                std::invoke(std::get<0>(*callable), ok);
         };
         if (!begin_connect_(timeout, done)) {
             qb::io::async::defer([done]() { done->settle(false); });
@@ -2966,7 +2967,8 @@ public:
      *
      * @tparam Ret  Expected decoded reply type for `Reply<Ret>`.
      * @param func  Callback invoked with `Reply<Ret>&&` on success, Redis error, or
-     *              disconnect.
+     *              disconnect. The command owns it (`detail::kept_callable_t`): a temporary is
+     *              moved in, one given by name is copied, and `std::ref` shares the caller's.
      * @param name  Redis command verb, any letter case: its family and flags are looked up in the command table.
      * @param args  Command arguments, serialized in order.
      * @return *this, for fluent chaining.
@@ -3096,8 +3098,9 @@ public:
             return *this;
         }
         const std::size_t commands = batch.size();
-        submit_oneway_(std::make_unique<OnewayReply<std::decay_t<Func>>>(std::forward<Func>(func), commands, this, this->connector_alive()),
-                       batch);
+        submit_oneway_(
+            std::make_unique<OnewayReply<detail::kept_callable_t<Func>>>(std::forward<Func>(func), commands, this, this->connector_alive()),
+            batch);
         return *this;
     }
 
@@ -3594,8 +3597,8 @@ private:
     // Until its reply arrives, later Pub/Sub commands have no reliable count.
     template <typename Func>
     struct ResetCompletion {
-        RedisConsumer *owner;
-        Func           callback; // retains lvalue references and owns rvalue callbacks
+        RedisConsumer        *owner;
+        kept_callable_t<Func> callback;
 
         void
         operator()(Reply<status> &&reply) {
@@ -3787,7 +3790,7 @@ private:
         auto       func = [&value](auto &&reply) {
             value = std::forward<Reply<Ret>>(reply);
         };
-        command<Ret>(func, name, std::forward<Args>(args)...).await();
+        command<Ret>(std::move(func), name, std::forward<Args>(args)...).await();
         return value;
     }
 
@@ -4662,7 +4665,7 @@ class RetryingClient<Redis<QB_IO_>>
             , retry(std::move(r))
             , name(std::move(n))
             , parts(std::move(p))
-            , callback(std::move(f)) {}
+            , callback(std::forward<Func>(f)) {}
 
         attempt_state(attempt_state const &)            = delete;
         attempt_state &operator=(attempt_state const &) = delete;
@@ -4790,8 +4793,9 @@ private:
             _client->template command<Ret>(std::forward<Func>(func), verb, std::forward<Args>(args)...);
             return *this;
         }
-        using State = attempt_state<Ret, std::decay_t<Func>>;
-        std::make_shared<State>(_client, _alive, _retry, std::string{name}, std::move(parts), std::decay_t<Func>(std::forward<Func>(func)))
+        using State = attempt_state<Ret, detail::kept_callable_t<Func>>;
+        std::make_shared<State>(_client, _alive, _retry, std::string{name}, std::move(parts),
+                                detail::kept_callable_t<Func>(std::forward<Func>(func)))
             ->issue();
         return *this;
     }
@@ -4906,7 +4910,7 @@ private:
             , policy(std::move(p))
             , name(std::move(n))
             , parts(std::move(args))
-            , callback(std::move(f))
+            , callback(std::forward<Func>(f))
             , current(c)
             , current_alive(std::move(a)) {}
 
@@ -5016,9 +5020,9 @@ private:
             _client->template command<Ret>(std::forward<Func>(func), verb, std::forward<Args>(args)...);
             return *this;
         }
-        using State = hop_state<Ret, std::decay_t<Func>>;
+        using State = hop_state<Ret, detail::kept_callable_t<Func>>;
         std::make_shared<State>(_client, _alive, _resolve, _policy, std::string{name}, std::move(parts),
-                                std::decay_t<Func>(std::forward<Func>(func)))
+                                detail::kept_callable_t<Func>(std::forward<Func>(func)))
             ->issue(false);
         return *this;
     }

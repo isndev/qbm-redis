@@ -497,7 +497,7 @@ public:
         // decoded value, the raw reply and the reason all carried across -- the former reshape
         // copied ok() alone and dropped the reason of a failed reply.
         return derived().template command<reply::command_info_json_reply>(
-            [f = std::tuple<Func>{std::forward<Func>(func)}](Reply<reply::command_info_json_reply> &&reply) mutable {
+            [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<reply::command_info_json_reply> &&reply) mutable {
                 std::get<0>(f)(Reply<qb::json>{reply.ok(), std::move(reply.result().value), std::move(reply.raw()), std::move(reply.error())});
             },
             detail::verb<"COMMAND">, "INFO", command_names);
@@ -638,7 +638,7 @@ public:
     std::enable_if_t<std::is_invocable_v<Func, Reply<qb::json> &&>, Derived &>
     command_stats(Func &&func) {
         return derived().template command<reply::command_stats_json_reply>(
-            [f = std::tuple<Func>{std::forward<Func>(func)}](Reply<reply::command_stats_json_reply> &&reply) mutable {
+            [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<reply::command_stats_json_reply> &&reply) mutable {
                 std::get<0>(f)(Reply<qb::json>{reply.ok(), std::move(reply.result().value), std::move(reply.raw()), std::move(reply.error())});
             },
             detail::verb<"INFO">, "commandstats");
@@ -868,7 +868,7 @@ public:
     std::enable_if_t<std::is_invocable_v<Func, Reply<qb::json> &&>, Derived &>
     role(Func &&func) {
         return derived().template command<reply::role_json_reply>(
-            [f = std::tuple<Func>{std::forward<Func>(func)}](Reply<reply::role_json_reply> &&reply) mutable {
+            [f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](Reply<reply::role_json_reply> &&reply) mutable {
                 std::get<0>(f)(Reply<qb::json>{reply.ok(), std::move(reply.result().value), std::move(reply.raw()), std::move(reply.error())});
             },
             detail::verb<"ROLE">);

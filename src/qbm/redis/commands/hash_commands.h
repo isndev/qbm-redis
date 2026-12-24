@@ -69,10 +69,8 @@ private:
      *
      * Uses shared_ptr for automatic memory management. Safe even if exceptions occur.
      *
-     * @tparam Func Decayed callback type; never a reference. The scanner owns its callback:
-     *              it keeps itself alive across the cursor round-trips and therefore outlives
-     *              the hscan() call that built it, so anything it merely referred to would be
-     *              long gone by the time the callback fires. See the hscan() call site.
+     * @tparam Func What the scanner keeps of its callback (`detail::kept_callable_t`): its own copy, as it
+     *              outlives the hscan() call that built it, across the cursor round-trips.
      * @tparam Out Container used by each page and by the accumulated result.
      */
     template <typename Func, typename Out>
@@ -123,7 +121,7 @@ private:
             : _handler(handler)
             , _key(std::move(key))
             , _pattern(std::move(pattern))
-            , _func(std::move(func)) {}
+            , _func(std::forward<Func>(func)) {}
 
         /**
          * @brief Start the scanning process
@@ -188,7 +186,7 @@ private:
          */
         static void
         create_and_start(Derived &handler, std::string key, std::string pattern, Func func) {
-            auto ptr = std::make_shared<scanner>(handler, std::move(key), std::move(pattern), std::move(func));
+            auto ptr = std::make_shared<scanner>(handler, std::move(key), std::move(pattern), std::forward<Func>(func));
             ptr->start();
         }
     };
@@ -199,9 +197,8 @@ private:
      *
      * Uses shared_ptr for automatic memory management. Safe even if exceptions occur.
      *
-     * @tparam Func Decayed callback type; never a reference. Same ownership rule as scanner:
-     *              the helper stays alive until the last hvals reply lands, well after the
-     *              hvals() call that built it returned. See the hvals() call site.
+     * @tparam Func What the helper keeps of its callback, as scanner: it stays alive until the last hvals
+     *              reply lands, well after the hvals() call that built it returned.
      */
     template <typename Func>
     class multi_hvals : public std::enable_shared_from_this<multi_hvals<Func>> {
@@ -220,7 +217,7 @@ private:
          */
         multi_hvals(std::vector<std::string> keys, Func func)
             : _keys(std::move(keys))
-            , _func(std::move(func))
+            , _func(std::forward<Func>(func))
             , _reply{true}
             , _pending(_keys.empty() ? 1 : _keys.size()) {}
 
@@ -274,7 +271,7 @@ private:
          */
         static void
         create_and_start(Derived &handler, std::vector<std::string> keys, Func func) {
-            auto ptr = std::make_shared<multi_hvals>(std::move(keys), std::move(func));
+            auto ptr = std::make_shared<multi_hvals>(std::move(keys), std::forward<Func>(func));
             ptr->start(handler);
         }
     };
@@ -680,11 +677,7 @@ public:
     hscan(Func &&func, const std::string &key, const std::string &pattern = "*") {
         static_assert(!contains_borrowed_scan_view<Out>(),
                       "Automatic HSCAN requires owning output; use cursor pages and retain each Reply for borrowed views");
-        // decay_t, not Func: for an lvalue callback Func deduces to `Cb&`, and the member declared
-        // `Func _func` in scanner<Cb&> is then a *reference* to the caller's functor. The scanner
-        // outlives this call (it drives the cursor across async round-trips), so that reference
-        // dangles before it is ever invoked. Decaying makes _func an owned copy.
-        scanner<std::decay_t<Func>, Out>::create_and_start(derived(), key, pattern, std::forward<Func>(func));
+        scanner<detail::kept_callable_t<Func>, Out>::create_and_start(derived(), key, pattern, std::forward<Func>(func));
         return derived();
     }
 
@@ -880,9 +873,7 @@ public:
     template <typename Func>
     Derived &
     hvals(Func &&func, std::vector<std::string> keys) {
-        // decay_t, not Func: see hscan above. An lvalue callback would make `Func _func` a
-        // reference into the caller's frame, and this helper outlives the call by design.
-        multi_hvals<std::decay_t<Func>>::create_and_start(derived(), std::move(keys), std::forward<Func>(func));
+        multi_hvals<detail::kept_callable_t<Func>>::create_and_start(derived(), std::move(keys), std::forward<Func>(func));
         return derived();
     }
 };

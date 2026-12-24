@@ -67,13 +67,13 @@ the cursor yourself (see [`scan`](#scan) below).
 The coroutine `exists`, `touch` and `unlink` wrappers accept literal key arguments as well as strings and containers.
 The awaitable keeps its keys by value, the text behind a C string or a `std::string_view` included: the caller's may go
 before the command is awaited.
-<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:188-195,632-639,703-710 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:186-193,626-633,697-704 -->
 
 ### Method-name renames
 
-Three Redis verbs are renamed to avoid clashing with the standard library: `COPY` → `copyKey` (`key_commands.h:788`),
-`SORT` → `sortKey`/`sortKeyStore`/`sortKeyRo` (`key_commands.h:994`, `:1020`, `:1047`). Note that `move()` is the Redis
-`MOVE` command (`key_commands.h:342-343`) and does not collide with the `std::move` you use in callbacks. Every other method
+Three Redis verbs are renamed to avoid clashing with the standard library: `COPY` → `copyKey` (`key_commands.h:782`),
+`SORT` → `sortKey`/`sortKeyStore`/`sortKeyRo` (`key_commands.h:988`, `:1014`, `:1041`). Note that `move()` is the Redis
+`MOVE` command (`key_commands.h:340-341`) and does not collide with the `std::move` you use in callbacks. Every other method
 matches its Redis verb in lowercase.
 
 ## Setup for the examples
@@ -94,7 +94,7 @@ if (!co_await redis.connect())
 <!-- src: qbm/redis/tests/integration/key/key-commands.cpp; qbm/redis/readme/connection.md -->
 
 Each command shows its coroutine signature, its callback overload, and a snippet. The callback form always returns
-`Derived&` (the client) for chaining and is SFINAE-gated on the callback accepting `Reply<T>&&` (`key_commands.h:151`).
+`Derived&` (the client) for chaining and is SFINAE-gated on the callback accepting `Reply<T>&&` (`key_commands.h:149`).
 
 ## Existence and deletion
 
@@ -171,9 +171,9 @@ auto r = co_await redis.touch("k1", "k2", "k3");
 > **Unit boundary.** `EXPIRE`/`EXPIREAT` work in **seconds**; `PEXPIRE`/`PEXPIREAT` work in **milliseconds**. The chrono
 > overloads enforce this at the type level, and the *relative* and *absolute* commands take different shapes: `expire`
 > takes a `std::chrono::seconds` **duration** and `pexpire` a `std::chrono::milliseconds` one, each forwarding
-> `.count()` to the `long long` form (`key_commands.h:242-243`, `key_commands.h:398-399`); `expireat` and `pexpireat`
+> `.count()` to the `long long` form (`key_commands.h:240-241`, `key_commands.h:396-397`); `expireat` and `pexpireat`
 > take a `std::chrono::time_point<std::chrono::system_clock, …>` at the matching precision and forward
-> `.time_since_epoch().count()` (`key_commands.h:287-288`, `key_commands.h:443-444`). The raw `long long` overloads
+> `.time_since_epoch().count()` (`key_commands.h:285-286`, `key_commands.h:441-442`). The raw `long long` overloads
 > bypass the check, so prefer the chrono overloads for self-documenting code. These are `std::chrono` protocol values,
 > **not** `qb::duration`.
 
@@ -422,12 +422,12 @@ do {
 <!-- src: qbm/redis/tests/integration/key/key-commands.cpp:200-226 -->
 
 > **Pitfalls for the auto-iterating callback overload `scan(func, pattern)`.** It accumulates the **entire** matched
-> keyspace in memory and invokes `func` once when the cursor returns to `0` or a page fails (`key_commands.h:99-118`,
-`key_commands.h:615-624`) —
-> it is not a per-batch stream. Its internal SCAN calls use `MATCH` only, with no `COUNT` hint (`key_commands.h:88-90`,
-`key_commands.h:108-110`) — unlike the single-iteration overload, which does pass `COUNT` (`key_commands.h:607-608`). And if
+> keyspace in memory and invokes `func` once when the cursor returns to `0` or a page fails (`key_commands.h:97-116`,
+`key_commands.h:613-618`) —
+> it is not a per-batch stream. Its internal SCAN calls use `MATCH` only, with no `COUNT` hint (`key_commands.h:86-88`,
+`key_commands.h:106-108`) — unlike the single-iteration overload, which does pass `COUNT` (`key_commands.h:605-606`). And if
 your callback throws, the scanner catches `std::exception` and only logs a warning (
-`key_commands.h:114-115`) — the exception does not surface to the caller. For large keyspaces and for back-pressure, prefer
+`key_commands.h:112-113`) — the exception does not surface to the caller. For large keyspaces and for back-pressure, prefer
 > the explicit-cursor loop above.
 
 A failed automatic SCAN stops the walk and returns `ok() == false`, the failed page's `error()`, and any

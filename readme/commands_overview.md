@@ -23,15 +23,15 @@ how the command surface is organized.
 ### Where the methods come from
 
 The client class composes a stack of CRTP mixins, one per Redis command group. `qb::redis::tcp::client` is an alias for
-`qb::redis::detail::Redis<qb::io::transport::tcp>` (`redis.h:5102`), and that class inherits — in this order — from
+`qb::redis::detail::Redis<qb::io::transport::tcp>` (`redis.h:5106`), and that class inherits — in this order — from
 `connection_commands`, `server_commands`, `key_commands`, `string_commands`, `list_commands`, `hash_commands`,
 `set_commands`, `sorted_set_commands`, `hyperloglog_commands`, `geo_commands`, `scripting_commands`, `publish_commands`,
 `stream_commands`, `bitmap_commands`, `transaction_commands`, `cluster_commands`, `acl_commands`, `module_commands`, and
-`function_commands` (`redis.h:2026-2046`). Each mixin is a `template <typename Derived>` that injects its command methods
+`function_commands` (`redis.h:2027-2047`). Each mixin is a `template <typename Derived>` that injects its command methods
 and routes I/O through `static_cast<Derived&>(*this)` — they are never instantiated standalone. The practical
 consequence: every Redis command appears as a flat method on the client, regardless of which group header defines it.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2026-2046 (Redis<QB_IO_> base list) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2027-2047 (Redis<QB_IO_> base list) -->
 
 For commands that are not yet wrapped (or that you want to issue by name), the client exposes a generic dispatcher:
 
@@ -47,16 +47,16 @@ Both forms end in the same place. The callback form serializes the command name 
 then pushes one reply handler onto a FIFO queue:
 
 ```cpp
-// redis.h:2974-2982 — the callback dispatcher, simplified
+// redis.h:2976-2984 — the callback dispatcher, simplified
 template <typename Ret, typename Func, typename... Args>
     requires std::invocable<Func, Reply<Ret> &&>
 Redis &command(Func &&func, std::string const &name, Args &&...args);
 ```
 
 A command group passes its verb resolved at compile time -- `detail::verb<"GET">`, a verb with no row in the command
-table does not compile -- to the same dispatcher's other overload (`redis.h:2988-2994`): the verb's family and flags
+table does not compile -- to the same dispatcher's other overload (`redis.h:2990-2996`): the verb's family and flags
 are read at its row, with no lookup (`stats.h:373-434`). A verb named at run time, as above, is looked up once
-(`redis.h:2143-2151`). Both forms then share one path (`redis.h:2767-2793`).
+(`redis.h:2144-2152`). Both forms then share one path (`redis.h:2768-2794`).
 
 Arguments are converted to RESP bulk strings in order, then the reply handler is enqueued — still **before** a byte is
 sent: writing to the pipe sends nothing, so no reply can run ahead of its handler. A command that cannot be serialized
@@ -91,12 +91,19 @@ sequenceDiagram
 
 The coroutine form is a thin wrapper over the callback form. It calls `make_coro_command<Ret>(...)`, which returns a
 `redis_awaiter<Ret>` whose `await_suspend` invokes the same `command<Ret>(callback, name, args...)` internally and
-resumes your coroutine when the reply lands (`redis.h:3292-3296`, `redis.h:1978-1989`).
+resumes your coroutine when the reply lands (`redis.h:3295-3299`, `redis.h:1979-1990`).
 
 The callback form writes its arguments inside the call. The awaitable writes them when it is awaited, so it keeps them
 until then, text included: a `std::string_view` or a `const char *`, alone or inside a pair, a tuple, an optional or a
 container, is copied, and what it pointed at may change or go before the `co_await` (`detail::kept_argument()` in
 `reply.h`). `std::ref(x)` keeps the reference, and `x` is read when the command is written.
+
+A callback is kept until it has been called, after the call that was given it has returned: a temporary, or
+`std::move(callback)`, is moved in, and one given by name is copied, so its scope may end before the reply.
+`std::ref(callback)` shares the caller's object, state included. One given by name whose type cannot be copied is kept by
+reference: keep it alive until it has been called, or move it (`detail::kept_callable_t` in `reply.h`). This is so for
+every call that takes one: the commands of a client, of a consumer and of the views, the scanners, `connect(callback)`,
+`send_oneway(batch, callback)`, a pipeline and a handshake.
 
 ### The reply type: `qb::redis::Reply<T>`
 
@@ -153,7 +160,7 @@ fail at the protocol level, and `reply.value().ok()` confirms the server replied
 ### How replies are decoded
 
 Decoding lives in `reply.h` and runs inside the reply handler (`TReply<Func, T>`), which takes ownership of the parsed
-RESP node and produces the `Reply<T>` (`reply.h:1467`). The handler distinguishes three cases:
+RESP node and produces the `Reply<T>` (`reply.h:1480`). The handler distinguishes three cases:
 
 1. **Disconnect / failure** — a null reply yields `Reply{ ok = false, error = "disconnected" }` (or the explicit
    `fail()` reason, e.g. `"command timed out"`).
@@ -173,7 +180,7 @@ arrive as a flat `[k, v, k, v]` array (RESP2) or a native map (RESP3), and the m
 See [Error handling](./error_handling.md) for the full error taxonomy and the few command-specific exceptions to the
 no-throw rule.
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1482-1504,1507-1512,1516-1549 (the TReply operator, cold dispatch member and decoder template), 373-384 (generic dispatch) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1495-1517,1520-1525,1529-1562 (the TReply operator, cold dispatch member and decoder template), 373-384 (generic dispatch) -->
 
 ### Coroutine vs callback
 
@@ -253,9 +260,9 @@ units by design** — `EXPIRE` is seconds, `PEXPIRE` is milliseconds — and the
 
 ```cpp
 #include <chrono>
-// key_commands.h:241-244 — EXPIRE takes seconds
+// key_commands.h:239-242 — EXPIRE takes seconds
 co_await redis.expire("k", std::chrono::seconds{60});
-// key_commands.h:397-400 — PEXPIRE takes milliseconds
+// key_commands.h:395-398 — PEXPIRE takes milliseconds
 co_await redis.pexpire("k", std::chrono::milliseconds{1500});
 // raw integer overloads also exist, in the command's native unit
 co_await redis.expire("k", 60);          // seconds
@@ -268,7 +275,7 @@ as value types, not durations. The framework `qb::duration` type *is* used elsew
 command timeouts and the `RetryPolicy` delays (`redis.h:234`) — but those are transport-level deadlines, not Redis
 command arguments. See [Connection](./connection.md).
 
-<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:218-254,374-410 (expire/pexpire native-unit overloads) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:216-252,372-408 (expire/pexpire native-unit overloads) -->
 
 ## Command groups
 

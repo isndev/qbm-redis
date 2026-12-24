@@ -109,7 +109,7 @@ public:
         const auto epoch  = ++multi_epoch_;
         const auto closes = close_epoch_;
         return derived().template command<status>(
-            [this, epoch, closes, func = std::forward<Func>(func)](auto &&reply) mutable {
+            [this, epoch, closes, f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](auto &&reply) mutable {
                 // Only a SUCCESSFUL MULTI opens a transaction. A failed MULTI must NOT
                 // clear the hint: the dominant failure mode is a *nested* MULTI ("ERR
                 // MULTI calls can not be nested"), which Redis rejects while leaving the
@@ -121,7 +121,7 @@ public:
                         in_multi_ = true;
                 } else if (epoch == multi_epoch_ && !nested_multi_error_(reply.error()))
                     multi_sent_ = false; // refused, failed or never sent: no transaction was opened
-                std::move(func)(std::forward<decltype(reply)>(reply));
+                std::get<0>(std::move(f))(std::forward<decltype(reply)>(reply));
             },
             detail::verb<"MULTI">);
     }
@@ -159,9 +159,9 @@ public:
         ++multi_epoch_;
         ++close_epoch_;
         return derived().template command<std::vector<Result>>(
-            [this, func = std::forward<Func>(func)](auto &&reply) mutable {
+            [this, f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](auto &&reply) mutable {
                 in_multi_ = false;
-                std::move(func)(std::forward<decltype(reply)>(reply));
+                std::get<0>(std::move(f))(std::forward<decltype(reply)>(reply));
             },
             detail::verb<"EXEC">);
     }
@@ -195,9 +195,9 @@ public:
         ++multi_epoch_;
         ++close_epoch_;
         return derived().template command<status>(
-            [this, func = std::forward<Func>(func)](auto &&reply) mutable {
+            [this, f = std::tuple<detail::kept_callable_t<Func>>{std::forward<Func>(func)}](auto &&reply) mutable {
                 in_multi_ = false;
-                std::move(func)(std::forward<decltype(reply)>(reply));
+                std::get<0>(std::move(f))(std::forward<decltype(reply)>(reply));
             },
             detail::verb<"DISCARD">);
     }
