@@ -299,6 +299,13 @@ All notable changes to the qbm-redis module are documented here. The format is b
   commands and the raw `command<Ret>(name, args...)` copy that text, inside a pair, a tuple, an optional or a container
   too. The callback form writes its arguments inside the call and copies nothing. Held by
   `qbm-redis-test-system-variadic-commands`.
+- **`exec<qb::redis::pipeline_result>()` reads a committed transaction of mixed replies as committed (Huly QB-1284).**
+  The call the pages give for mixed replies decoded each command's reply as a list of its own, so a transaction with one
+  `SET` or `INCR` in it read `ok() == false`, as an aborted one does, and a program that retries on that ran it twice.
+  It is `ok()` now whenever the server committed, one command's error included. Its type is unchanged,
+  `Reply<std::vector<pipeline_result>>`: one summary a command, the values in `raw()`. An aborted transaction is not
+  `ok()`, and its raw value is null. `exec<Result>()` with a type of one's own decodes as it did. Held by
+  `qbm-redis-test-system-transaction-replies`.
 
 ## [3.3.0] - 2026-10-26
 

@@ -169,6 +169,9 @@ qredis_test(unit command-reply-types unit/commands/command-reply-types.cpp EXTRA
 # (Huly QB-1284). A loopback peer reads the words, no daemon.
 qredis_test(system variadic-commands system/connection/variadic-commands.cpp EXTRA_LABELS commands coroutine)
 
+# SYSTEM -- what EXEC answers for a transaction of mixed replies: committed, aborted, refused (Huly QB-1284).
+qredis_test(system transaction-replies system/connection/transaction-replies.cpp EXTRA_LABELS commands coroutine)
+
 # SYSTEM -- the client's side of the reconnect contract (Huly QB-126a): the handshake gate, held work,
 # terminal disconnect, refusals, the state machine and its notifications. A loopback peer, no daemon.
 qredis_test(system reconnect-contract system/connection/reconnect-contract.cpp EXTRA_LABELS coroutine)

@@ -574,9 +574,30 @@ parse(ParseTag<qb::redis::pipeline_result>, const ReplyValue &reply) {
         }
     }
 
-    // Individual replies are accessible through Reply<pipeline_result>.raw()
+    // Individual replies are accessible through the reply's raw()
     // since Value is move-only and cannot be cloned out of the EXEC array.
     return result;
+}
+
+std::vector<qb::redis::pipeline_result>
+parse(ParseTag<std::vector<qb::redis::pipeline_result>>, const ReplyValue &reply) {
+    if (!is_array(reply)) // an aborted transaction answers null: it committed nothing
+        throw ReplyParseError("ARRAY", reply);
+
+    // An array is a committed transaction: no reply in it, an error included, makes it anything else.
+    std::vector<qb::redis::pipeline_result> commands;
+    commands.reserve(reply.as_array().size());
+    for (const auto &elem : reply.as_array()) {
+        const auto &value = unwrap_attributes(*elem);
+        if (is_array(value)) {
+            commands.push_back(parse(ParseTag<qb::redis::pipeline_result>{}, value));
+            continue;
+        }
+        const std::size_t size   = is_map(value) ? 2 * value.size() : is_set(value) ? value.size() : 1;
+        const bool        failed = value.is_error();
+        commands.push_back({size, failed ? std::size_t{1} : std::size_t{0}, !failed});
+    }
+    return commands;
 }
 
 qb::redis::json_value

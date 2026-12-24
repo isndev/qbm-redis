@@ -133,7 +133,7 @@ redis.await();
   or a disconnect, never on `set_command_timeout()`. Nor does a command held there ever leave: the connection, its
   handshake and the reconnection run are coroutines too — from a coroutine, `co_await` the command instead.
 - On **disconnect**, the queue is failed: every pending handler runs with `ok() == false` and
-  `error() == "disconnected"` (`reply.h:1479-1482`). If an opt-in command deadline tripped first, the failure reason is
+  `error() == "disconnected"` (`reply.h:1482-1485`). If an opt-in command deadline tripped first, the failure reason is
   `"command timed out"` instead (`redis.h:2439-2456,2584-2585,2600-2601`). See [error_handling.md](./error_handling.md).
 
 ```cpp

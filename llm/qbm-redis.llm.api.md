@@ -20,7 +20,7 @@ Every signature in this file is confirmed against the headers. For prose/concept
 - **Two API styles per command.** Every command mixin exposes (1) a **coroutine** form `cmd(args...)` returning a `redis_awaiter` you `co_await` to get `Reply<T>`, and (2) a **callback** form `cmd(Func&& func, args...)` (callback first) that invokes `func(Reply<T>&&)` and returns `Derived&` for chaining. Signatures below show the coroutine form; the callback overload is implied unless noted "callback-only" / "coroutine-only". The callback form writes its arguments inside the call; the awaitable keeps them until it is awaited, and copies the text of a literal, a `const char *` or a `std::string_view` (inside a pair, tuple, optional or container too), so the text it was given need not outlive the call. `std::ref` keeps a reference.
 - **`Reply<T>`** is the universal result wrapper: `ok()` / `operator bool` = no Redis error; `result()` / `value()` = parsed `T`; `raw()` = owning `parser::Value`; `error()` = owned error string.
 - **`awaiter<Reply<T>>`** below is shorthand for the `redis_awaiter<T, ...>` returned by the coroutine form.
-- **Empty-argument guard.** A required-variadic / required-collection command called with nothing to act on (`del`/`exists`/`touch`/`unlink` with no keys, `lpush`/`rpush(x)`, `sadd`/`srem`/`smismember`, `sdiff(store)`/`sinter(card/store)`/`sunion(store)`, `hdel`/`hmget`/`hmset`, `zmpop`/`bzmpop`, `lmpop`/`blmpop`, `geoadd`/`geohash`/`geopos`, `pfcount`/`pfmerge`, `cluster addslots`/`delslots`, `script exists`, …) does **not** send a frame: it resolves the callback / awaiter with a **failed `Reply`** (`ok()==false`, reason in `error()`) via `fail_client` (`reply.h:1564-1568`). **No exceptions**: the callback cursor forms `hscan`/`zscan` on an empty key and `lpos` on an empty key/element used to return unfired — parking the coroutine form forever — and now resolve the same way.
+- **Empty-argument guard.** A required-variadic / required-collection command called with nothing to act on (`del`/`exists`/`touch`/`unlink` with no keys, `lpush`/`rpush(x)`, `sadd`/`srem`/`smismember`, `sdiff(store)`/`sinter(card/store)`/`sunion(store)`, `hdel`/`hmget`/`hmset`, `zmpop`/`bzmpop`, `lmpop`/`blmpop`, `geoadd`/`geohash`/`geopos`, `pfcount`/`pfmerge`, `cluster addslots`/`delslots`, `script exists`, …) does **not** send a frame: it resolves the callback / awaiter with a **failed `Reply`** (`ok()==false`, reason in `error()`) via `fail_client` (`reply.h:1567-1571`). **No exceptions**: the callback cursor forms `hscan`/`zscan` on an empty key and `lpos` on an empty key/element used to return unfired — parking the coroutine form forever — and now resolve the same way.
 
 ### TIME / UNITS — the boundary you must get right
 
@@ -444,7 +444,7 @@ Use stable connection/core labels; canonicalize sums sources with equal label se
 | `ssubscribe` (`subscription_commands.h:354`) | `auto ssubscribe(const std::string& channel); auto ssubscribe(const std::vector<std::string>& channels)` | SSUBSCRIBE shard channel(s), Redis 7+ (Huly QB-127); `num` counts shard subscriptions. Its messages (`smessage`) are delivered as `message`s. On a cluster: the node that owns the slot, and several channels in one call must share a slot. `Reply<subscription>` | `co_await consumer.ssubscribe("orders:{7}");` |
 | `sunsubscribe` (`subscription_commands.h:406`) | `auto sunsubscribe(const std::string& channel=""); auto sunsubscribe(const std::vector<std::string>& channels)` | SUNSUBSCRIBE (empty = every shard channel). `Reply<subscription>` | `co_await consumer.sunsubscribe();` |
 
-`qb::redis::subscription_kind` (`src/qbm/redis/types.h:516-520`) · `enum class : std::uint8_t { channel, pattern, shard }` -- the set a (P|S)(UN)SUBSCRIBE manages: one counting path for the three, the confirmed shard channels replayed on reconnection like the others (one SSUBSCRIBE each).
+`qb::redis::subscription_kind` (`src/qbm/redis/types.h:517-521`) · `enum class : std::uint8_t { channel, pattern, shard }` -- the set a (P|S)(UN)SUBSCRIBE manages: one counting path for the three, the confirmed shard channels replayed on reconnection like the others (one SSUBSCRIBE each).
 
 ---
 
@@ -459,7 +459,7 @@ Use stable connection/core labels; canonicalize sums sources with equal label se
 | `watch` | `auto watch(const std::string& key); auto watch(const std::vector<std::string>& keys)` | WATCH key(s) for optimistic locking. `Reply<status>` | `co_await c.watch("k");` |
 | `unwatch` | `auto unwatch()` | UNWATCH all. `Reply<status>` | `co_await c.unwatch();` |
 
-> For raw per-command replies of a pipelined MULTI/EXEC, use `Reply<pipeline_result>` + `.raw()` (per-command replies are not stored on `pipeline_result`).
+> `exec<Result>()` fails as a whole when one command's reply is no `Result`, an error included, although the transaction was committed. For mixed replies use `exec<pipeline_result>()`: `Reply<std::vector<pipeline_result>>`, `ok()` whenever the server committed, one summary a command, the values in `.raw()->as_array()` at the same index. An aborted transaction is not `ok()` and its `raw()` is null-valued (`raw() && raw()->is_null()`).
 
 ---
 
@@ -587,7 +587,7 @@ Use stable connection/core labels; canonicalize sums sources with equal label se
 ## Reply types — `reply.h`
 
 ### `qb::redis::Reply<T>`
-`reply.h:1346-1347` · `struct template`. Typed command result.
+`reply.h:1349-1350` · `struct template`. Typed command result.
 
 ```cpp
 template <typename T> struct Reply {
@@ -613,17 +613,17 @@ value and error.
 | `redirection` | `reply.h:71-76` · struct | `{ ReplyErrorType kind; std::uint16_t slot; std::string host; std::uint16_t port; }` — a cluster redirection; `host` as sent: empty = the answering node's, `?` = unknown, IPv6 unbracketed (Huly QB-129). |
 | `error_type` | `reply.h:83` · function | `ReplyErrorType error_type(std::string_view error) noexcept` — `MOVED` / `ASK` from the first word, else `ERR`. |
 | `parse_redirection` | `reply.h:91` · function | `std::optional<redirection> parse_redirection(std::string_view error)` — empty for any other error and a malformed one (slot past 16383, port 0 or not a number, a word too many). |
-| `IReply` | `reply.h:1441` · abstract class | `virtual void operator()(std::unique_ptr<ReplyValue>)=0; virtual void fail(const std::string&)`. `operator()` **takes ownership** (nullptr = disconnect). |
-| `TReply<Func,T>` | `reply.h:1463-1464,1479-1501,1504-1509,1513-1546` · class template | Concrete handler: ordinary replies use `decode<false>`; a private out-of-line `dispatch_attributed` member invokes `func(decode<true>(raw))` for attributed replies. The attributed decoder unwraps before classifying the inner server error. The private ordinary decoder preserves the public parser call and exposes only its already-checked non-Attribute root precondition to the optimizer. Both decoder instantiations construct `Reply<T>` directly from the decoded `T`; each callback invocation occurs after decoding returns; nullptr→`{ok=false,error="disconnected"}`. Decoder exceptions produce a failed reply retaining the original raw value; Redis and standard exceptions copy `e.what()`, other throws use `unknown reply-decode error`. Callback throws propagate to the dispatch boundary without a second completion. |
-| `is_optional_like<T>` | `reply.h:1334-1337` · trait | True for `std::optional<U>`; drives `value_or`. |
+| `IReply` | `reply.h:1444` · abstract class | `virtual void operator()(std::unique_ptr<ReplyValue>)=0; virtual void fail(const std::string&)`. `operator()` **takes ownership** (nullptr = disconnect). |
+| `TReply<Func,T>` | `reply.h:1466-1467,1482-1504,1507-1512,1516-1549` · class template | Concrete handler: ordinary replies use `decode<false>`; a private out-of-line `dispatch_attributed` member invokes `func(decode<true>(raw))` for attributed replies. The attributed decoder unwraps before classifying the inner server error. The private ordinary decoder preserves the public parser call and exposes only its already-checked non-Attribute root precondition to the optimizer. Both decoder instantiations construct `Reply<T>` directly from the decoded `T`; each callback invocation occurs after decoding returns; nullptr→`{ok=false,error="disconnected"}`. Decoder exceptions produce a failed reply retaining the original raw value; Redis and standard exceptions copy `e.what()`, other throws use `unknown reply-decode error`. Callback throws propagate to the dispatch boundary without a second completion. |
+| `is_optional_like<T>` | `reply.h:1337-1340` · trait | True for `std::optional<U>`; drives `value_or`. |
 | `parse<T>` | `reply.h:373-384` (generic dispatcher) / `reply.h:354-359` (`attribute_aware_v`) / `reply.h:478` (`ParseTag<T>` overloads) · function template | Convert `parser::Value` → `T` through one `ParseTag<T>` dispatch site. A `T` whose parser is attribute-aware (`attribute_aware_v`: the module's own primitives, `qb::json` / `json_value`, the score and stream types, `std::vector<char>`) is entered directly and takes a decorated value on its own cold mismatch path (`parse_*_mismatch`, `reply.cpp:102-133`); any other `T`, a user's `ParseTag` overload included, receives the original or iteratively unwrapped value (`reply::unwrap_attributes`, `reply.cpp:67-76`), nested generic container elements included; no additional fixed depth cap. Throws `ReplyParseError`/`ProtoError` on mismatch. Missing attribute payload keeps the existing JSON-null policy; non-JSON targets reject it. |
 | `ParseTag<T>` | `reply.h:228` · struct template | Empty tag for parse overload dispatch. |
-| `to_status` / `parse_set_reply` / `parse_scan_reply` | `reply.h:744, :756, :667` · free fns | Extract `status`; `parse_set_reply` true iff "OK" (false, not throw, on nil); `parse_scan_reply` → new cursor (unsigned 64-bit). |
+| `to_status` / `parse_set_reply` / `parse_scan_reply` | `reply.h:747, :759, :670` · free fns | Extract `status`; `parse_set_reply` true iff "OK" (false, not throw, on nil); `parse_scan_reply` → new cursor (unsigned 64-bit). |
 | `type predicates` | `reply.h:235-319` · noexcept free fns | `is_string/is_error/is_integer/is_nil/is_array/is_double/is_bool/is_map/is_set/is_push/is_bignum/is_status`. |
 | `is_array_or_push` / `get_pubsub_element` / `get_pubsub_size` | `reply.h:287-305` · free fns | Uniform pub/sub accessors (Array in RESP2, Push in RESP3); element returns nullptr if OOB. |
-| `type_to_string` | `reply.h:737` · free fn | RESP type name of a reply. |
-| `put_in_pipe` / `to_redis_string` / `redis_count` | `reply.h:1319, :864-1111, :783-830, :1116-1253` · serialization | Serialize a command into a qb-io pipe; `vector<char>` is one binary bulk, absent optionals emit none, and nested containers/pairs/tuples count their emitted bulks. Floating arguments, including numeric `json_value` and `qb::json` values, use locale-independent round-trip decimal text; numeric `qb::json` integers preserve the full signed/unsigned 64-bit domain; integral and chrono `seconds`/`milliseconds` arguments retain their integer `.count()` spelling. |
-| `REDIS_MAX_STRING_SIZE` / `is_valid_redis_string_size` | `reply.h:845, :854` | 512MB max serialized arg; exceeding throws `SecurityError` inside serialization, which the client turns into the command's failed `Reply` (`"String too large"`) with nothing queued or written (QB-255). |
+| `type_to_string` | `reply.h:740` · free fn | RESP type name of a reply. |
+| `put_in_pipe` / `to_redis_string` / `redis_count` | `reply.h:1322, :867-1114, :786-833, :1119-1256` · serialization | Serialize a command into a qb-io pipe; `vector<char>` is one binary bulk, absent optionals emit none, and nested containers/pairs/tuples count their emitted bulks. Floating arguments, including numeric `json_value` and `qb::json` values, use locale-independent round-trip decimal text; numeric `qb::json` integers preserve the full signed/unsigned 64-bit domain; integral and chrono `seconds`/`milliseconds` arguments retain their integer `.count()` spelling. |
+| `REDIS_MAX_STRING_SIZE` / `is_valid_redis_string_size` | `reply.h:848, :857` | 512MB max serialized arg; exceeding throws `SecurityError` inside serialization, which the client turns into the command's failed `Reply` (`"String too large"`) with nothing queued or written (QB-255). |
 
 ### Error hierarchy (`reply.h`)
 All derive from `qb::redis::Error : std::exception` (`reply.h:97`; `what()` valid for the exception's lifetime).
@@ -636,7 +636,7 @@ All derive from `qb::redis::Error : std::exception` (`reply.h:97`; `what()` vali
 | `CommandError` | `reply.h:169` | Redis returned `-ERR` for a command. |
 | `TimeoutError` | `reply.h:185` | A connect/command exceeded its deadline. |
 | `ReplyParseError` | `reply.h:201` (: `ProtoError`) | Wrong RESP type for the requested C++ type. |
-| `SecurityError` | `reply.h:847` | Serialized argument exceeds `REDIS_MAX_STRING_SIZE`. |
+| `SecurityError` | `reply.h:850` | Serialized argument exceeds `REDIS_MAX_STRING_SIZE`. |
 
 ### Server-side reply helpers (`server_reply.h`)
 - `ServerReply<T>` (`server_reply.h:50`, +`void` specialization) — `{bool ok; T value; std::string error;}` with ref-qualified `result()`.
@@ -658,25 +658,25 @@ All derive from `qb::redis::Error : std::exception` (`reply.h:97`; `what()` vali
 | Type | Header / kind | Notes |
 |---|---|---|
 | `reply_ptr` | `src/qbm/redis/types.h:46` · `= std::unique_ptr<parser::Value>` | Move-only owning reply pointer. |
-| `status` | `src/qbm/redis/types.h:563` · struct | Simple-string reply wrapper; `operator bool`/`ok()` true iff payload == "OK". |
+| `status` | `src/qbm/redis/types.h:564` · struct | Simple-string reply wrapper; `operator bool`/`ok()` true iff payload == "OK". |
 | `stream_id` | `src/qbm/redis/types.h:342` · struct | Public `{long long timestamp; long long sequence;}` layout retained for 3.x source compatibility. Redis components are unsigned 64-bit bit patterns: use `timestamp_u64()` / `sequence_u64()` (`src/qbm/redis/types.h:360-367`) to read the full domain and `from_unsigned(uint64_t,uint64_t)` (`src/qbm/redis/types.h:354`) to construct high IDs. Raw signed fields may appear negative above `INT64_MAX`; `to_string()` and `<` use unsigned values. |
 | `stream_entry` / `stream_entry_list` / `map_stream_entry_list` | `src/qbm/redis/types.h:386-393` | `{stream_id id; qb::unordered_map<std::string,std::string> fields;}`; list; per-stream map. |
 | `score` / `score_member` | `src/qbm/redis/types.h:396-413` | `score{double value}`; `score_member{double score; std::string member}` (field order: score then member). |
 | `geo_pos` / `geo_distance` | `src/qbm/redis/types.h:328-339` | `geo_pos{double longitude; double latitude}`; `geo_distance{std::string member; double distance}`. |
-| `subscription` | `src/qbm/redis/types.h:552` · struct | `{std::optional<std::string> channel; long long num;}`. |
-| `message` / `pmessage` | `src/qbm/redis/types.h:522-546` | `message{pattern; channel; payload; reply_ptr raw; message_kind kind = data; qb::io::gap_info gap}`, `bool is_gap() const noexcept`; `message_kind{data, gap}` (`std::uint8_t`): a gap marker has an empty channel; `pmessage : message`. |
-| `scan<Out=std::vector<std::string>>` | `src/qbm/redis/types.h:621-622` · struct template | `{std::size_t cursor; Out items;}` (cursor 0 = complete). |
-| `json_value` | `src/qbm/redis/types.h:471` · struct | Self-describing JSON-like variant (RedisJSON); RESP big numbers kept as strings. |
-| `pipeline_result` | `src/qbm/redis/types.h:464` · struct | `{size_t size; size_t error_count; bool all_succeeded;}` — MULTI/EXEC summary; per-command replies NOT stored (use `Reply<pipeline_result>.raw()`). |
+| `subscription` | `src/qbm/redis/types.h:553` · struct | `{std::optional<std::string> channel; long long num;}`. |
+| `message` / `pmessage` | `src/qbm/redis/types.h:523-547` | `message{pattern; channel; payload; reply_ptr raw; message_kind kind = data; qb::io::gap_info gap}`, `bool is_gap() const noexcept`; `message_kind{data, gap}` (`std::uint8_t`): a gap marker has an empty channel; `pmessage : message`. |
+| `scan<Out=std::vector<std::string>>` | `src/qbm/redis/types.h:622-623` · struct template | `{std::size_t cursor; Out items;}` (cursor 0 = complete). |
+| `json_value` | `src/qbm/redis/types.h:472` · struct | Self-describing JSON-like variant (RedisJSON); RESP big numbers kept as strings. |
+| `pipeline_result` | `src/qbm/redis/types.h:465` · struct | `{size_t size; size_t error_count; bool all_succeeded;}` — summary of one reply: how many values it holds (1 for a single value) and how many are errors. `exec<pipeline_result>()` gives one a command; the values are NOT stored (read `.raw()`). |
 | `memory_info` | `src/qbm/redis/types.h:437` · struct | Parsed INFO-memory section (`size_t` fields, 0 fallback). |
 | `cluster_node` | `src/qbm/redis/types.h:423` · struct | One CLUSTER NODES line parsed field-by-field. |
 | `search_result` | `src/qbm/redis/types.h:416` · struct | FT.SEARCH per-document `{key; fields; values}`. |
-| `error` | `src/qbm/redis/types.h:628` · struct | `{std::string what; reply_ptr raw;}`. |
+| `error` | `src/qbm/redis/types.h:629` · struct | `{std::string what; reply_ptr raw;}`. |
 | `LimitOptions` | `src/qbm/redis/types.h:318` · struct | `{long long offset=0; long long count=-1;}` (count -1 = unbounded). A **negative `offset`** on `zrangebylex`/`zrangebyscore` (and the `zrevrange*` variants) suppresses the `LIMIT` clause entirely (no triplet emitted); the default `{0,-1}` still sends `LIMIT 0 -1` (all). |
 
 ### Enums (`src/qbm/redis/types.h:53-86`)
 `UpdateType{EXIST,NOT_EXIST,ALWAYS}` (→XX/NX, ALWAYS=no flag) · `InsertPosition{BEFORE,AFTER}` · `ListPosition{LEFT,RIGHT}` · `BoundType{CLOSED,OPEN,LEFT_OPEN,RIGHT_OPEN}` · `Aggregation{SUM,MIN,MAX}` · `BitOp{AND,OR,XOR,NOT}` · `GeoUnit{M,KM,MI,FT}` (default M) · `XtrimStrategy{MAXLEN,MINID}`.
-`to_string(...)` overloads (`src/qbm/redis/types.h:637-648`) render `BitOp/UpdateType/Aggregation/GeoUnit/InsertPosition/ListPosition` to Redis keyword strings.
+`to_string(...)` overloads (`src/qbm/redis/types.h:638-649`) render `BitOp/UpdateType/Aggregation/GeoUnit/InsertPosition/ListPosition` to Redis keyword strings.
 
 ### Interval types (`src/qbm/redis/types.h:88-311`)
 `UnboundedInterval<T>` / `BoundedInterval<T>` / `LeftBoundedInterval<T>` / `RightBoundedInterval<T>`; aliases `lex_interval = BoundedInterval<std::string>`, `score_interval = BoundedInterval<double>`. Each exposes `lower()`/`upper()` returning the RESP-encoded bound string (consumed by `zcount`/`zrangebyscore`/`zrangebylex`).

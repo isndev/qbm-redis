@@ -48,7 +48,7 @@ remain `qb::duration` at the client level — see [connection.md](./connection.m
 
 ## Reply types at a glance
 
-`Reply<T>` is the uniform envelope (`qbm/redis/src/qbm/redis/reply.h:1340-1422`): `reply.ok()` reports success, `reply.result()` (alias
+`Reply<T>` is the uniform envelope (`qbm/redis/src/qbm/redis/reply.h:1343-1425`): `reply.ok()` reports success, `reply.result()` (alias
 `reply.value()`) holds the parsed payload, `reply.error()` holds the server error string, and `Reply<T>` is contextually
 convertible to `bool` (explicit). Container payloads are **mixed**: `hgetall` (and the default `Out` of `hscan`) uses
 a qb-core container, `qb::unordered_map<std::string, std::string>`; `hkeys`, `hvals`, `hmget` and `hget` are all `std::`
@@ -66,7 +66,7 @@ types. Read the table below rather than assuming either family.
 | `hmset`                                      | `qb::redis::status`                                                                     |
 | `hscan` (cursor form)                        | `qb::redis::scan<Out>`, `Out` defaults to `qb::unordered_map<std::string, std::string>` |
 
-<!-- src: qbm/redis/src/qbm/redis/commands/hash_commands.h:294, 422, 512, 701, 822, 454, 333, 762, 363, 392, 484, 851, 542, 583, 625-627; qbm/redis/src/qbm/redis/types.h:563,621-625 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/hash_commands.h:294, 422, 512, 701, 822, 454, 333, 762, 363, 392, 484, 851, 542, 583, 625-627; qbm/redis/src/qbm/redis/types.h:564,622-626 -->
 
 ---
 
@@ -446,9 +446,9 @@ distinct overload families.
 #### Cursor form (coroutine or callback)
 
 You drive the cursor yourself: start at cursor `0`, and repeat until the returned cursor is `0` again. The reply payload
-is `qb::redis::scan<Out>` (`src/qbm/redis/types.h:621-625`), a struct with `cursor` (`std::size_t`) and `items` (the
+is `qb::redis::scan<Out>` (`src/qbm/redis/types.h:622-626`), a struct with `cursor` (`std::size_t`) and `items` (the
 container `Out`). Note that `Out` defaults differently per call site: the `scan` template's own default is
-`std::vector<std::string>` (`src/qbm/redis/types.h:621`), but **both** `hscan` overloads re-default it to
+`std::vector<std::string>` (`src/qbm/redis/types.h:622`), but **both** `hscan` overloads re-default it to
 `qb::unordered_map<std::string, std::string>` (`hash_commands.h:625`, `:646`), which is what you get here.
 `pattern` defaults to `"*"` and `count` defaults to `10` (a server hint, not a hard limit).
 An explicit `Out` is preserved by both completion styles. Borrowed output such as

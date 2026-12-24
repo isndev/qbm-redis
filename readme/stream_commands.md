@@ -55,7 +55,7 @@ The result type `T` is fixed per command and varies across this group. `XADD` yi
 | `std::vector<std::string>`     | claimed IDs without entry fields                  | `xclaim_justid`                                                                                                  |
 | `qb::json`                     | loosely structured server data                   | `xread`, `xreadgroup`, `xpending`, `xautoclaim`, `xinfo_stream`, `xinfo_groups`, `xinfo_consumers`, `xinfo_help` |
 
-`qb::redis::Reply<T>` (`reply.h:1340-1422`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
+`qb::redis::Reply<T>` (`reply.h:1343-1425`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
 an explicit `operator bool()`. You read a successful payload through `reply.result()` after checking `reply.ok()`.
 
 ### `qb::redis::stream_id`
@@ -82,7 +82,7 @@ std::cout << id.to_string() << '\n';     // 1-18446744073709551615
 
 ### `qb::redis::status`
 
-`status` (`src/qbm/redis/types.h:563-614`) wraps a status string. It converts to `bool` (true when the string is
+`status` (`src/qbm/redis/types.h:564-615`) wraps a status string. It converts to `bool` (true when the string is
 `"OK"`), to `std::string`, and compares against string literals — so `if (reply.result())` reads as "the server said
 OK".
 

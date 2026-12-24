@@ -496,6 +496,9 @@ parse(ParseTag<qb::redis::status>, const ReplyValue &reply) {
 [[nodiscard]] qb::redis::json_value                parse(ParseTag<qb::redis::json_value>, const ReplyValue &reply);
 [[nodiscard]] qb::json                             parse(ParseTag<qb::json>, const ReplyValue &reply);
 
+// What exec<pipeline_result>() decodes: a summary of each command's reply, whatever that reply is.
+[[nodiscard]] std::vector<qb::redis::pipeline_result> parse(ParseTag<std::vector<qb::redis::pipeline_result>>, const ReplyValue &reply);
+
 // Command-local decoding tags for server_commands' public Reply<qb::json>.
 // Parsing stays inside TReply's decode boundary; its ordinary JSON policy and
 // the public reply layout do not depend on these internal result carriers.
@@ -1400,8 +1403,8 @@ struct Reply {
     }
 
     /// Gives access to the original raw parser::Value that was received.
-    /// Useful for types like pipeline_result where individual sub-replies
-    /// are only accessible through the raw array.
+    /// Needed where the sub-replies are only accessible through the raw
+    /// array, as after exec<pipeline_result>().
     [[nodiscard]] reply_ptr &
     raw() noexcept {
         return _raw;

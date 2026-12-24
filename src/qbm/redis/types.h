@@ -455,15 +455,16 @@ struct memory_info {
 };
 
 /**
- * @brief Result of a Redis MULTI/EXEC transaction.
+ * @brief A summary of a reply that is a list: how many values it holds, and how many of them are errors.
  *
- * Individual replies are not individually owned here because `parser::Value`
- * is move-only.  Callers that need per-command results should access the raw
- * EXEC array via `Reply<pipeline_result>.raw()`.
+ * `exec<pipeline_result>()` gives one a queued command, in order, for any mix of replies: its reply is `ok()` whenever
+ * the server committed the transaction, one command's error included. A command that answered one value has `size` 1,
+ * and `all_succeeded` false when that value is an error. The values themselves are not kept here, because
+ * `parser::Value` is move-only: read them from the EXEC array, `reply.raw()->as_array()`, at the same index.
  */
 struct pipeline_result {
-    size_t size{0};        ///< total number of queued commands executed
-    size_t error_count{0}; ///< number of commands that returned an error
+    size_t size{0};        ///< how many values the reply holds; 1 for a reply that is one value
+    size_t error_count{0}; ///< how many of them are errors
     bool   all_succeeded{true};
 };
 
