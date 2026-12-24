@@ -328,3 +328,43 @@ TEST(RedisMonitorStream, DisconnectInsideLineDoesNotGiveStreamFrameToPendingExit
         EXPECT_EQ(client.pending_reply_count(), 0u);
     }
 }
+
+TEST(RedisMonitorStream, DisconnectInsideTheEndOfTheStreamLeavesTheExitItsReply) {
+    // The reply that ends the stream has two callbacks: the stream's, then the RESET's or the QUIT's own. A command is told
+    // once whatever happens to its link, and here its reply is known: a disconnect() made by the first changes nothing to it.
+    for (const bool quitting : {false, true})
+        for (const bool disconnects : {false, true}) {
+            SCOPED_TRACE(std::string{quitting ? "QUIT" : "RESET"} + (disconnects ? ", disconnects" : ""));
+            qb::io::async::init();
+            qb::io::tcp::listener listener;
+            ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+            qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:" + std::to_string(listener.local_endpoint().port())}};
+            ASSERT_TRUE(qb::io::async::run_sync(client.connect()));
+            qb::io::tcp::socket peer;
+            ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+
+            std::vector<std::string> told;
+            client.monitor([&](qb::redis::Reply<std::string> &&r) {
+                told.push_back("stream:" + (r ? r.result() : r.error()));
+                if (!r && disconnects)
+                    client.disconnect();
+            });
+            const std::string admission = "+OK\r\n";
+            ASSERT_EQ(peer.write(admission.data(), admission.size()), static_cast<int>(admission.size()));
+            ASSERT_TRUE(run_until([&] { return !told.empty(); }));
+            const auto on_exit = [&](qb::redis::Reply<qb::redis::status> &&r) {
+                told.push_back("exit:" + (r ? std::string{"ok"} : r.error()));
+            };
+            if (quitting)
+                client.quit(on_exit);
+            else
+                client.reset(on_exit);
+            const std::string frames = quitting ? "+OK\r\n" : "+RESET\r\n";
+            ASSERT_EQ(peer.write(frames.data(), frames.size()), static_cast<int>(frames.size()));
+            ASSERT_TRUE(run_until([&] { return told.size() >= 3; }));
+            run_until([] { return false; }, 20ms);
+            EXPECT_EQ(told, (std::vector<std::string>{"stream:OK", "stream:monitor stopped", "exit:ok"}));
+            EXPECT_EQ(client.stats().failed, 0u);
+            EXPECT_EQ(client.pending_reply_count(), 0u);
+        }
+}

@@ -259,7 +259,10 @@ All notable changes to the qbm-redis module are documented here. The format is b
   read dispatch to return and the dispatch went on: the callback received the next message of the link it had just
   ended -- and, when it had also begun a new connection, that message was delivered within the new lifecycle. The
   client has always dropped the frames of a link whose teardown has begun; `cb_consumer` and `co_consumer` now do
-  the same.
+  the same. A frame that is told in several calls ends there too: after a `disconnect()` made by `on_gap`, neither the
+  gap marker nor the message behind it is delivered, queued or told dropped; after one made by the callback given the
+  marker, the message is not; after one made by the callback of a command that an unreadable reply failed, `on_error`
+  is not called.
 - **A `disconnect()` made by a callback of a lost link starts no run, whatever policy that callback arms (Huly
   QB-1278).** `disconnect()` is terminal: no reconnection run starts, whatever the policy. On a client the loss had
   already left `down` -- no policy armed when the link was lost -- it only forgot that a link had been lost: a

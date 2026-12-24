@@ -34,6 +34,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -644,6 +645,230 @@ TEST_F(LifecycleInReplyHandler, AConsumersMessageCallbackThatDisconnectsThenConn
     ASSERT_TRUE(run_until([&] { return seen >= 2; }));
     EXPECT_EQ(after_reconnect, "third") << "the new link's messages are delivered";
     consumer.reset();
+}
+
+// One message read behind a pending gap has two or three callbacks: on_gap, the marker, then the message or its drop. The one
+// that ends the link is the last told of that read, whether it only disconnects or also begins the next link -- and, from a
+// read, waits for it (at ready the callback runs in the handshake's coroutine, where no wait is made: await()'s own note).
+enum class Ends { on_gap, marker };
+enum class Then { nothing, connects, waits };
+
+struct GapScene {
+    FakeRedis                server;
+    std::unique_ptr<Peer>    peer;
+    std::vector<std::string> told;
+    Ends                     ends     = Ends::on_gap;
+    Then                     then     = Then::nothing; ///< what the callback does once it has disconnected
+    bool                     finished = false;         ///< it has run
+    bool                     armed    = false;         ///< from the second link on
+    std::unique_ptr<Peer>    next;                     ///< the server end of the link the callback asks for
+    std::shared_ptr<bool>    alive{std::make_shared<bool>(true)};
+
+    ~GapScene() {
+        *alive = false;
+    }
+
+    template <typename Consumer>
+    void
+    callback(Consumer &consumer, Ends here, std::string const &what) {
+        told.push_back(what);
+        if (!armed || finished || here != ends)
+            return;
+        finished = true;
+        consumer.disconnect();
+        if (then == Then::nothing)
+            return;
+        consumer.connect([this](bool ok) { told.push_back(ok ? "next:up" : "next:no"); }, consumer.uri());
+        consumer.ping([this](auto &&) { told.push_back("held"); }, "held");
+        qb::io::async::defer([this, alive = alive] {
+            if (*alive)
+                answer_next();
+        });
+        if (then == Then::waits)
+            consumer.await();
+        told.push_back("back");
+    }
+
+    /// The next link's server: it answers the handshake's SELECT, then the PING.
+    void
+    answer_next() {
+        if (!next) {
+            auto fresh = std::make_unique<Peer>();
+            if (server.listener.accept(fresh->sock) == qb::io::SocketStatus::Done) {
+                fresh->sock.set_nonblocking(true);
+                next = std::move(fresh);
+            }
+        }
+        if (next) {
+            char buf[4096];
+            for (int r; (r = next->sock.read(buf, sizeof(buf))) > 0;)
+                next->buffer.append(buf, static_cast<std::size_t>(r));
+            const auto before = next->verbs.size();
+            next->parse();
+            for (auto i = before; i < next->verbs.size(); ++i)
+                next->send(next->verbs[i] == "SELECT" ? std::string{"+OK\r\n"} : bulk("held"));
+            if (next->verbs.size() >= 2)
+                return;
+        }
+        qb::io::async::defer([this, alive = alive] {
+            if (*alive)
+                answer_next();
+        });
+    }
+
+    template <typename Consumer>
+    void
+    watch(Consumer &consumer) {
+        consumer.with_select(1); // the handshake has a step: a message may be read before the consumer is ready
+        consumer.on_gap([this, &consumer](qb::io::gap_info const &) { callback(consumer, Ends::on_gap, "on_gap"); });
+        consumer.on_connected([this] { told.push_back("up"); });
+    }
+
+    /// A first link, lost; then a second one whose handshake is answered by `answers`.
+    template <typename Consumer>
+    void
+    play(Consumer &consumer, std::string const &answers) {
+        for (const bool second : {false, true}) {
+            consumer.connect([](bool) {}, consumer.uri());
+            peer = server.accept();
+            ASSERT_TRUE(peer);
+            ASSERT_TRUE(peer->expect(1));
+            armed = second;
+            peer->send(second ? answers : std::string{"+OK\r\n"});
+            if (second)
+                break;
+            ASSERT_TRUE(run_until([&] { return consumer.is_connected(); }));
+            peer.reset();
+            ASSERT_TRUE(run_until([&] { return consumer.state() == qb::io::connection_state::down; }));
+            told.clear();
+        }
+        ASSERT_TRUE(run_until([&] {
+            const auto last = then == Then::waits ? "back" : "held";
+            return finished && (then == Then::nothing || std::find(told.begin(), told.end(), last) != told.end());
+        }));
+        run_until([] { return false; }, 20ms); // anything still due is told, and must not be
+    }
+
+    [[nodiscard]] static std::string
+    name(Ends ends, bool at_ready, Then then) {
+        return std::string{ends == Ends::on_gap ? "ended by on_gap" : "ended by the marker"} + (at_ready ? ", at ready" : ", in a read")
+               + (then == Then::nothing    ? ""
+                  : then == Then::connects ? ", connects again"
+                                           : ", connects again and waits");
+    }
+};
+
+TEST_F(LifecycleInReplyHandler, AConsumersGapCallbackThatDisconnectsIsTheLastToldOfItsRead) {
+    for (const Ends ends : {Ends::on_gap, Ends::marker})
+        for (const bool at_ready : {false, true})
+            for (const Then then : {Then::nothing, at_ready ? Then::connects : Then::waits}) {
+                SCOPED_TRACE(GapScene::name(ends, at_ready, then));
+                GapScene                    scene;
+                qb::redis::tcp::cb_consumer consumer{scene.server.uri()};
+                scene.ends = ends;
+                scene.then = then;
+                scene.watch(consumer);
+                consumer.on_message([&](qb::redis::message &&m) {
+                    scene.callback(consumer, Ends::marker, m.is_gap() ? std::string{"marker"} : "message:" + m.payload);
+                });
+                scene.play(consumer, at_ready ? std::string{"+OK\r\n"} : push_message("news", "early") + "+OK\r\n");
+                std::vector<std::string> expected{"on_gap"};
+                if (ends == Ends::marker)
+                    expected.push_back("marker");
+                if (then == Then::connects)
+                    expected.push_back("back");
+                if (then != Then::nothing) // the next link's own gap, then its ready
+                    expected.insert(expected.end(), {"on_gap", "marker", "up", "next:up", "held"});
+                if (then == Then::waits)
+                    expected.push_back("back");
+                EXPECT_EQ(scene.told, expected);
+            }
+}
+
+TEST_F(LifecycleInReplyHandler, ACoroutineConsumersGapCallbackThatDisconnectsIsTheLastToldOfItsRead) {
+    // A queue of one: the marker takes the place, and the message behind it is a drop, told by on_message_dropped.
+    for (const std::size_t capacity : {std::size_t{1}, std::size_t{8}})
+        for (const Then then : {Then::nothing, Then::waits}) {
+            const bool again = then == Then::waits;
+            SCOPED_TRACE(GapScene::name(Ends::on_gap, false, then) + ", a queue of " + std::to_string(capacity));
+            GapScene                    scene;
+            qb::redis::tcp::co_consumer consumer{scene.server.uri(), capacity};
+            std::vector<std::string>    received;
+            scene.then = then;
+            scene.watch(consumer);
+            consumer.on_message_dropped([&](qb::redis::message &&m) { scene.told.push_back("dropped:" + m.payload); });
+            scene.play(consumer, push_message("news", "early") + "+OK\r\n");
+            std::vector<std::string> expected{"on_gap"};
+            if (again) {
+                if (capacity > 1) // the unread marker leaves no room for another in a queue of one: that gap waits
+                    expected.push_back("on_gap");
+                expected.insert(expected.end(), {"up", "next:up", "held", "back"});
+            }
+            EXPECT_EQ(scene.told, expected);
+            consumer.disconnect();
+            bool over = false;
+            qb::io::async::coro_scheduler().spawn(
+                [](qb::redis::tcp::co_consumer &consumer, std::vector<std::string> &received, bool &over) -> qb::io::async::task<void> {
+                    while (auto m = co_await consumer.receive())
+                        received.push_back(m->is_gap() ? std::string{"marker"} : m->payload);
+                    over = true;
+                }(consumer, received, over));
+            ASSERT_TRUE(run_until([&] { return over; }));
+            EXPECT_EQ(received, std::vector<std::string>(again && capacity > 1 ? 2 : 1, "marker")) << "the ended link's message was queued";
+        }
+}
+
+TEST_F(LifecycleInReplyHandler, AConsumerDestroyedByItsGapHookAtReadyIsNotHandedTheMarker) {
+    // At ready no read of the consumer is on the stack: the hook may destroy it, and nothing of it is read after (ASan).
+    FakeRedis server;
+    int       markers = 0, ups = 0;
+    bool      destroyed = false;
+    auto      consumer  = std::make_unique<qb::redis::tcp::cb_consumer>(server.uri(), [&](qb::redis::message &&) { ++markers; });
+    consumer->on_gap([&](qb::io::gap_info const &) {
+        destroyed = true;
+        consumer.reset();
+    });
+    for (const bool second : {false, true}) {
+        consumer->connect([](bool) {}, consumer->uri());
+        auto peer = server.accept();
+        ASSERT_TRUE(peer);
+        if (second)
+            break;
+        ASSERT_TRUE(run_until([&] { return consumer->is_connected(); }));
+        consumer->disconnect();
+        consumer->on_connected([&] { ++ups; });
+    }
+    ASSERT_TRUE(run_until([&] { return destroyed; }));
+    run_until([] { return false; }, 20ms);
+    EXPECT_EQ(markers, 0);
+    EXPECT_EQ(ups, 0);
+}
+
+TEST_F(LifecycleInReplyHandler, AConsumersCommandFailedByAnUnreadableReplyIsTheLastToldOfItIfItDisconnects) {
+    // A reply no command can take fails the one in flight, then is told to on_error.
+    for (const bool disconnects : {false, true}) {
+        SCOPED_TRACE(disconnects);
+        FakeRedis                   server;
+        std::vector<std::string>    told;
+        qb::redis::tcp::cb_consumer consumer{server.uri()};
+        consumer.on_error([&](qb::redis::error &&) { told.push_back("on_error"); });
+        consumer.connect([](bool) {}, consumer.uri());
+        auto peer = server.accept();
+        ASSERT_TRUE(peer);
+        ASSERT_TRUE(run_until([&] { return consumer.is_connected(); }));
+        consumer.ping(
+            [&](auto &&reply) {
+                told.push_back(reply.ok() ? "ok" : "failed");
+                if (disconnects)
+                    consumer.disconnect();
+            },
+            "x");
+        ASSERT_TRUE(peer->expect(1));
+        peer->send("*0\r\n");
+        ASSERT_TRUE(run_until([&] { return !told.empty(); }));
+        run_until([] { return false; }, 20ms);
+        EXPECT_EQ(told, disconnects ? std::vector<std::string>{"failed"} : (std::vector<std::string>{"failed", "on_error"}));
+    }
 }
 
 TEST_F(LifecycleInReplyHandler, ADisconnectMadeByTheHookOfALostLinkStartsNoRunWhateverPolicyThatHookArms) {
