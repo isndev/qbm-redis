@@ -207,8 +207,32 @@ public:
     }
 };
 
+/// How the application holds the callable it gives: as a `std::function`, or as the on_retry of a policy.
+template <typename Held, typename Signature>
+[[nodiscard]] Held
+holding(std::function<Signature> f) {
+    Held held;
+    if constexpr (requires { held.backoff; })
+        held.backoff.on_retry = std::move(f);
+    else if constexpr (requires { held.on_retry; })
+        held.on_retry = std::move(f);
+    else
+        held = std::move(f);
+    return held;
+}
+template <typename Signature, typename Held>
+[[nodiscard]] std::function<Signature> &
+held_in(Held &held) {
+    if constexpr (requires { held.backoff; })
+        return held.backoff.on_retry;
+    else if constexpr (requires { held.on_retry; })
+        return held.on_retry;
+    else
+        return held;
+}
+
 /// Give `call` the callable once, the client going at the `nth` end inside the call.
-template <Way way, typename Signature, typename Target, typename Call>
+template <Way way, typename Signature, typename Held, typename Target, typename Call>
 void
 give(Target &target, Call const &call, int const nth) {
     using Ret      = typename returned<Signature>::type;
@@ -231,25 +255,25 @@ give(Target &target, Call const &call, int const nth) {
             counted(f);
         }
     } else if constexpr (way == Way::replaced) {
-        call(target, Function{Under{}});
-        Function next{[](auto &&...) -> Ret {
+        call(target, holding<Held>(Function{Under{}}));
+        Held next = holding<Held>(Function{[](auto &&...) -> Ret {
             if constexpr (!std::is_void_v<Ret>)
                 return Ret{};
-        }};
+        }});
         counted(std::move(next));
     } else {
-        Function f{Under{}};
+        Held f = holding<Held>(Function{Under{}});
         if constexpr (way == Way::temporary)
             counted(std::move(f));
         else {
-            ends.given = &f.template target<Under>()->tail;
+            ends.given = &held_in<Signature>(f).template target<Under>()->tail;
             counted(f);
         }
     }
 }
 
 /// One client, one call; whether an `nth` end fell inside it.
-template <typename C, Way way, Where where, typename Signature, typename Call>
+template <typename C, Way way, Where where, typename Signature, typename Held, typename Call>
 [[nodiscard]] bool
 ends_inside(Call const &call, int const nth) {
     Place<C> place;
@@ -261,7 +285,7 @@ ends_inside(Call const &call, int const nth) {
     if constexpr (where == Where::handshake) {
         bool ran = false;
         client.set_handshake([&](typename C::handshake_client &handle) -> qb::io::async::task<bool> {
-            give<way, Signature>(handle, call, nth);
+            give<way, Signature, Held>(handle, call, nth);
             ran = true;
             co_return true;
         });
@@ -275,7 +299,7 @@ ends_inside(Call const &call, int const nth) {
             client.connect([&up](bool ok) { up = ok; }, there());
             EXPECT_TRUE(run_until([&] { return up; }));
         }
-        give<way, Signature>(client, call, nth);
+        give<way, Signature, Held>(client, call, nth);
     }
     if (ends.gone) {
         EXPECT_EQ(ends.told, 0) << "a callable whose client went with it is dropped, uncalled";
@@ -286,11 +310,11 @@ ends_inside(Call const &call, int const nth) {
 }
 
 /// The ends inside one call given its callable one way: the client goes at each in turn.
-template <typename C, Way way, Where where, typename Signature, typename Call>
+template <typename C, Way way, Where where, typename Signature, typename Held, typename Call>
 [[nodiscard]] int
 each_end(Call const &call) {
     int nth = 1;
-    while (nth < 50 && ends_inside<C, way, where, Signature>(call, nth))
+    while (nth < 50 && ends_inside<C, way, where, Signature, Held>(call, nth))
         ++nth;
     EXPECT_LT(nth, 50);
     return nth - 1;
@@ -307,7 +331,10 @@ struct Ways {};
 /// A call that takes any callable.
 using Any = Ways<Way::temporary, Way::named, Way::closure, Way::named_closure>;
 /// A setter that takes a `std::function` by value: moved in, it would end in the caller.
-using Setter = Ways<Way::named, Way::replaced>;
+using Setter  = Ways<Way::named, Way::replaced>;
+using ByValue = Ways<Way::named>;
+/// A setter that is given nothing: what it replaces ends.
+using None = Ways<Way::replaced>;
 /// A setter that takes it by rvalue reference.
 using Sink = Ways<Way::temporary, Way::replaced>;
 
@@ -318,15 +345,54 @@ add(std::vector<Case> &cases, std::string const &name, Ways<ways...>, Run) {
     (cases.push_back({name + "_" + names[static_cast<int>(ways)], ways, [] { return Run{}.template operator()<ways>(); }}), ...);
 }
 
-/// `c` is given `cb` in the last argument: on a client that is idle, then on one that is ready.
-#define GIVEN(CLIENT, SIGNATURE, ...)                                                                                      \
-    []<Way way>() {                                                                                                        \
-        const auto call = [](auto &c, auto &&cb) {                                                                         \
-            static_cast<void>(__VA_ARGS__);                                                                                \
-        };                                                                                                                 \
-        return each_end<CLIENT, way, Where::idle, SIGNATURE>(call) + each_end<CLIENT, way, Where::ready, SIGNATURE>(call); \
+/// `c` is given `cb` in the last argument, held as a HELD: on a client that is idle, then on one that is ready.
+#define GIVEN_AS(CLIENT, SIGNATURE, HELD, ...)                                                                                         \
+    []<Way way>() {                                                                                                                    \
+        const auto call = [](auto &c, auto &&cb) {                                                                                     \
+            static_cast<void>(__VA_ARGS__);                                                                                            \
+        };                                                                                                                             \
+        return each_end<CLIENT, way, Where::idle, SIGNATURE, HELD>(call) + each_end<CLIENT, way, Where::ready, SIGNATURE, HELD>(call); \
+    }
+#define GIVEN(CLIENT, SIGNATURE, ...) GIVEN_AS(CLIENT, SIGNATURE, std::function<SIGNATURE>, __VA_ARGS__)
+#define WITH_POLICY(POLICY, ...) GIVEN_AS(Client, void(int, qb::duration), POLICY, __VA_ARGS__)
+/// `c` is the handle a handshake's hook is given.
+#define IN_HANDSHAKE(CLIENT, SIGNATURE, ...)                                                 \
+    []<Way way>() {                                                                          \
+        return each_end<CLIENT, way, Where::handshake, SIGNATURE, std::function<SIGNATURE>>( \
+            [](auto &c, auto &&cb) { static_cast<void>(__VA_ARGS__); });                     \
     }
 #define CB std::forward<decltype(cb)>(cb)
+
+using Pairs  = std::vector<std::pair<std::string, std::string>>;
+using Fields = qb::redis::scan<qb::unordered_map<std::string, std::string>>;
+using Scores = qb::redis::scan<qb::unordered_map<std::string, double>>;
+using Hook   = qb::io::async::task<bool>;
+
+[[nodiscard]] inline qb::redis::oneway_batch
+one_command() {
+    qb::redis::oneway_batch batch;
+    EXPECT_FALSE(batch.add("SET", "k", "v").has_value());
+    return batch;
+}
+/// A resolver that knows no node.
+inline Client *
+nowhere(std::string const &, std::uint16_t) {
+    return nullptr;
+}
+[[nodiscard]] inline Client &
+in_multi(Client &client) {
+    client.multi([](qb::redis::Reply<qb::redis::status> &&) {});
+    return client;
+}
+inline void
+run_to_its_end(qb::io::async::task<bool> task) {
+    auto done = std::make_shared<bool>(false);
+    qb::io::async::coro_scheduler().spawn([](qb::io::async::task<bool> task, std::shared_ptr<bool> done) -> qb::io::async::task<void> {
+        static_cast<void>(co_await std::move(task));
+        *done = true;
+    }(std::move(task), done));
+    EXPECT_TRUE(run_until([&] { return *done; }));
+}
 
 [[nodiscard]] std::vector<Case>
 cases() {
@@ -338,6 +404,74 @@ cases() {
     add(all, "OnConnected", Setter{}, GIVEN(Client, void(), c.on_connected(CB)));
     add(all, "OnDisconnected", Setter{}, GIVEN(Client, void(qb::io::down_reason), c.on_disconnected(CB)));
     add(all, "OnDown", Setter{}, GIVEN(Client, void(qb::io::down_reason), c.on_down(CB)));
+
+    // The client's commands.
+    add(all, "Command", Any{}, GIVEN(Client, Told<std::string>, c.template command<std::string>(CB, std::string("PING"))));
+    add(all, "Get", Any{}, GIVEN(Client, Told<std::optional<std::string>>, c.get(CB, "k")));
+    add(all, "Monitor", Any{}, GIVEN(Client, Told<std::string>, c.monitor(CB)));
+    add(all, "SendOneway", Any{}, GIVEN(Client, Told<qb::redis::oneway_result>, c.send_oneway(one_command(), CB)));
+    add(all, "Pipeline", Any{},
+        GIVEN(Client, Told<std::string>, qb::redis::tcp::pipeline{c}.template command<std::string>(CB, std::string("PING"))));
+    add(all, "Reset", Any{}, GIVEN(Client, Told<qb::redis::status>, c.reset(CB)));
+    add(all, "Multi", Any{}, GIVEN(Client, Told<qb::redis::status>, c.multi(CB)));
+    add(all, "Exec", Any{}, GIVEN(Client, Told<std::vector<std::string>>, c.template exec<std::string>(CB)));
+    add(all, "Discard", Any{}, GIVEN(Client, Told<qb::redis::status>, c.discard(CB)));
+    add(all, "ConfigGet", Any{}, GIVEN(Client, Told<Pairs>, c.config_get(CB, "maxmemory")));
+    add(all, "MemoryUsage", Any{}, GIVEN(Client, Told<long long>, c.memory_usage(CB, "k")));
+    add(all, "LpopSeveral", Any{}, GIVEN(Client, Told<std::vector<std::string>>, c.lpop(CB, "k", 2)));
+    add(all, "RpopSeveral", Any{}, GIVEN(Client, Told<std::vector<std::string>>, c.rpop(CB, "k", 2)));
+    add(all, "Scan", Any{}, GIVEN(Client, Told<qb::redis::scan<>>, c.scan(CB, "k*")));
+    add(all, "Hscan", Any{}, GIVEN(Client, Told<Fields>, c.hscan(CB, "k")));
+    add(all, "Sscan", Any{}, GIVEN(Client, Told<qb::redis::scan<>>, c.sscan(CB, "k")));
+    add(all, "Zscan", Any{}, GIVEN(Client, Told<Scores>, c.zscan(CB, "k")));
+    add(all, "HvalsOfSeveral", Any{}, GIVEN(Client, Told<std::vector<std::string>>, c.hvals(CB, std::vector<std::string>{"a", "b"})));
+
+    // Its connection.
+    add(all, "Connect", Any{}, GIVEN(Client, void(bool), c.connect(CB, there())));
+    add(all, "ConnectTimeout", Any{}, GIVEN(Client, void(bool), c.connect(CB, 3s)));
+    add(all, "ConnectWithRetry", ByValue{}, WITH_POLICY(RetryPolicy, run_to_its_end(c.connect_with_retry(CB))));
+    add(all, "ConnectWithRetryTo", ByValue{}, WITH_POLICY(RetryPolicy, run_to_its_end(c.connect_with_retry(there(), CB))));
+    add(all, "EnableAutoReconnect", Setter{}, WITH_POLICY(RetryPolicy, c.enable_auto_reconnect(CB)));
+    add(all, "DisableAutoReconnect", None{}, WITH_POLICY(RetryPolicy, ends.left ? c.disable_auto_reconnect() : c.enable_auto_reconnect(CB)));
+
+    // Its setters, an empty function included.
+    add(all, "SetHandshake", Setter{}, GIVEN(Client, Hook(Client::handshake_client &), c.set_handshake(CB)));
+    add(all, "OnCommandComplete", Setter{}, GIVEN(Client, void(qb::redis::command_info const &), c.on_command_complete(CB)));
+    add(all, "NoHandshake", None{}, GIVEN(Client, Hook(Client::handshake_client &), ends.left ? c.set_handshake({}) : c.set_handshake(CB)));
+    add(all, "NoCommandComplete", None{},
+        GIVEN(Client, void(qb::redis::command_info const &), ends.left ? c.on_command_complete({}) : c.on_command_complete(CB)));
+
+    // Its views, and what they carry.
+    add(all, "Retrying", ByValue{}, WITH_POLICY(qb::redis::command_retry, c.retrying(CB)));
+    add(all, "RetryingGet", Any{}, GIVEN(Client, Told<std::optional<std::string>>, c.retrying().get(CB, "k")));
+    add(all, "RetryingAppend", Any{}, GIVEN(Client, Told<long long>, c.retrying().append(CB, "k", "v"))); // not retried: passed on
+    add(all, "RetryingRole", Any{}, GIVEN(Client, Told<qb::json>, c.retrying().role(CB)));
+    add(all, "FollowingRedirects", ByValue{}, GIVEN(Client, Client * (std::string const &, std::uint16_t), c.following_redirects(CB)));
+    add(all, "RedirectedAppend", Any{}, GIVEN(Client, Told<long long>, c.following_redirects(nowhere).append(CB, "k", "v")));
+    add(all, "RedirectedInMulti", Any{}, GIVEN(Client, Told<long long>, in_multi(c).following_redirects(nowhere).append(CB, "k", "v")));
+    add(all, "RedirectedConfigGet", Any{}, GIVEN(Client, Told<Pairs>, c.following_redirects(nowhere).config_get(CB, "maxmemory")));
+
+    // The handle of a handshake.
+    add(all, "InHandshakeCommand", Any{}, IN_HANDSHAKE(Client, Told<std::string>, c.template command<std::string>(CB, std::string("PING"))));
+    add(all, "InHandshakeGet", Any{}, IN_HANDSHAKE(Client, Told<std::optional<std::string>>, c.get(CB, "k")));
+    add(all, "InHandshakeRole", Any{}, IN_HANDSHAKE(Client, Told<qb::json>, c.role(CB)));
+    add(all, "InHandshakeConsumerPing", Any{}, IN_HANDSHAKE(CbConsumer, Told<std::string>, c.ping(CB)));
+    add(all, "InHandshakeSubscribe", Any{}, IN_HANDSHAKE(CbConsumer, Told<qb::redis::subscription>, c.subscribe(CB, "k")));
+
+    // The consumers.
+    add(all, "ConsumerConnect", Any{}, GIVEN(CoConsumer, void(bool), c.connect(CB, there())));
+    add(all, "ConsumerPing", Any{}, GIVEN(CoConsumer, Told<std::string>, c.ping(CB)));
+    add(all, "Subscribe", Any{}, GIVEN(CbConsumer, Told<qb::redis::subscription>, c.subscribe(CB, "k")));
+    add(all, "Psubscribe", Any{}, GIVEN(CoConsumer, Told<qb::redis::subscription>, c.psubscribe(CB, "k*")));
+    add(all, "Unsubscribe", Any{}, GIVEN(CbConsumer, Told<qb::redis::subscription>, c.unsubscribe(CB)));
+    add(all, "OnMessage", Sink{}, GIVEN(CbConsumer, void(qb::redis::message &&), c.on_message(CB)));
+    add(all, "OnError", Sink{}, GIVEN(CbConsumer, void(qb::redis::error &&), c.on_error(CB)));
+    add(all, "OnGap", Setter{}, GIVEN(CbConsumer, void(qb::io::gap_info const &), c.on_gap(CB)));
+    add(all, "OnMessageDropped", Setter{}, GIVEN(CoConsumer, void(qb::redis::message &&), c.on_message_dropped(CB)));
+    add(all, "NoMessage", None{}, GIVEN(CbConsumer, void(qb::redis::message &&), ends.left ? c.on_message({}) : c.on_message(CB)));
+    add(all, "NoGap", None{}, GIVEN(CbConsumer, void(qb::io::gap_info const &), ends.left ? c.on_gap({}) : c.on_gap(CB)));
+    add(all, "NoMessageDropped", None{},
+        GIVEN(CoConsumer, void(qb::redis::message &&), ends.left ? c.on_message_dropped({}) : c.on_message_dropped(CB)));
     return all;
 }
 
@@ -365,5 +499,103 @@ TEST_P(CallbackEndsInTheCall, NothingOfTheClientIsReadOrWrittenAfter) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Calls, CallbackEndsInTheCall, ::testing::ValuesIn(cases()), [](auto const &info) { return info.param.name; });
+
+// A handshake hook runs from a copy of its own. One that takes itself off its client leaves that copy the last to hold what
+// it owns: the copy ends once nothing of the client is left to read.
+template <typename C>
+class AHandshakeHookThatRemovesItself : public ::testing::Test {};
+using ClientAndConsumer = ::testing::Types<Client, CbConsumer>;
+TYPED_TEST_SUITE(AHandshakeHookThatRemovesItself, ClientAndConsumer);
+
+TYPED_TEST(AHandshakeHookThatRemovesItself, EndsWithItsClientOnceNothingIsLeftToRead) {
+    qb::io::async::init();
+    server = std::make_unique<Server>();
+    Place<TypeParam> place;
+    bool             gone = false;
+    {
+        const std::shared_ptr<void> owner{static_cast<void *>(&place), [&](void *) {
+                                              place.end();
+                                              gone = true;
+                                          }};
+        TypeParam                  &client = place.client();
+        client.set_handshake([owner, &client](typename TypeParam::handshake_client &) -> Hook {
+            client.set_handshake({});
+            co_return true;
+        });
+        client.connect([](bool) {}, there());
+    }
+    EXPECT_FALSE(gone) << "the client's hook owns it";
+    EXPECT_TRUE(run_until([&] { return gone; }));
+    for (int pass = 0; pass < 5; ++pass)
+        qb::io::async::run(EVRUN_NOWAIT);
+    EXPECT_TRUE(place.untouched_since());
+    server.reset();
+}
+
+// A hook runs from a share of its own: one that takes itself off its client keeps what it holds until it returns.
+class AHookThatTakesItselfOff : public ::testing::Test {
+protected:
+    int  _told = 0;
+    long _held = 0; ///< the owners of what the hook holds, read by the hook after it was taken off
+
+    void
+    SetUp() override {
+        qb::io::async::init();
+        server = std::make_unique<Server>();
+    }
+    void
+    TearDown() override {
+        server.reset();
+    }
+    template <typename Off>
+    [[nodiscard]] auto
+    hook(Off off) {
+        return [this, off, kept = std::make_shared<int>(0)](auto &&...) {
+            off();
+            ++_told;
+            _held = kept.use_count();
+        };
+    }
+    void
+    connected(auto &client) {
+        bool up = false;
+        client.connect([&up](bool ok) { up = ok; }, there());
+        EXPECT_TRUE(run_until([&] { return up; }));
+        server->accept();
+    }
+    void
+    told_once() {
+        EXPECT_TRUE(run_until([&] { return _told > 0; }));
+        EXPECT_EQ(_told, 1);
+        EXPECT_EQ(_held, 1);
+    }
+};
+
+TEST_F(AHookThatTakesItselfOff, OnCommandComplete) {
+    Client client{there()};
+    client.on_command_complete(hook([&client] { client.on_command_complete({}); }));
+    client.get([](auto &&) {}, "never connected");
+    told_once();
+}
+
+TEST_F(AHookThatTakesItselfOff, OnGap) {
+    CbConsumer consumer{there()};
+    connected(consumer);
+    consumer.on_gap(hook([&consumer] { consumer.on_gap({}); }));
+    server->peers.clear();
+    EXPECT_TRUE(run_until([&] { return !consumer.is_connected(); }));
+    connected(consumer);
+    told_once();
+}
+
+TEST_F(AHookThatTakesItselfOff, OnMessageDropped) {
+    CoConsumer consumer{there(), 1};
+    connected(consumer);
+    consumer.on_message_dropped(hook([&consumer] { consumer.on_message_dropped({}); }));
+    const std::string message = "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$1\r\nm\r\n";
+    const std::string three   = message + message + message;
+    EXPECT_EQ(server->peers.front().write(three.data(), three.size()), static_cast<int>(three.size()));
+    told_once();
+}
 
 } // namespace callback_ends_in_the_call_test

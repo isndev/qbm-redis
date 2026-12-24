@@ -283,6 +283,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   client that runs it, also inside `disconnect()`, which read the client again behind them. What the client had left to
   tell is discarded with it. The callback of a reply and a consumer's `on_message` still may not: the read below them is
   the client's own. They hand the client to the loop (`qb::io::async::defer`). The same suite holds it.
+- **A callback may own the last reference to its client and end inside the call it is given to (Huly QB-1284).** A call
+  moves its callback to where it is kept, and the one it was moved from may end there: a temporary, or the small target
+  of a `std::function` whose library ends it as it moves it, as Microsoft's does. A setter ends the callable it replaces.
+  When that end destroyed the client, the call went on with it. Every call that takes a callback -- the commands, the
+  subscriptions, `connect()`, `connect_with_retry()`, `retrying()`, `following_redirects()`, a handshake's handle, the
+  setters of a hook, a sink or a policy -- now touches nothing of the client once it is gone, and the callback is dropped
+  uncalled. A hook that takes itself off its client while it runs keeps what it holds until it returns.
+  `qbm-redis-test-system-callback-ends-in-the-call` holds each call, given its callback in each way.
 - **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
   consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
   every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler

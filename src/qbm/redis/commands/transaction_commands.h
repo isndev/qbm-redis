@@ -105,25 +105,27 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
     multi(Func &&func) {
-        multi_sent_       = true;
-        const auto epoch  = ++multi_epoch_;
-        const auto closes = close_epoch_;
-        return derived().template command<status>(
-            [this, epoch, closes, func = std::forward<Func>(func)](auto &&reply) mutable {
-                // Only a SUCCESSFUL MULTI opens a transaction. A failed MULTI must NOT
-                // clear the hint: the dominant failure mode is a *nested* MULTI ("ERR
-                // MULTI calls can not be nested"), which Redis rejects while leaving the
-                // already-open transaction intact (the queue survives and EXEC still
-                // runs it). Clobbering in_multi_ to false here would desync the hint
-                // from the server, falsely reporting the connection as out of MULTI.
-                if (reply.ok()) {
-                    if (closes == close_epoch_) // an EXEC, a DISCARD or a RESET submitted since closed it
-                        in_multi_ = true;
-                } else if (epoch == multi_epoch_ && !nested_multi_error_(reply.error()))
-                    multi_sent_ = false; // refused, failed or never sent: no transaction was opened
-                std::move(func)(std::forward<decltype(reply)>(reply));
-            },
-            detail::verb<"MULTI">);
+        multi_sent_                            = true;
+        const auto                      epoch  = ++multi_epoch_;
+        const auto                      closes = close_epoch_;
+        const detail::client_life<Func> life{derived()};
+        auto                            answer = [this, epoch, closes, func = std::forward<Func>(func)](auto &&reply) mutable {
+            // Only a SUCCESSFUL MULTI opens a transaction. A failed MULTI must NOT
+            // clear the hint: the dominant failure mode is a *nested* MULTI ("ERR
+            // MULTI calls can not be nested"), which Redis rejects while leaving the
+            // already-open transaction intact (the queue survives and EXEC still
+            // runs it). Clobbering in_multi_ to false here would desync the hint
+            // from the server, falsely reporting the connection as out of MULTI.
+            if (reply.ok()) {
+                if (closes == close_epoch_) // an EXEC, a DISCARD or a RESET submitted since closed it
+                    in_multi_ = true;
+            } else if (epoch == multi_epoch_ && !nested_multi_error_(reply.error()))
+                multi_sent_ = false; // refused, failed or never sent: no transaction was opened
+            std::move(func)(std::forward<decltype(reply)>(reply));
+        };
+        if (!life) [[unlikely]]
+            return derived();
+        return derived().template command<status>(std::move(answer), detail::verb<"MULTI">);
     }
 
     /**
@@ -158,12 +160,14 @@ public:
         multi_sent_ = false;
         ++multi_epoch_;
         ++close_epoch_;
-        return derived().template command<std::vector<Result>>(
-            [this, func = std::forward<Func>(func)](auto &&reply) mutable {
-                in_multi_ = false;
-                std::move(func)(std::forward<decltype(reply)>(reply));
-            },
-            detail::verb<"EXEC">);
+        const detail::client_life<Func> life{derived()};
+        auto                            answer = [this, func = std::forward<Func>(func)](auto &&reply) mutable {
+            in_multi_ = false;
+            std::move(func)(std::forward<decltype(reply)>(reply));
+        };
+        if (!life) [[unlikely]]
+            return derived();
+        return derived().template command<std::vector<Result>>(std::move(answer), detail::verb<"EXEC">);
     }
 
     /**
@@ -194,12 +198,14 @@ public:
         multi_sent_ = false;
         ++multi_epoch_;
         ++close_epoch_;
-        return derived().template command<status>(
-            [this, func = std::forward<Func>(func)](auto &&reply) mutable {
-                in_multi_ = false;
-                std::move(func)(std::forward<decltype(reply)>(reply));
-            },
-            detail::verb<"DISCARD">);
+        const detail::client_life<Func> life{derived()};
+        auto                            answer = [this, func = std::forward<Func>(func)](auto &&reply) mutable {
+            in_multi_ = false;
+            std::move(func)(std::forward<decltype(reply)>(reply));
+        };
+        if (!life) [[unlikely]]
+            return derived();
+        return derived().template command<status>(std::move(answer), detail::verb<"DISCARD">);
     }
 
     /**

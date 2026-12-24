@@ -376,19 +376,21 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::pair<std::string, std::string>>> &&>, Derived &>
     config_get(Func &&func, const std::string &parameter) {
-        return derived().template command<std::vector<std::string>>(
-            [f = std::forward<Func>(func)](auto &&reply) mutable {
-                Reply<std::vector<std::pair<std::string, std::string>>> r{reply.ok(), {}, std::move(reply.raw()), std::move(reply.error())};
-                if (reply.ok()) {
-                    for (size_t i = 0; i < reply.result().size(); i += 2) {
-                        if (i + 1 < reply.result().size()) {
-                            r.result().emplace_back(reply.result()[i], reply.result()[i + 1]);
-                        }
+        const detail::client_life<Func> life{derived()};
+        auto                            answer = [f = std::forward<Func>(func)](auto &&reply) mutable {
+            Reply<std::vector<std::pair<std::string, std::string>>> r{reply.ok(), {}, std::move(reply.raw()), std::move(reply.error())};
+            if (reply.ok()) {
+                for (size_t i = 0; i < reply.result().size(); i += 2) {
+                    if (i + 1 < reply.result().size()) {
+                        r.result().emplace_back(reply.result()[i], reply.result()[i + 1]);
                     }
                 }
-                f(std::move(r));
-            },
-            detail::verb<"CONFIG">, "GET", parameter);
+            }
+            f(std::move(r));
+        };
+        if (!life) [[unlikely]]
+            return derived();
+        return derived().template command<std::vector<std::string>>(std::move(answer), detail::verb<"CONFIG">, "GET", parameter);
     }
 
     /**
@@ -837,8 +839,11 @@ public:
         if (samples > 0)
             args = {"SAMPLES", std::to_string(samples)};
         // A missing key answers nil: zero bytes, not a decode failure (Huly QB-655).
-        return derived().template command<std::optional<long long>>(nil_as_default<long long>(std::forward<Func>(func)), detail::verb<"MEMORY">,
-                                                                    "USAGE", key, args);
+        const detail::client_life<Func> life{derived()};
+        auto                            answer = nil_as_default<long long>(std::forward<Func>(func));
+        if (!life) [[unlikely]]
+            return derived();
+        return derived().template command<std::optional<long long>>(std::move(answer), detail::verb<"MEMORY">, "USAGE", key, args);
     }
 
     // =============== Role Commands ===============

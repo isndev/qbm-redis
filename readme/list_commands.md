@@ -14,7 +14,7 @@ minimal `co_await` and callback snippet.
 ## Summary
 
 The list commands are defined by the `qb::redis::list_commands<Derived>` CRTP mixin (`list_commands.h:37`), which
-`qb::redis::tcp::client` inherits along with every other command group (`redis.h:2155`, `redis.h:5286`). You call these
+`qb::redis::tcp::client` inherits along with every other command group (`redis.h:2173`, `redis.h:5338`). You call these
 methods directly on a connected client. Each command exists in two forms that share one method name: a **coroutine**
 form you `co_await` to get a `qb::redis::Reply<T>`, and a **callback** form that takes the handler as its first argument
 and returns the client for chaining. The dispatch and the `Reply<T>` decoding contract are covered
@@ -26,8 +26,8 @@ property of this client.
 
 One time-related note for this group: blocking commands take a `timeout` in **seconds**, which is the native Redis
 protocol unit. Every blocking command has a raw `long long` (seconds) form; only `blpop` and `brpop` add a
-`std::chrono::seconds` overload that forwards `.count()` (`list_commands.h:361-363`, `:414-416`). `blmpop`, `blmove` and
-`brpoplpush` take `long long` seconds only (`list_commands.h:731,775,812`) — this module declares no chrono overload for
+`std::chrono::seconds` overload that forwards `.count()` (`list_commands.h:367-369`, `:420-422`). `blmpop`, `blmove` and
+`brpoplpush` take `long long` seconds only (`list_commands.h:737,781,818`) — this module declares no chrono overload for
 them. These are protocol seconds, **not** `qb::duration`; do not substitute qb time types here.
 
 ## Concepts
@@ -185,7 +185,7 @@ template <typename Func> Derived &lpop(Func &&, const std::string &key, long lon
 template <typename Func> Derived &rpop(Func &&, const std::string &key, long long count);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:249,305,221,277,263,319,237,293 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:252,311,221,280,266,325,237,296 -->
 
 ```cpp
 auto one = co_await redis.lpop("queue");
@@ -210,7 +210,7 @@ auto lindex(const std::string &key, long long index);               // -> Reply<
 template <typename Func> Derived &lindex(Func &&, const std::string &key, long long index);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:442,457 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:448,463 -->
 
 ```cpp
 auto r = co_await redis.lindex("queue", -1);
@@ -231,7 +231,7 @@ template <typename Func> Derived &linsert(Func &&, const std::string &key, Inser
                                           const std::string &pivot, const std::string &val);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:471,488 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:477,494 -->
 
 ```cpp
 auto r = co_await redis.linsert("queue", qb::redis::InsertPosition::BEFORE, "job2", "job1.5");
@@ -249,7 +249,7 @@ auto lset(const std::string &key, long long index, const std::string &val);   //
 template <typename Func> Derived &lset(Func &&, const std::string &key, long long index, const std::string &val);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:561,577 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:567,583 -->
 
 ```cpp
 auto r = co_await redis.lset("queue", 0, "rewritten");
@@ -271,7 +271,7 @@ auto lrem(const std::string &key, long long count, const std::string &val);   //
 template <typename Func> Derived &lrem(Func &&, const std::string &key, long long count, const std::string &val);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:531,548 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:537,554 -->
 
 ```cpp
 auto r = co_await redis.lrem("queue", 0, "done");
@@ -292,7 +292,7 @@ auto lrange(const std::string &key, long long start, long long stop);   // -> Re
 template <typename Func> Derived &lrange(Func &&, const std::string &key, long long start, long long stop);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:501,517 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:507,523 -->
 
 ```cpp
 auto all = co_await redis.lrange("queue", 0, -1);
@@ -311,7 +311,7 @@ auto ltrim(const std::string &key, long long start, long long stop);   // -> Rep
 template <typename Func> Derived &ltrim(Func &&, const std::string &key, long long start, long long stop);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:590,606 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:596,612 -->
 
 ```cpp
 // Keep only the newest 100 entries
@@ -334,7 +334,7 @@ template <typename Func> Derived &lmove(Func &&, const std::string &source, cons
                                         ListPosition wherefrom, ListPosition whereto);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:652,671 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:658,677 -->
 
 ```cpp
 using qb::redis::ListPosition;
@@ -353,7 +353,7 @@ auto rpoplpush(const std::string &source, const std::string &destination);   // 
 template <typename Func> Derived &rpoplpush(Func &&, const std::string &source, const std::string &destination);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:621,637 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:627,643 -->
 
 ```cpp
 auto moved = co_await redis.rpoplpush("pending", "processing");
@@ -373,7 +373,7 @@ template <typename Func> Derived &lmpop(Func &&, const std::vector<std::string> 
                                         ListPosition position, long long count = 1);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:687,705 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:693,711 -->
 
 ```cpp
 auto r = co_await redis.lmpop({"q1", "q2"}, qb::redis::ListPosition::LEFT, 2);
@@ -384,7 +384,7 @@ if (r.result().has_value()) {
 ```
 
 > An empty `keys` sends no command, but the callback still fires — with `ok() == false` and a reason in
-`error()` (`list_commands.h:707`). It used to return unfired; on the coroutine form that parked the awaiter
+`error()` (`list_commands.h:713`). It used to return unfired; on the coroutine form that parked the awaiter
 forever. Branch on `ok()`, not on whether your callback ran.
 
 ## Positional search
@@ -392,13 +392,13 @@ forever. Branch on `ok()`, not on whether your callback ran.
 ### `lpos`
 
 `LPOS key element [RANK rank] [COUNT count] [MAXLEN maxlen]` — find the index/indices of `element`. There is a single
-overload that always returns a vector of positions (`list_commands.h:882-883` always sends `COUNT`, defaulting to `0` = all
+overload that always returns a vector of positions (`list_commands.h:888-889` always sends `COUNT`, defaulting to `0` = all
 matches when `count` is `std::nullopt`); for a single-position lookup, read `result().front()` after checking the vector
 is non-empty.
 
 The optional arguments are, in order, `rank`, `count`, then `maxlen`, matching the wire order `[RANK] [COUNT] [MAXLEN]`
 shown above. `COUNT` is always emitted (defaulting to `0` = all matches when `count` is `std::nullopt`); `RANK` and
-`MAXLEN` are emitted only when supplied (`list_commands.h:878-881`, `:884-887`).
+`MAXLEN` are emitted only when supplied (`list_commands.h:884-887`, `:890-893`).
 
 ```cpp
 // Coroutine
@@ -413,7 +413,7 @@ template <typename Func> Derived &lpos(Func &&, const std::string &key, const st
                                        std::optional<long long> maxlen = std::nullopt);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:846,866 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:852,872 -->
 
 ```cpp
 auto r = co_await redis.lpos("queue", "job2");
@@ -425,13 +425,13 @@ auto all = co_await redis.lpos("queue", "job2", std::nullopt, 0, 1000);
 ```
 
 > Like `lmpop`, an empty `key` or `element` sends no command and resolves with `ok() == false`
-> (`list_commands.h:872`) — the callback and the awaiter both run.
+> (`list_commands.h:878`) — the callback and the awaiter both run.
 
 ## Blocking operations
 
 Blocking commands park the *connection* until an element is available or the timeout elapses. The `timeout` is in
 **seconds** as a `long long`, with a `0` value meaning block indefinitely; `blpop` and `brpop` also offer a
-`std::chrono::seconds` overload that forwards `.count()` (`list_commands.h:361-363`, `:414-416`) — `blmpop`, `blmove`
+`std::chrono::seconds` overload that forwards `.count()` (`list_commands.h:367-369`, `:420-422`) — `blmpop`, `blmove`
 and `brpoplpush` do not. These are native Redis protocol seconds, not `qb::duration` —
 see [Connection](./connection.md) for how the framework's own connect/command timeouts (which *are* `qb::duration`)
 differ. Use the coroutine form so a blocked command suspends the actor's coroutine rather than stalling the event loop.
@@ -455,7 +455,7 @@ template <typename Func> Derived &blpop(Func &&, const std::vector<std::string> 
 template <typename Func> Derived &blpop(Func &&, const std::vector<std::string> &keys, const std::chrono::seconds &timeout);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:333,386,361,414,348,401,374,428 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:339,392,367,420,354,407,380,434 -->
 
 ```cpp
 auto r = co_await redis.blpop({"high", "low"}, 5s);   // 5-second block
@@ -483,7 +483,7 @@ template <typename Func> Derived &blmove(Func &&, const std::string &source, con
                                          ListPosition wherefrom, ListPosition whereto, long long timeout);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:775,795 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:781,801 -->
 
 ```cpp
 using qb::redis::ListPosition;
@@ -505,19 +505,19 @@ template <typename Func> Derived &blmpop(Func &&, const std::vector<std::string>
                                          ListPosition position, long long timeout, long long count = 1);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:731,750 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:737,756 -->
 
 ```cpp
 auto r = co_await redis.blmpop({"q1", "q2"}, qb::redis::ListPosition::LEFT, 5, 2);
 ```
 
 > The `blmpop` callback overload behaves identically on an empty `keys` — no command, but a resolved
-> failed reply; the coroutine form forwards to it (`list_commands.h:733`).
+> failed reply; the coroutine form forwards to it (`list_commands.h:739`).
 
 ### `brpoplpush` (deprecated)
 
 `BRPOPLPUSH source destination timeout` — the blocking variant of `rpoplpush`. **Deprecated in this client** in favor of
-`blmove` (`list_commands.h:808`, `:824`); it remains in the surface for backward compatibility. Prefer `blmove` with
+`blmove` (`list_commands.h:814`, `:830`); it remains in the surface for backward compatibility. Prefer `blmove` with
 `ListPosition::RIGHT, ListPosition::LEFT`.
 
 ```cpp
@@ -529,7 +529,7 @@ template <typename Func> Derived &brpoplpush(Func &&, const std::string &source,
                                              const std::string &destination, long long timeout);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:812,829 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/list_commands.h:818,835 -->
 
 ## Pitfalls
 
@@ -541,9 +541,9 @@ template <typename Func> Derived &brpoplpush(Func &&, const std::string &source,
   timeouts are a separate, `qb::duration`-typed concern documented in [Connection](./connection.md).
 - **No callback silently no-ops.** `lmpop`, `blmpop` and `lpos` used to return unfired on an empty required
   argument — a hang on the coroutine form. They now send no command and resolve with `ok() == false`
-  (`list_commands.h:707`, `:752`, `:872`), like every other guard in this module.
+  (`list_commands.h:713`, `:758`, `:878`), like every other guard in this module.
 - **`lpos` has no scalar overload.** It always returns `std::vector<long long>` because it always sends `COUNT` on the
-  wire (`list_commands.h:882-883`). For a single position, read `result().front()` after checking the vector is non-empty.
+  wire (`list_commands.h:888-889`). For a single position, read `result().front()` after checking the vector is non-empty.
 - **`brpoplpush` is deprecated.** New code should use `blmove`.
 - **Blocking commands occupy the connection.** A pending `blpop`/`brpop`/`blmove`/`blmpop` ties up the client until it
   resolves; use a dedicated client for long-lived blocking reads rather than sharing one with latency-sensitive traffic.
