@@ -807,14 +807,16 @@ protected:
 
     static constexpr bool has_command_timeout = std::is_same_v<C, Client>; // a consumer has none
 
-    /// A callback of the client: the one the case is about destroys it, inside itself.
+    /// A callback of the client: the one the case is about destroys it, inside itself, then reads what it carries: the
+    /// client's own callbacks go with it, and the one that runs must not.
     auto
     tells(Told_by who) {
-        return [this, who](auto &&...) {
+        return [this, who, carried = std::string(64, 'c')](auto &&...) {
             if (who != _by)
                 return;
             ++_told;
             _client.reset();
+            EXPECT_EQ(carried, std::string(64, 'c'));
         };
     }
 
