@@ -193,11 +193,9 @@ All notable changes to the qbm-redis module are documented here. The format is b
      compiles when it is given by its name. `std::move(callback)` or `std::ref(callback)` does.
 
   One given by name whose type cannot be copied, or whose class is polymorphic and not `final`, is kept by reference, as in
-  3.3.0. The scanners, multi-key `hvals`, `connect`, `send_oneway`, a retried or a redirected command, `multi`, `exec` and
-  `discard` copied a name already. They now take one that cannot be copied, where they did not compile, and keep one of a
-  polymorphic class by reference, where they copied it: keep it alive until it has been called, or move it. A callback
-  given as a temporary is never copied. Held by `qbm-redis-test-system-named-callbacks`: each way to a callback, 31 of
-  them.
+  3.3.0. The calls that copied a name already do what they did: the scanners, multi-key `hvals`, `connect`, `multi`, `exec`,
+  `discard` and a command that `retrying()` may send again. A callback given as a temporary is never copied. Held by
+  `qbm-redis-test-system-named-callbacks` and `qbm-redis-test-system-copied-callbacks`.
 
 ### Removed
 

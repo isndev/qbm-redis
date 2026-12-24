@@ -1437,12 +1437,12 @@ struct Reply {
 
 namespace detail {
 /**
- * @brief How a call that may run its callback after it has returned keeps it: it owns it.
- * @details A temporary, or `std::move(callback)`, is moved in. A callback given by name is copied, as `std::thread` and
- *          `std::bind` copy theirs: the caller's scope usually ends before the reply. `std::ref(callback)` shares the
- *          caller's object. Two kinds of name are kept by reference: keep the callback alive, or move it. One whose type
- *          cannot be copied; and one whose class is polymorphic and not final, because the object may be of a class derived
- *          from it: the copy would be its base alone, and another operator would answer.
+ * @brief How a call that kept a reference to a callback given by name in 3.3.0 keeps one: it owns it, but for two names.
+ * @details A temporary, or `std::move(callback)`, is moved in. A callback given by name is copied, as `std::thread` copies
+ *          its own: the caller's scope usually ends before the reply. `std::ref(callback)` shares the caller's object. A name
+ *          whose type cannot be copied, or whose class is polymorphic and not final, is kept by reference, as in 3.3.0: keep
+ *          it alive, or move it. The object may be of a class derived from the one named: a copy would be its base alone, and
+ *          another operator would answer. A call that copied a name in 3.3.0, or is new since, keeps `std::decay_t<F>`.
  * @tparam F The callback's type as a forwarding reference deduced it.
  */
 template <typename F>
