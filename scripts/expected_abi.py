@@ -321,12 +321,20 @@ class Definition(NamedTuple):
     names: set[str]   # the symbols it can have: its own, or its instances'
 
 
-def definitions_of(reader: str, tree: Tree, mode: str) -> dict[tuple[str, int], Definition]:
-    """(header, offset) -> the function whose body is written there, from the compiler's syntax tree."""
+# One expansion may write several functions, even overloads with the same spelling location.
+class Site(NamedTuple):
+    header: str
+    offset: int
+    spelling: int
+    ordinal: int
+
+
+def definitions_of(reader: str, tree: Tree, mode: str) -> dict[Site, Definition]:
+    """The function written at each site, from the compiler's syntax tree."""
     said = run([reader, f"-std=c++{mode}", *tree.flags, "-fsyntax-only", "-Xclang", "-ast-dump=json", "-Xclang",
                 "-ast-dump-filter=redis", tree.unit])
     names = {os.path.realpath(h): h for h in tree.headers}
-    found: dict[tuple[str, int], Definition] = {}
+    found: dict[Site, Definition] = {}
     decoder, at, real = json.JSONDecoder(), 0, {}
     classes: dict[str, tuple[str, ...]] = {}  # a class's id -> its path: a member defined out of line names it so
 
@@ -344,7 +352,7 @@ def definitions_of(reader: str, tree: Tree, mode: str) -> dict[tuple[str, int], 
                 now["line"] = value
         return (now["file"], now["line"], where["offset"]) if "offset" in where else out
 
-    def walk(node: dict, path: tuple[str, ...], owner: str) -> None:
+    def walk(node: dict, path: tuple[str, ...], owner: str, ordinal: int = 0) -> None:
         here = place(node.get("loc"))
         for end in ("begin", "end"):
             place(node.get("range", {}).get(end))
@@ -357,7 +365,8 @@ def definitions_of(reader: str, tree: Tree, mode: str) -> dict[tuple[str, int], 
             written = not node.get("isImplicit") and any(c.get("kind") in BODIES for c in inner)
             spelled = owner or "::".join((*classes.get(node.get("parentDeclContextId", ""), path), name))
             if header and written:
-                known = found.setdefault((header, here[2]), Definition(header, here[1], spelled, set()))
+                site = Site(header, here[2], node["loc"].get("spellingLoc", {}).get("offset", -1), ordinal)
+                known = found.setdefault(site, Definition(header, here[1], spelled, set()))
                 if node.get("mangledName"):
                     known.names.add(node["mangledName"])
             for child in inner:
@@ -367,8 +376,20 @@ def definitions_of(reader: str, tree: Tree, mode: str) -> dict[tuple[str, int], 
                     "ClassTemplatePartialSpecializationDecl") and name and not owner:
             path = (*classes.get(node.get("parentDeclContextId", ""), path), name)
             classes[node["id"]] = path
+        # Count sibling declarations at each expansion, starting afresh in each class instance.
+        # The children of a function template include its instances, all at the template's own place.
+        counts: dict[int, int] = {}
         for child in inner:
-            walk(child, path, owner)
+            place_in_expansion = 0
+            if kind == "FunctionTemplateDecl":
+                place_in_expansion = ordinal
+            elif not child.get("isImplicit") and child.get("kind") in FUNCTIONS | {"FunctionTemplateDecl"}:
+                expansion = child.get("loc", {}).get("expansionLoc")
+                if expansion:
+                    offset = expansion["offset"]
+                    place_in_expansion = counts.get(offset, 0)
+                    counts[offset] = place_in_expansion + 1
+            walk(child, path, owner, place_in_expansion)
 
     while at < len(said):
         if said[at].isspace():
@@ -452,7 +473,7 @@ def demangled(names: list[str]) -> list[str]:
 class Reading(NamedTuple):
     """One language mode's object, and what the headers define there."""
     symbols: dict[str, Symbol]
-    definitions: dict[tuple[str, int], Definition]  # with the names its object has
+    definitions: dict[Site, Definition]  # with the names its object has
     bodies: dict[str, list[str]]
     calls: set[str]
 
@@ -655,6 +676,17 @@ CASES: list[tuple[str, str, str]] = [
     (f"inline int f() {{ auto g = [] {{ {TWO} }}; return g(); }}", "", "one name, two bodies"),
     (f"struct Three {{ friend int f(Three) {{ {TWO} }} }};", "", "one name, two bodies"),
     ("consteval int f() { return 3; }", "", NO_CODE),
+    ("#define PAIR inline int f() { return 1; } template<class T> int missing(T) { return __cplusplus; }\nPAIR",
+     "", f"small.h:12: missing: {NO_CODE}"),
+    ("#define PAIR inline int f() { return 1; } template<class T> int f(T) { return 2; }\nPAIR",
+     "", f"small.h:12: f: {NO_CODE}"),
+    ("#define PAIR inline int f() { return 1; } template<class T> int f(T) { return 2; }\nPAIR",
+     "int used() { return qb::redis::parser::f(1); }", ""),
+    # Even the spelling locations coincide when the outer macro uses the same replacement twice.
+    ("#define FN(P) template<class T> int f(P) { return 1; }\n#define PAIR FN(T) FN(T*)\nPAIR",
+     "int used() { return qb::redis::parser::f(1); }", f"small.h:13: f: {NO_CODE}"),
+    ("#define FN(P) template<class T> int f(P) { return 1; }\n#define PAIR FN(T) FN(T*)\nPAIR",
+     "int used() { int n = 1; return qb::redis::parser::f(n) + qb::redis::parser::f(&n); }", ""),
     ("template <class T> int never(T) { return 3; }", "", f"small.h:11: never: {NO_CODE}"),
     ("inline int f() { auto g = [](auto a) { return a; }; (void) g; return 3; }", "", f"f: {NO_CODE}"),
     ("template <class T> requires (sizeof(T) > 1) [[nodiscard]] int never(T) noexcept(false) { return 3; }", "", NO_CODE),
