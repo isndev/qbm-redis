@@ -34,7 +34,8 @@
 #include <objc/runtime.h> // YES and NO, as every Objective-C++ file has them
 #endif
 
-// The spellings are the platforms': a number, an expression, never a name of ours.
+// The spellings are the platforms': a number, an expression, never a name of ours. `FAILED` is a number in talkd.h and takes
+// an argument in winerror.h, so it is only asked whether it is defined still.
 #if !defined(YES)
 #define YES ((signed char) 1)
 #endif
@@ -49,6 +50,10 @@
 #endif
 
 #include <qbm/redis/redis.h>
+
+#if !defined(YES) || !defined(NO) || !defined(DONE) || !defined(FAILED)
+#error "a header of the module takes a macro away from the program that includes it"
+#endif
 
 namespace {
 
@@ -65,7 +70,6 @@ TEST(PlatformMacros, TheHeadersCompileAfterThemAndTheParserAnswers) {
     EXPECT_FALSE(parser.parse().has_value());
 
     EXPECT_NE(static_cast<int>(YES), static_cast<int>(NO));
-    EXPECT_NE(DONE, FAILED);
 }
 
 } // namespace
