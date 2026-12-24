@@ -617,7 +617,7 @@ _redis.on_command_complete([this, metrics = _metrics_id](qb::redis::command_info
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/stats.h:489-503 (command_info), :562-575 (stats), :509-553 (latency_histogram); qbm/redis/src/qbm/redis/redis.h:2950-2993 (set_latency_stats, latency, on_command_complete), qbm/redis/src/qbm/redis/redis.h:1989-2061 (each command counted once, inline at the dispatch; latency and the hook out of line) -->
+<!-- src: qbm/redis/src/qbm/redis/stats.h:489-503 (command_info), :562-576 (stats), :509-553 (latency_histogram); qbm/redis/src/qbm/redis/redis.h:2950-2993 (set_latency_stats, latency, on_command_complete), qbm/redis/src/qbm/redis/redis.h:1989-2061 (each command counted once, inline at the dispatch; latency and the hook out of line) -->
 
 ---
 
