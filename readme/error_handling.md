@@ -362,27 +362,29 @@ streaming `RespParser` never applies it: there the bytes after a value are the n
 
 ### Server-side reply types are a separate, non-throwing surface
 
-<!-- src: qbm/redis/src/qbm/redis/server_reply.h:104-431 -->
+<!-- src: qbm/redis/src/qbm/redis/server_reply.h:106-439 -->
 
 `server_reply.h` defines a parallel, exception-free extraction surface used by server-side handlers and advanced
 decoders. It does not interact with the client `Reply<T>` flow, but it shares the same philosophy:
 
 - `ValueExtractor` wraps a `parser::Value` and returns `std::optional<…>` accessors (`as_string`, `as_integer`,
   `as_double`, `as_bool`, `as_array`, `as_map`, `as_set`) plus `is_null()` / `is_error()` / `get_error_message()`. A
-  type mismatch is `std::nullopt`, never a throw (`server_reply.h:104-261`).
+  type mismatch is `std::nullopt`, never a throw (`server_reply.h:106-263`).
 - The free `extract_*` helpers return `qb::expected<T, std::string>` — a value or an error message, with
-  `unexpected("not a string")`-style diagnostics (`server_reply.h:288-342,488-520`). The compiled Redis functions
+  `unexpected("not a string")`-style diagnostics (`server_reply.h:290-344,496-528`). The compiled Redis functions
   pass values and errors through output references; each caller constructs its own `qb::expected`. This permits a
   C++20 archive with a C++23 consumer, and the reverse. In C++23 `qb::expected` remains an alias of
   `std::expected` when the standard library provides it; in C++20 it uses qb's fallback. Direct calls keep their
   spelling, and an address without a deducing target type uses a specialization such as `&extract_string<>`.
 - `AsyncResult<T>` is a coroutine-friendly result wrapper with `is_ok()` / `has_error()` / `value()` / `error()`
-  (`server_reply.h:357-431`). For `T=std::string`, a string constructor means success; use
+  (`server_reply.h:362-439`). For `T=std::string`, a string constructor means success; use
   `AsyncResult<T>::from_error(std::string)` to construct an error explicitly. The factory is also available on
-  `AsyncResult<void>` and an empty error message still means failure (`server_reply.h:386-389`, `:447-450`).
+  `AsyncResult<void>` and an empty error message still means failure (`server_reply.h:392-395`, `:455-458`).
   Other supported payload types retain their existing string error constructor; the default `void` result succeeds.
-  For `AsyncResult<void>`, check `has_error()` before calling `error()`: the accessor throws
-  `std::bad_optional_access` on a successful result. An empty stored error message remains a failure.
+  `value()` of a failure throws `std::logic_error`. For `AsyncResult<void>`, check `has_error()` before calling
+  `error()`: the accessor throws `std::bad_optional_access` on a successful result. An empty stored error message
+  remains a failure. An `AsyncResult` is one type in C++20 and in C++23, so two files of one program may hand one over,
+  each compiled in its mode; the `extract_*` helpers return `qb::expected`, which is not.
 
 Reach for these when you decode a `reply.raw()` by hand and want an optional/`expected` result instead of the typed
 `parse<T>` path that throws-then-catches.

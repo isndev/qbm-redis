@@ -26,10 +26,12 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <qb/system/container/unordered_map.h>
 #include "parser.h"
@@ -346,38 +348,42 @@ extract_string_map(const parser::Value &input) {
 
 /**
  * @class AsyncResult
- * @brief Coroutine-friendly result wrapper using expected
+ * @brief Coroutine-friendly result wrapper: a value or an error message
  * @tparam T The value type on success
  *
  * For T = std::string, the value constructor always means success; use
- * from_error() to construct a failure. Other supported T retain their string
- * error constructor.
+ * from_error() to construct a failure. Every other T has the string error
+ * constructor.
+ *
+ * A program may hand one from a file compiled as C++20 to a file compiled as
+ * C++23, and the reverse.
  */
 template <typename T>
 class AsyncResult {
-    struct error_tag {};
-    // A private carrier distinguishes errors even when T is unexpected<string>:
-    // the C++20 expected backport otherwise selects its T&& value constructor.
-    struct error_ref {
-        std::string &value;
-
-        operator std::string &&() const noexcept {
-            return std::move(value);
-        }
+    struct failure {
+        std::string message;
     };
+    // Not a qb::expected: that is one type in C++20 and another in C++23, and this class has one name in both.
+    std::variant<T, failure> _result;
 
-    expected<T, std::string> _result;
+    AsyncResult(std::in_place_index_t<1> failed, std::string &&e)
+        : _result(failed, failure{std::move(e)}) {}
 
-    AsyncResult(error_tag, std::string &&e)
-        : _result(unexpected(error_ref{e})) {}
+    template <typename Result>
+    [[nodiscard]] static auto &
+    held(Result &result) {
+        if (result.index() != 0)
+            throw std::logic_error("bad expected access");
+        return std::get<0>(result);
+    }
 
 public:
     AsyncResult() = default;
     explicit AsyncResult(T &&v)
-        : _result(std::move(v)) {}
+        : _result(std::in_place_index<0>, std::move(v)) {}
     explicit AsyncResult(std::string &&e)
     requires(!std::is_same_v<T, std::string>)
-        : _result(unexpected(std::move(e))) {}
+        : AsyncResult(std::in_place_index<1>, std::move(e)) {}
 
     /**
      * @brief Construct a failure for any supported value type, including string.
@@ -385,34 +391,36 @@ public:
      */
     [[nodiscard]] static AsyncResult
     from_error(std::string error) {
-        return AsyncResult(error_tag{}, std::move(error));
+        return AsyncResult(std::in_place_index<1>, std::move(error));
     }
 
     [[nodiscard]] bool
     is_ok() const noexcept {
-        return _result.has_value();
+        return _result.index() == 0;
     }
     [[nodiscard]] bool
     has_error() const noexcept {
-        return !_result.has_value();
+        return !is_ok();
     }
 
+    /// @throws std::logic_error if has_error() is true, in C++20 and in C++23.
     [[nodiscard]] const T &
     value() const & {
-        return _result.value();
+        return held(_result);
     }
     [[nodiscard]] T &
     value() & {
-        return _result.value();
+        return held(_result);
     }
     [[nodiscard]] T &&
     value() && {
-        return std::move(_result.value());
+        return std::move(held(_result));
     }
 
+    /// @throws std::bad_variant_access if has_error() is false.
     [[nodiscard]] const std::string &
     error() const {
-        return _result.error();
+        return std::get<1>(_result).message;
     }
 
     // Conversions
@@ -422,11 +430,11 @@ public:
     }
     [[nodiscard]] const T *
     operator->() const {
-        return &_result.value();
+        return &value();
     }
     [[nodiscard]] T *
     operator->() {
-        return &_result.value();
+        return &value();
     }
 };
 
