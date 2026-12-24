@@ -100,11 +100,15 @@ container, is copied, and what it pointed at may change or go before the `co_awa
 
 A callback is kept until it has been called, after the call that was given it has returned: a temporary, or
 `std::move(callback)`, is moved in, and one given by name is copied, so its scope may end before the reply.
-`std::ref(callback)` shares the caller's object, state included. One given by name whose type cannot be copied, or whose
-class is polymorphic and not `final` (a copy could be its base alone), is kept by reference: keep it alive until it has
-been called, or move it (`detail::kept_callable_t` in `reply.h`). This is so for every call that takes one: the commands
-of a client, of a consumer and of the views, the scanners, `connect(callback)`, `send_oneway(batch, callback)`, a
-pipeline and a handshake.
+`std::ref(callback)` shares the caller's object, state included. Two kinds of call differ on a callback given by name whose
+type cannot be copied, or whose class is polymorphic and not `final`:
+
+- the scanners without a cursor, multi-key `hvals`, `multi`, `exec`, `discard`, `connect(callback)`,
+  `send_oneway(batch, callback)`, `following_redirects()` and a command that `retrying()` may send again copy it like any
+  other: one given by the name of its base is copied as that base, and one that cannot be copied does not compile, there
+  nor in any command of `retrying()`;
+- every other command, of a client, a consumer, a pipeline or a handshake, keeps such a name by reference: keep it alive
+  until it has been called, or move it (`detail::kept_callable_t` in `reply.h`).
 
 ### The reply type: `qb::redis::Reply<T>`
 

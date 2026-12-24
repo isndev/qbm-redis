@@ -513,11 +513,12 @@ if (!r.ok()) {
   match the overload rather than erroring at the call site.
 - **A call that takes a callback owns it.** A temporary, or `std::move(cb)`, is moved in (move-only
   captures are fine). One given by NAME is copied, so its scope may end before the reply; its own
-  state is then the copy's. `std::ref` shares the caller's object. A name whose type cannot be
-  copied, or whose class is polymorphic and not `final`, is kept by reference: keep it alive until
-  it has been called, or move it. The same on every door: commands, scanners, `retrying()` /
-  `following_redirects()`, `connect(cb)`, `send_oneway`, `RedisPipeline`, the handshake, a consumer's
-  commands.
+  state is then the copy's. `std::ref` shares the caller's object. Two kinds of name are kept by
+  reference instead -- a type that cannot be copied, a class that is polymorphic and not `final`:
+  keep it alive until it has been called, or move it. Not so for the calls that always copy
+  (scanners, multi-key `hvals`, `multi` / `exec` / `discard`, `connect(cb)`, `send_oneway`,
+  `following_redirects()`, a command `retrying()` may send again): there, and in any command of
+  `retrying()`, a type that cannot be copied does not compile.
 - **Auto-iterating scanners and multi-key `hvals` are callback-only.** The
   no-cursor `sscan`/`zscan`/`hscan` and fan-out `hvals` buffer the whole result
   and fire once; **no coroutine form**, and a throwing callback is caught/logged,
@@ -609,7 +610,7 @@ Every signature in this file is confirmed against the headers. For prose/concept
 
 ## Conventions
 
-- **Two API styles per command.** Every command mixin exposes (1) a **coroutine** form `cmd(args...)` returning a `redis_awaiter` you `co_await` to get `Reply<T>`, and (2) a **callback** form `cmd(Func&& func, args...)` (callback first) that invokes `func(Reply<T>&&)` and returns `Derived&` for chaining. Signatures below show the coroutine form; the callback overload is implied unless noted "callback-only" / "coroutine-only". The callback form writes its arguments inside the call; the awaitable keeps them until it is awaited, and copies the text of a literal, a `const char *` or a `std::string_view` (inside a pair, tuple, optional or container too), so the text it was given need not outlive the call. `std::ref` keeps a reference. The callback is owned by the call: a temporary is moved in, a named one copied, `std::ref` shares the caller's, and a name whose type cannot be copied, or whose class is polymorphic and not `final`, is kept by reference (keep it alive, or move it).
+- **Two API styles per command.** Every command mixin exposes (1) a **coroutine** form `cmd(args...)` returning a `redis_awaiter` you `co_await` to get `Reply<T>`, and (2) a **callback** form `cmd(Func&& func, args...)` (callback first) that invokes `func(Reply<T>&&)` and returns `Derived&` for chaining. Signatures below show the coroutine form; the callback overload is implied unless noted "callback-only" / "coroutine-only". The callback form writes its arguments inside the call; the awaitable keeps them until it is awaited, and copies the text of a literal, a `const char *` or a `std::string_view` (inside a pair, tuple, optional or container too), so the text it was given need not outlive the call. `std::ref` keeps a reference. The callback is owned by the call: a temporary is moved in, a named one copied, and `std::ref` shares the caller's; for a name whose type cannot be copied, or whose class is polymorphic and not `final`, see `llm/qbm-redis.llm.md`.
 - **`Reply<T>`** is the universal result wrapper: `ok()` / `operator bool` = no Redis error; `result()` / `value()` = parsed `T`; `raw()` = owning `parser::Value`; `error()` = owned error string.
 - **`awaiter<Reply<T>>`** below is shorthand for the `redis_awaiter<T, ...>` returned by the coroutine form.
 - **Empty-argument guard.** A required-variadic / required-collection command called with nothing to act on (`del`/`exists`/`touch`/`unlink` with no keys, `lpush`/`rpush(x)`, `sadd`/`srem`/`smismember`, `sdiff(store)`/`sinter(card/store)`/`sunion(store)`, `hdel`/`hmget`/`hmset`, `zmpop`/`bzmpop`, `lmpop`/`blmpop`, `geoadd`/`geohash`/`geopos`, `pfcount`/`pfmerge`, `cluster addslots`/`delslots`, `script exists`, …) does **not** send a frame: it resolves the callback / awaiter with a **failed `Reply`** (`ok()==false`, reason in `error()`) via `fail_client` (`reply.h:1585-1589`). **No exceptions**: the callback cursor forms `hscan`/`zscan` on an empty key and `lpos` on an empty key/element used to return unfired — parking the coroutine form forever — and now resolve the same way.

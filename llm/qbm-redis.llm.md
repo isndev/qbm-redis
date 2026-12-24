@@ -498,11 +498,12 @@ if (!r.ok()) {
   match the overload rather than erroring at the call site.
 - **A call that takes a callback owns it.** A temporary, or `std::move(cb)`, is moved in (move-only
   captures are fine). One given by NAME is copied, so its scope may end before the reply; its own
-  state is then the copy's. `std::ref` shares the caller's object. A name whose type cannot be
-  copied, or whose class is polymorphic and not `final`, is kept by reference: keep it alive until
-  it has been called, or move it. The same on every door: commands, scanners, `retrying()` /
-  `following_redirects()`, `connect(cb)`, `send_oneway`, `RedisPipeline`, the handshake, a consumer's
-  commands.
+  state is then the copy's. `std::ref` shares the caller's object. Two kinds of name are kept by
+  reference instead -- a type that cannot be copied, a class that is polymorphic and not `final`:
+  keep it alive until it has been called, or move it. Not so for the calls that always copy
+  (scanners, multi-key `hvals`, `multi` / `exec` / `discard`, `connect(cb)`, `send_oneway`,
+  `following_redirects()`, a command `retrying()` may send again): there, and in any command of
+  `retrying()`, a type that cannot be copied does not compile.
 - **Auto-iterating scanners and multi-key `hvals` are callback-only.** The
   no-cursor `sscan`/`zscan`/`hscan` and fan-out `hvals` buffer the whole result
   and fire once; **no coroutine form**, and a throwing callback is caught/logged,
