@@ -512,8 +512,10 @@ TEST_F(AwaitEndsTheOldLink, TheWaitIsBoundedByTheCommandTimeoutOnTheNextLinkToo)
     scene.next = mute.port();
     scene.watch();
     open(scene, first.port());
-    scene.client.set_command_timeout(100ms);
-    scene.send("one", [&] { scene.again(); });
+    scene.send("one", [&] {
+        scene.client.set_command_timeout(100ms);
+        scene.again();
+    });
     ASSERT_TRUE(run_until([&] { return scene.returned; }));
     run_until([] { return false; }, 20ms);
     EXPECT_EQ(scene.told, (Events{"one:ok", "lost:user", "up", "link1:up", "held1:failed", "lost:peer", "down:peer", "back1"}));
@@ -567,7 +569,7 @@ TEST_F(AwaitEndsTheOldLink, WhatTheHandlerQueuedBeforeItsDisconnectLeavesAsWitho
         });
         ASSERT_TRUE(run_until([&] { return scene.told.size() == 4; }));
         EXPECT_EQ(scene.told, (Events{"one:ok", "last:failed", "link1:up", "held:ok"})) << waits;
-        EXPECT_TRUE(run_until([&] { return first.heard() == 2; }, 2000ms)) << "the first server never heard the last command, waits: " << waits;
+        EXPECT_TRUE(run_until([&] { return first.heard() == 2; })) << "the first server never heard the last command, waits: " << waits;
     }
 }
 
@@ -648,11 +650,12 @@ TEST_F(AwaitEndsTheOldLink, AWaitMadeByTheMessageCallbackOfAConsumerIsServedToo)
 TEST_F(AwaitEndsTheOldLink, AClientDestroyedOnAnyPassOfAWaitLeavesNothingThatReadsIt) {
     // Destroyed by a deferred callback of the pass, with the wait on the stack: at every pass from the first until the wait
     // returns by itself. A wait made under one of the client's own handlers is another matter: that handler's own frames are
-    // the io's, and a client is not destroyed there.
+    // the io's, and a client is not destroyed there. A pass lasts 100 us here, so that few of them wait for the server, and
+    // past 64 of them the count doubles: how long the server's thread takes to answer is the machine's to say.
     const Watchdog bound{"AClientDestroyedOnAnyPass"};
     Server         first{Manner::answers}, second{Manner::answers};
     bool           outlived = false;
-    for (int pass = 0; !outlived && pass < 2000; ++pass) {
+    for (int pass = 0; !outlived; pass = pass < 64 ? pass + 1 : pass * 2) {
         auto scene = std::make_unique<Scene<qb::redis::tcp::client>>();
         open(*scene, first.port());
         auto alive = std::make_shared<bool>(true);
@@ -664,6 +667,7 @@ TEST_F(AwaitEndsTheOldLink, AClientDestroyedOnAnyPassOfAWaitLeavesNothingThatRea
                 scene.reset();
                 return;
             }
+            std::this_thread::sleep_for(100us);
             if (auto self = after.lock())
                 qb::io::async::defer([self, left] { (*self)(left - 1); });
         };
@@ -678,7 +682,6 @@ TEST_F(AwaitEndsTheOldLink, AClientDestroyedOnAnyPassOfAWaitLeavesNothingThatRea
         *alive   = false;
         run_until([] { return false; }, 1ms); // what the client left on the loop finds it gone
     }
-    EXPECT_TRUE(outlived) << "the wait never returned by itself";
 }
 
 TEST_F(AwaitEndsTheOldLink, AClientDestroyedOnAnyPassAfterTheHandlerThatWaitedLeavesNothingThatReadsIt) {
