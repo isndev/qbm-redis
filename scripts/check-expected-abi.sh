@@ -5,6 +5,10 @@
 # language modes: one name must be one body. That comparison reads ELF symbol
 # names and objects only; where the compiler makes none (macOS, Windows) the
 # check says so and fails, having compared nothing.
+#
+# Each rule of the comparison (hold_...) has its controls, which run with it: the
+# rule is handed a copy of what this run read, one thing changed in it, and must
+# refuse it by name, or take it where the change is a legal one.
 set -euo pipefail
 export LC_ALL=C # the words objdump prints and the order sort gives are read below
 
@@ -36,6 +40,200 @@ case "${QB_EXPECTED_ABI_INSTRUMENT:-}" in
     coverage) extra=(--coverage) ;;
     *) echo "QB_EXPECTED_ABI_INSTRUMENT must be asan, tsan or coverage" >&2; exit 2 ;;
 esac
+
+# control <refused|taken> <words> <what it is> <rule> <its arguments>: runs a rule over a plant. It must answer 1 and say
+# <words>, or answer 0. Any other end -- a program that is not there, a script awk does not read -- is no answer.
+controls_answered=0
+control() {
+    local want="$1" words="$2" what="$3" said status=0
+    shift 3
+    said="$("$@" 2>&1)" || status=$?
+    if [[ "$want" == refused && "$status" == 1 && "$said" == *"$words"* ]] || [[ "$want" == taken && "$status" == 0 ]]; then
+        controls_answered=$((controls_answered + 1))
+        return 0
+    fi
+    echo "$0: a control of $1 was to be $want and was not: $what (status $status, said: ${said:0:400})" >&2
+    exit 1
+}
+landed() { # plant, what it was made from, what was planted
+    if ! cmp -s "$1" "$2"; then return 0; fi
+    echo "$0: a control's plant changed nothing in $2: ${3:-}" >&2
+    exit 1
+}
+says_and_breaks() { echo said; return 2; }
+for wrong in "refused said true" "refused said false" "taken said false" "refused said no-such-program" \
+    "refused said says_and_breaks" "taken said says_and_breaks"; do
+    read -r want words rule <<< "$wrong"
+    if (control "$want" "$words" "" "$rule") 2>/dev/null; then
+        echo "$0: a control answers for a rule that does not: $wrong" >&2
+        exit 1
+    fi
+done
+if (landed "$0" "$0") 2>/dev/null; then
+    echo "$0: a plant that changes nothing is taken for one" >&2
+    exit 1
+fi
+
+# The headers are compiled one way here, the version of qb and the language mode aside: what another macro selects is in
+# no object, and would go uncompared without a word. So a conditional is refused, however it is spelled: the reading is the
+# preprocessor's, line continuations first, then comments, and no directive in a string. Two are let through: the include
+# guard, a header's first directive; and `#if __cplusplus <operator> <number>`, with its #else, on which the two language
+# modes disagree -- each of its halves is then in one object. Not inside another one, and with no #elif: a part of it would
+# be in neither.
+declare -a cplusplus=()
+for std in 20 23; do
+    cplusplus+=("$("$cxx" -std="c++$std" -dM -E -x c++ /dev/null | sed -n 's/^#define __cplusplus \([0-9]*\)L$/\1/p')")
+done
+hold_headers() { # headers
+    awk -v mode20="${cplusplus[0]}" -v mode23="${cplusplus[1]}" '
+        function add(text) { # to the logical line, which `at` says where it starts
+            if (line !~ /[^ \t\r\v\f]/ && text ~ /[^ \t\r\v\f]/) at = from
+            line = line text
+        }
+        function says(mode, operator, number) {
+            return operator == ">" ? mode > number : operator == ">=" ? mode >= number : operator == "<" ? mode < number \
+                : operator == "<=" ? mode <= number : operator == "==" ? mode == number : mode != number
+        }
+        function refuse(why) { print file ":" at ": " line ": " why; bad = 1 }
+        function directive(    name, part) { # the logical line, whole
+            gsub(/[ \t\r\v\f]+/, " ", line)
+            if (line !~ /^ ?(#|%:)/) return
+            sub(/^ ?(#|%:) ?/, "#", line)
+            sub(/ $/, "", line)
+            name = line
+            sub(/^#/, "", name)
+            sub(/[^A-Za-z0-9_].*$/, "", name)
+            directives++
+            if (name == "endif") { if (depth > 0) depth--; return }
+            if (name == "else") {
+                if (kind[depth] != "mode") refuse("the headers are compiled with one side of it alone")
+                return
+            }
+            if (name ~ /^elif/) { refuse("one side of it is in no object"); return }
+            if (name !~ /^if(n?def)?$/) return
+            kind[++depth] = "refused"
+            if (directives == 1 && line ~ /^#ifndef QBM_REDIS_PARSER(_[A-Z]+)?_H$/) { kind[depth] = "guard"; return }
+            if (line !~ /^#if ?__cplusplus ?([<>]=?|[=!]=) ?[0-9]+[Ll]?$/) {
+                refuse("no comparison of __cplusplus with a number and nothing else")
+                return
+            }
+            split(line, part, /[<>=!]+/)
+            match(line, /[<>=!]+/)
+            if (says(mode20 + 0, substr(line, RSTART, RLENGTH), part[2] + 0) == \
+                says(mode23 + 0, substr(line, RSTART, RLENGTH), part[2] + 0))
+                refuse("C++20 and C++23 answer alike, " mode20 " and " mode23)
+            else if (depth > 1 && kind[depth - 1] != "guard") refuse("inside another")
+            else kind[depth] = "mode"
+        }
+        function whole() { directive(); line = "" }
+        function start() { file = FILENAME; line = held = inside = ""; depth = directives = from = 0 }
+        FNR == 1 { if (file != "") whole(); start(); files++ }
+        {
+            text = $0
+            if (inside == "raw") { # its end is looked for as it stands: nothing in it is a continuation or a comment
+                if (!(i = index(text, closing))) next
+                text = substr(text, i + length(closing))
+                inside = ""
+            }
+            if (held == "") from = FNR
+            if (text ~ /\\[ \t\r\v\f]*$/) { sub(/\\[ \t\r\v\f]*$/, "", text); held = held text; if (held == "") held = " "; next }
+            text = held text
+            held = ""
+            while (text != "") {
+                if (inside == "comment") {
+                    if (!(i = index(text, "*/"))) break
+                    text = substr(text, i + 2)
+                    add(" ")
+                    inside = ""
+                    continue
+                }
+                if (!match(text, /\/\*|\/\/|"|\047/)) { add(text); break }
+                add(substr(text, 1, RSTART - 1))
+                opens = substr(text, RSTART, 2)
+                text = substr(text, RSTART)
+                if (opens == "//") break
+                if (opens == "/*") { inside = "comment"; text = substr(text, 3); continue }
+                quote = substr(opens, 1, 1)
+                text = substr(text, 2)
+                if (quote == "\"" && line ~ /(^|[^A-Za-z0-9_])(u8|u|U|L)?R$/ && match(text, /^[^ ()\\\t]*\(/)) {
+                    closing = ")" substr(text, 1, RLENGTH - 1) "\""
+                    text = substr(text, RLENGTH + 1)
+                    add("0")
+                    if (i = index(text, closing)) { text = substr(text, i + length(closing)); continue }
+                    inside = "raw"
+                    break
+                }
+                if (quote == "\047" && line ~ /(^|[^A-Za-z0-9_])[0-9][A-Za-z0-9_.\047]*$/) { add(quote); continue } # 1 000
+                if (quote == "\"" ? match(text, /^([^"\\]|\\.)*"/) : match(text, /^([^\047\\]|\\.)*\047/)) {
+                    add("0")
+                    text = substr(text, RLENGTH + 1)
+                    continue
+                }
+                add(text) # not closed on its line: no literal, and the compiler reads it to its end the same
+                break
+            }
+            if (inside == "") whole()
+        }
+        END { if (file != "") whole(); exit files < 1 ? 2 : bad }' "$@"
+}
+hold_every_header() {
+    local headers=()
+    while IFS= read -r -d '' header; do headers+=("$header"); done \
+        < <(find "$1/src/qbm/redis/parser.h" "$1/src/qbm/redis/parser" -type f -print0)
+    hold_headers "${headers[@]}"
+}
+if ! hold_every_header "$module_dir" >&2; then
+    echo "a conditional in the parser's headers: this check compiles them one way, with none of qb's feature macros, and" \
+        "what the line leaves out is not compared. Keep the selection out of these headers, or compile the compared" \
+        "objects once each way in $0 and let the line through there" >&2
+    exit 1
+fi
+
+header="$module_dir/src/qbm/redis/parser/buffer.h"
+planted="$build_dir/planted.h"
+plant_header() { # text: into a copy of a header of the parser's, before the #endif of its guard
+    { sed '$d' "$header"; printf '%s\n' "$1"; tail -n 1 "$header"; } > "$planted"
+    landed "$planted" "$header"
+}
+body=$'inline int\nchosen() {\n    return 3;\n}\n'
+for spelled in '#ifdef QB_HAS_SSL' '#ifndef NDEBUG' '#if QB_HAS_SSL' '#if defined QB_HAS_SSL' '  #  if defined(QB_HAS_SSL)' \
+    '#if __cplusplus >= 202002L && defined(QB_HAS_SSL)' '#if defined(QB_HAS_SSL) && __cplusplus > 202002L' \
+    '#if __cplusplus > QB_HAS_SSL' '#if !(__cplusplus > 202002L)' '#if __cplusplus' \
+    '#if __cplusplus > 202302L' '#if __cplusplus >= 202002L' '#ifdef __cplusplus' \
+    '#ifndef QBM_REDIS_PARSER_OTHER_H' '#if __has_include(<openssl/ssl.h>)' \
+    '/**/ #ifdef QB_HAS_SSL' '/* a */ /* b */#ifdef QB_HAS_SSL' $'/* a\n*/ #ifdef QB_HAS_SSL' '#/**/ifdef QB_HAS_SSL' \
+    '#ifdef/**/QB_HAS_SSL' $'#ifdef /* a\n*/ QB_HAS_SSL' $'#\\\nifdef QB_HAS_SSL' $'#if\\\ndef QB_HAS_SSL' \
+    $'\\\n#ifdef QB_HAS_SSL' $'#if\\  \ndef QB_HAS_SSL' $'#if __cplusplus > 202002L \\\n && defined(QB_HAS_SSL)' \
+    $'#\\ \nifdef QB_HAS_SSL' $'#if __cplusplus > 202002L /* a\n*/ && defined(QB_HAS_SSL)' \
+    $'/\\\n**/ #ifdef QB_HAS_SSL' '%:ifdef QB_HAS_SSL' $'%\\\n:ifdef QB_HAS_SSL' $'\f#ifdef QB_HAS_SSL' \
+    $'inline const char *a = "/*"; // "\n#ifdef QB_HAS_SSL' $'inline const char *a = R"x(/* " )" )x";\n#ifdef QB_HAS_SSL' \
+    $'inline const char *a = R"(\n/* )";\n#ifdef QB_HAS_SSL' $'inline char a = \'"\', b = \'\\\'\';\n#ifdef QB_HAS_SSL' \
+    $'inline int a = 1\'000;\n#ifdef QB_HAS_SSL // \''; do
+    plant_header "$spelled"$'\n'"$body#endif"
+    control refused "planted.h:" "a conditional in a header: $spelled" hold_headers "$planted"
+done
+for spelled in '#elif defined(QB_HAS_SSL)' '#elifdef QB_HAS_SSL' '#elifndef QB_HAS_SSL' '#elif __cplusplus <= 202002L' \
+    $'#if __cplusplus > 202002L\n#endif' $'#else\n#ifdef QB_HAS_SSL\n#endif'; do
+    plant_header $'#if __cplusplus > 202002L\n'"$spelled"$'\n'"$body#endif"
+    control refused "planted.h:" "in a conditional on the language mode: $spelled" hold_headers "$planted"
+done
+plant_header "#else"
+control refused "#else: the headers are compiled with one side of it alone" "an #else of the include guard" \
+    hold_headers "$planted"
+{ printf '#ifdef QB_HAS_SSL\n#endif\n'; cat "$header"; } > "$planted"
+control refused "planted.h:1: #ifdef QB_HAS_SSL" "a conditional before the include guard" hold_headers "$planted"
+control refused "planted.h:1: #ifdef QB_HAS_SSL" "the same in the second of three headers" \
+    hold_headers "$header" "$planted" "$header"
+for spelled in $'#if __cplusplus > 202002L\n#else\n#endif' $'#if /* a */ __cplusplus<=202002L // b\n#endif' \
+    $'/* a\n#ifdef QB_HAS_SSL\n#endif */' $'// a \\\n#ifdef QB_HAS_SSL' $'inline const char *a = R"x(\n#ifdef QB_HAS_SSL\n)x";' \
+    $'#if __cplusplus > 202002L\n#endif\n#if __cplusplus < 202300L\n#endif' \
+    $'inline const char *a = "\\""; /* b\n#ifdef QB_HAS_SSL\n#endif */' \
+    $'inline int a = \'"\', b = \'\\\'"\'; /* c\n#ifdef QB_HAS_SSL\n#endif */' \
+    $'inline int a = 1\'0, b = 2; /*\'\n#ifdef QB_HAS_SSL\n#endif */' \
+    $'inline const char *a = "\\\n#ifdef QB_HAS_SSL";' $'#define QB_A(x) #x\n#undef QB_A' $'#pragma once\n#include <vector>'; do
+    plant_header "$spelled"$'\n'"$body"
+    control taken "" "no conditional on another macro: $spelled" hold_headers "$planted"
+done
 
 for archive_std in 20 23; do
     "$cxx" -std="c++$archive_std" -O1 -g "${extra[@]}" "${defines[@]}" "${includes[@]}" \
@@ -91,6 +289,8 @@ for std in 20 23; do
     "$cxx" -std="c++$std" -O0 -g "$emit_all" -Dalways_inline=noinline "${extra[@]}" "${defines[@]}" "${includes[@]}" \
         -DQB_EXPECTED_ABI_PARSER_EVERY=1 -c "$module_dir/tests/abi/parser-cross-standard.cpp" \
         -o "$build_dir/parser-every-$std.o"
+    "$cxx" -std="c++$std" -E "${defines[@]}" "${includes[@]}" "$module_dir/tests/abi/parser-cross-standard.cpp" \
+        > "$build_dir/preprocessed-$std.txt"
 done
 
 # The links below run whichever weak copy the linker kept, so they prove nothing about a function whose body depends on
@@ -113,13 +313,15 @@ done
 # function here reads passes; the bytes a body loads from a constant, a string's text or a floating-point number; the
 # module's other headers.
 #
-# The unit defines three controls that nobody calls. A free function and a member have one name and two bodies each: the
-# comparison must refuse those two and no other, so a compiler that emits less or a disassembler read wrong is a
+# The unit defines four controls that nobody calls. A free function and a member have one name and two bodies each; a
+# third function has the same instructions in both modes and calls another symbol in each. The comparison must refuse those
+# three and no other, so a compiler that emits less, or a disassembler read wrong or without the symbols it names, is a
 # failure. A function outside qb::redis calls qb::expected under a name that says nothing of it: mode_blind_of must find
 # that one and no other. It reads ELF objects, through objdump. The plain, asan, tsan and coverage modes are each held
 # so, under g++ and clang++.
 objdump_bin="${OBJDUMP:-objdump}"
-controls=(_ZN2qb5redis6parser20abi_control_functionEv _ZNK2qb5redis6parser10AbiControl6memberEv)
+controls=(_ZN2qb5redis6parser20abi_control_functionEv _ZNK2qb5redis6parser10AbiControl6memberEv
+    _ZN2qb5redis6parser18abi_control_callerEv)
 blind_control=_Z25abi_control_uses_expectedi
 
 if [[ "$(head -c 4 "$build_dir/parser-every-20.o" | od -An -tx1 | tr -d ' \n')" != 7f454c46 ]]; then
@@ -162,12 +364,13 @@ bodies_of() { # object, its functions -> "symbol<TAB>line" for every line of eve
                       } } }'
 }
 
-mode_blind_of() { # object -> each inline function, of any namespace, that calls qb::expected or qb::unexpected under a
-                  # name that holds neither: each stands in a section of its own, named after it
+mode_blind_of() { # object -> each inline function, of any namespace, that calls qb::expected or qb::unexpected: each
+                  # stands in a section of its own, named after it. One whose name holds the type has another name in the
+                  # other mode's object, so hold_blind tells the two kinds apart by the names alone
     "$objdump_bin" -r "$1" | awk '
         /^RELOCATION RECORDS FOR / { name = $4; sub(/^\[/, "", name); sub(/\]:$/, "", name)
                                      if (!sub(/^\.text\.(unlikely\.|hot\.|startup\.)?_Z/, "_Z", name)) name = ""; next }
-        name != "" && name !~ /[0-9](un)?expectedI/ && /[0-9](un)?expectedI/ { print name; name = "" }' | sort -u
+        name != "" && /[0-9](un)?expectedI/ { print name; name = "" }' | sort -u
 }
 
 named_in() { # functions, bodies -> "use<TAB>Class::function" of every function of the parser whose name or body holds
@@ -193,9 +396,8 @@ named_in() { # functions, bodies -> "use<TAB>Class::function" of every function 
 # The function templates the parser's headers define, read in the preprocessed text (no comment, one language mode), a
 # "header<TAB>name" line for each: `template <...>` or a parameter declared `auto`. An operator's name is `operator`. A
 # variable template has no code and is left out. What it cannot name is printed with its text, and has no instance.
-templates_of() { # language mode
-    "$cxx" -std="c++$1" -E "${defines[@]}" "${includes[@]}" "$module_dir/tests/abi/parser-cross-standard.cpp" \
-        | awk -v headers="$module_dir/src/" -v operators="operator[ \t]*[^A-Za-z0-9_ \t(][^A-Za-z0-9_(]*" '
+templates_of() { # preprocessed text
+    awk -v headers="$module_dir/src/" -v operators="operator[ \t]*[^A-Za-z0-9_ \t(][^A-Za-z0-9_(]*" '
             function past(s, opening, closing,    i, c, depth) { # what follows the group that opens s
                 for (i = 1; i <= length(s); i++) {
                     c = substr(s, i, 1)
@@ -264,7 +466,7 @@ templates_of() { # language mode
                           name = name_before(part[i - 1])
                           if (name !~ /^(for|if|while|switch|decltype)$/) print header "\t" (name == "" ? unnamed(part[i - 1] "(" part[i]) : name)
                       }
-                  } }' | sort
+                  } }' "$1" | sort
 }
 
 instances_of() { # functions -> "scope<TAB>name" of every function template, or class template, with an instance there
@@ -284,103 +486,223 @@ instances_of() { # functions -> "scope<TAB>name" of every function template, or 
         }' "$1" | sort -u
 }
 
-# The headers are compiled one way here, the version of qb and the language mode aside: what another macro selects is in
-# no object, and would go uncompared without a word.
-selected="$(grep -nE '^[[:space:]]*(#|%:)[[:space:]]*(if|ifdef|ifndef|elif|elifdef|elifndef)([^[:alnum:]_]|$)' \
-    "$module_dir"/src/qbm/redis/parser/*.h | grep -vE '#ifndef QBM_REDIS_PARSER_[A-Z]+_H$|__cplusplus' || true)"
-if [[ -n "$selected" ]]; then
-    printf '%s\n' "$selected" >&2
-    echo "a conditional in the parser's headers: this check compiles them one way, with none of qb's feature macros, and" \
-        "what the line leaves out is not compared. Keep the selection out of these headers, or compile the compared" \
-        "objects once each way in $0 and let the line through there" >&2
-    exit 1
-fi
+# A definition needs an instance of its own: at least as many scopes hold an instance of a name as definitions carry it,
+# so two templates of one name in one scope, which cannot be told apart here, are refused. An instance of a name that was
+# not read in the headers is a reading that misses templates.
+hold_templates() { # language mode, templates, instances, bodies
+    awk -F '\t' -v std="$1" '
+        pass == 1 { defined[$2]++; where[$2] = where[$2] " " $1; next }
+        pass == 2 { seen[$2]++; next }
+        $2 == "no body read" { print "C++" std ": " $1 ": no body read"; bad = 1 }
+        END { for (name in defined) if (seen[name] < defined[name]) { bad = 1
+                  print "C++" std ": " defined[name] " template(s) named " name ", in" where[name] ", instances in " \
+                        seen[name] + 0 " scope(s): the unit must instantiate each, and each needs a name of its own in its scope" }
+              for (name in seen) if (!(name in defined)) { bad = 1
+                  print "C++" std ": " name " has an instance, and no template of that name was read in the headers" }
+              exit bad }' pass=1 "$2" pass=2 "$3" pass=3 "$4"
+}
 
+{ printf 'use\t%s\n' "${expected_users[@]}"; printf 'scope\t%s\n' "${parser_scopes[@]}"; } > "$build_dir/named.txt"
+hold_named() { # language mode, functions, bodies
+    named_in "$2" "$3" | awk -F '\t' -v std="$1" '
+        pass == 1 { wanted[$0]; next }
+        { read_there[$0] }
+        END { for (row in wanted) if (!(row in read_there)) { split(row, f, "\t"); bad = 1
+                  print "C++" std ": " (f[1] == "use" ? f[2] " uses expected (expected_users)" \
+                      : "class or namespace " f[2] " (parser_scopes)") ", and no such function is among those read" }
+              for (row in read_there) if (!(row in wanted)) { split(row, f, "\t"); bad = 1
+                  print "C++" std ": " f[2] (f[1] == "use" ? " uses expected and is not named in expected_users" \
+                      : " has functions and is not named in parser_scopes") }
+              exit bad }' pass=1 "$build_dir/named.txt" pass=2 -
+}
+
+hold_blind() { # what mode_blind_of reads in the C++20 object, in the C++23 object
+    awk -v control="$blind_control" '
+        pass == 1 { there[$0]; next }
+        !($0 in there) { next }
+        $0 == control { found = 1; next }
+        { print "calls expected, under one name in both language modes: " $0; bad = 1 }
+        END { if (!found) print control ", a control, calls expected outside qb::redis under one name, and was not found:" \
+                                " nothing is known of the others"
+              exit bad || !found }' pass=1 "$1" pass=2 "$2"
+}
+
+# Each function both objects define has one body there, but the controls, which have two; the third's are alike once the
+# symbols they call are taken off. Prints how many functions it compared, the controls and what they call aside.
+hold_bodies() { # C++20 bodies, C++23 bodies, floor
+    awk -F '\t' -v floor="$3" -v controls="${controls[*]}" '
+        pass == 1 { a[$1] = a[$1] "\n" $2; if ($2 !~ /^R_/) x[$1] = x[$1] "\n" $2; next }
+        { b[$1] = b[$1] "\n" $2; if ($2 !~ /^R_/) y[$1] = y[$1] "\n" $2 }
+        END { n = split(controls, control, " ")
+              for (i = 1; i <= n; i++) {
+                  is_control[control[i]]
+                  if (!(control[i] in a) || !(control[i] in b) || a[control[i]] == b[control[i]]) { bad = 1
+                      print "the control " control[i] " has two bodies and was not told so: the compiler left out a function that" \
+                            " nobody calls, or this check no longer reads a body" }
+              }
+              if (x[control[n]] != y[control[n]]) { bad = 1
+                  print "the bodies of " control[n] " differ by more than the symbol they call: it is no control of that" }
+              for (s in a) if ((s in b) && !(s in is_control)) {
+                  if (s !~ /[0-9]abi_control_/) shared++
+                  if (a[s] != b[s]) { print "one name, two bodies (C++20, C++23): " s; bad = 1 }
+              }
+              if (!bad && shared < floor) { bad = 1
+                  print shared + 0 " function(s) of the parser\047s headers are defined by both language modes\047 objects, at" \
+                        " least " floor " expected" }
+              if (!bad) print shared
+              exit bad }' pass=1 "$1" pass=2 "$2"
+}
+
+at() { printf '%s/%s' "$build_dir" "$1"; }
 for std in 20 23; do
-    functions_of "$build_dir/parser-every-$std.o" > "$build_dir/functions-$std.txt"
-    if [[ ! -s "$build_dir/functions-$std.txt" ]]; then
+    functions_of "$build_dir/parser-every-$std.o" > "$(at "functions-$std.txt")"
+    if [[ ! -s "$(at "functions-$std.txt")" ]]; then
         echo "the C++$std object defines no function of qb::redis that this check reads: it compared nothing" >&2
         exit 1
     fi
-    bodies_of "$build_dir/parser-every-$std.o" "$build_dir/functions-$std.txt" > "$build_dir/bodies-$std.txt"
-    templates_of "$std" > "$build_dir/templates-$std.txt"
-    instances_of "$build_dir/functions-$std.txt" > "$build_dir/instances-$std.txt"
-    # A definition needs an instance of its own: at least as many scopes hold an instance of a name as definitions carry
-    # it, so two templates of one name in one scope, which cannot be told apart here, are refused. An instance of a name
-    # that was not read in the headers is a reading that misses templates.
-    unread="$(awk -F '\t' -v std="$std" '
-        pass == 1 { defined[$2]++; where[$2] = where[$2] " " $1; next }
-        { seen[$2]++ }
-        END { for (name in defined) if (seen[name] < defined[name])
-                  print "C++" std ": " defined[name] " template(s) named " name ", in" where[name] ", instances in " \
-                        seen[name] + 0 " scope(s): the unit must instantiate each, and each needs a name of its own in its scope"
-              for (name in seen) if (!(name in defined))
-                  print "C++" std ": " name " has an instance, and no template of that name was read in the headers" }' \
-        pass=1 "$build_dir/templates-$std.txt" pass=2 "$build_dir/instances-$std.txt" | sort)"
-    named_in "$build_dir/functions-$std.txt" "$build_dir/bodies-$std.txt" > "$build_dir/named-$std.txt"
-    { printf 'use\t%s\n' "${expected_users[@]}"; printf 'scope\t%s\n' "${parser_scopes[@]}"; } | sort > "$build_dir/named.txt"
-    if ! cmp -s "$build_dir/named.txt" "$build_dir/named-$std.txt"; then
-        awk -F '\t' -v std="$std" '
-            pass == 1 { wanted[$0]; next }
-            { read_there[$0] }
-            END { for (row in wanted) if (!(row in read_there)) { split(row, f, "\t")
-                      print "C++" std ": " (f[1] == "use" ? f[2] " uses expected (expected_users)" \
-                          : "class or namespace " f[2] " (parser_scopes)") ", and no such function is among those read" }
-                  for (row in read_there) if (!(row in wanted)) { split(row, f, "\t")
-                      print "C++" std ": " f[2] (f[1] == "use" ? " uses expected and is not named in expected_users" \
-                          : " has functions and is not named in parser_scopes") } }' \
-            pass=1 "$build_dir/named.txt" pass=2 "$build_dir/named-$std.txt" | sort >&2
+    bodies_of "$build_dir/parser-every-$std.o" "$(at "functions-$std.txt")" > "$(at "bodies-$std.txt")"
+    templates_of "$(at "preprocessed-$std.txt")" > "$(at "templates-$std.txt")"
+    instances_of "$(at "functions-$std.txt")" > "$(at "instances-$std.txt")"
+    mode_blind_of "$build_dir/parser-every-$std.o" > "$(at "blind-$std.txt")"
+    if ! hold_named "$std" "$(at "functions-$std.txt")" "$(at "bodies-$std.txt")" >&2; then
         echo "the functions this check exists for are named in $0, both ways: one that is named and not read is not" \
             "compared; one that is new is added there, one that left the headers is taken out" >&2
         exit 1
     fi
-    if grep 'no body read$' "$build_dir/bodies-$std.txt" >&2 || [[ -n "$unread" ]]; then
-        [[ -z "$unread" ]] || printf '%s\n' "$unread" >&2
+    if ! hold_templates "$std" "$(at "templates-$std.txt")" "$(at "instances-$std.txt")" "$(at "bodies-$std.txt")" >&2; then
         echo "what tests/abi/parser-cross-standard.cpp leaves without a body in the C++$std object is not compared" >&2
         exit 1
     fi
-    mode_blind_of "$build_dir/parser-every-$std.o" > "$build_dir/blind-$std.txt"
 done
-blind="$(comm -12 "$build_dir/blind-20.txt" "$build_dir/blind-23.txt")"
-if ! grep -qx "$blind_control" <<< "$blind"; then
-    echo "$blind_control, a control, calls expected outside qb::redis under one name, and was not found: nothing is known" \
-        "of the others" >&2
-    exit 1
-fi
-blind="$(grep -vx "$blind_control" <<< "$blind" || true)"
-if [[ -n "$blind" ]]; then
-    sed 's/^/calls expected, under one name in both language modes: /' <<< "$blind" >&2
+if ! hold_blind "$(at blind-20.txt)" "$(at blind-23.txt)" >&2; then
     echo "each such function has two bodies under one name: it needs a template discriminator" >&2
     exit 1
 fi
-verdict="$(awk -F '\t' 'pass == 1 { a[$1] = a[$1] "\n" $2; next } { b[$1] = b[$1] "\n" $2 }
-                        END { for (s in a) if (s in b) { n++; if (a[s] != b[s]) print "two bodies " s }
-                              print "shared " n + 0 }' \
-               pass=1 "$build_dir/bodies-20.txt" pass=2 "$build_dir/bodies-23.txt")"
-for control in "${controls[@]}"; do
-    if ! grep -qxF "two bodies $control" <<< "$verdict"; then
-        echo "the control $control has two bodies and was not told so: $cxx $emit_all leaves out a function that nobody" \
-            "calls, or this check no longer reads a body" >&2
-        exit 1
-    fi
-    verdict="$(grep -vxF "two bodies $control" <<< "$verdict")"
+if ! shared="$(hold_bodies "$(at bodies-20.txt)" "$(at bodies-23.txt)" "$parser_floor")"; then
+    printf '%s\n' "$shared" >&2
+    echo "under $cxx $emit_all. A function with one name and two bodies needs a template discriminator. The floor is" \
+        "parser_floor in $0; only a change that takes functions out of the headers lowers it, to the count of that change" >&2
+    exit 1
+fi
+
+# The controls of the four rules above, on what this run read: a copy of it, one thing changed.
+without() { # expression, file, copy: the file but the rows whose symbol the expression matches
+    awk -F '\t' -v lost="$1" '$1 !~ lost' "$2" > "$(at "$3")"
+    landed "$(at "$3")" "$2"
+}
+with() { # row, file, copy: the file and a row more
+    { cat "$2"; printf '%s\n' "$1"; } > "$(at "$3")"
+    landed "$(at "$3")" "$2"
+}
+named_without() { # expression, words
+    without "$1" "$(at functions-23.txt)" planted-functions.txt
+    without "$1" "$(at bodies-23.txt)" planted-bodies.txt
+    control refused "$2" "a reading that loses $1" hold_named 23 "$(at planted-functions.txt)" "$(at planted-bodies.txt)"
+}
+named_without 'RespParser12take_failure' 'RespParser::take_failure uses expected (expected_users), and no such function'
+named_without 'parser3Map' 'class or namespace Map (parser_scopes), and no such function'
+new=_ZN2qb5redis6parser10quick_lookEi
+with "$new"$'\t.text\t0' "$(at functions-23.txt)" planted-functions.txt
+with "$new"$'\tR_X86_64_PLT32 _ZNK2qb8expectedIiE9has_valueEv' "$(at bodies-23.txt)" planted-bodies.txt
+control refused "quick_look uses expected and is not named in expected_users" "a new function that uses expected" \
+    hold_named 23 "$(at planted-functions.txt)" "$(at planted-bodies.txt)"
+control taken "" "a new function that does not" hold_named 23 "$(at planted-functions.txt)" "$(at bodies-23.txt)"
+with $'_ZN2qb5redis6parser5Tally3addEv\t.text\t0' "$(at functions-23.txt)" planted-functions.txt
+control refused "Tally has functions and is not named in parser_scopes" "a new class" \
+    hold_named 23 "$(at planted-functions.txt)" "$(at bodies-23.txt)"
+
+plant_template() { # text, the header it stands in: read as the headers are, beside what this run read of them
+    printf '# 1 "%s"\n%s\n' "${2:-$module_dir/src/qbm/redis/parser/parser.h}" "$1" > "$(at planted-text.txt)"
+    { cat "$(at templates-23.txt)"; templates_of "$(at planted-text.txt)"; } > "$(at planted-templates.txt)"
+}
+held_templates=(hold_templates 23 "$(at planted-templates.txt)" "$(at instances-23.txt)" "$(at bodies-23.txt)")
+while IFS='|' read -r words text; do
+    plant_template "$text"
+    landed "$(at planted-templates.txt)" "$(at templates-23.txt)" "$text"
+    control refused "$words" "a template with no instance: $text" "${held_templates[@]}"
+done <<'PLANTS'
+1 template(s) named never, in qbm/redis/parser/parser.h, instances in 0 scope(s)|  template <class T> int never(T) { return 3; }
+1 template(s) named never,|  template <class T> requires (sizeof(T) > 1) [[nodiscard]] int never(T) noexcept(false) { return 3; }
+1 template(s) named never,|  inline int never(auto a) { return 3; }
+1 template(s) named Answer,|  template <class T> struct Answer final : Base<T> { T held; };
+1 template(s) named operator,|  template <class T> bool operator<<(Null const &, T) { return true; }
+1 template(s) named operator,|  template <class T> int operator()(T) const { return 3; }
+<not read: ` inline bool operator|  inline bool operator%(Null const &, auto) { return true; }
+2 template(s) named serialize_command,|  template <class T> int serialize_command(T *) { return 3; }
+PLANTS
+while IFS= read -r text; do
+    plant_template "$text"
+    control taken "" "no template that needs an instance: $text" "${held_templates[@]}"
+done <<'PLANTS'
+  template <class T> int never(T);
+  template <> int never<int>(int) { return 3; }
+  template <class T> inline constexpr bool always = true;
+  template <class T> inline const std::string text_v{"a"};
+  template <class T> using alias = Array<T>;
+  template <class T> concept always = true;
+  template <class T> struct Answer;
+  inline const char *text() { return "template <class T> int never(T) { return 3; }"; }
+  inline int sum(int n) { auto add = [](auto a) { return a; }; return add(n); }
+PLANTS
+plant_template '  template <class T> int never(T) { return 3; }' /usr/include/other.h
+control taken "" "a template of another header" "${held_templates[@]}"
+with $'::parser\tother' "$(at instances-23.txt)" planted-instances.txt
+control refused "other has an instance, and no template of that name was read" "a template the reading misses" \
+    hold_templates 23 "$(at templates-23.txt)" "$(at planted-instances.txt)" "$(at bodies-23.txt)"
+with "$new"$'\tno body read' "$(at bodies-23.txt)" planted-bodies.txt
+control refused "$new: no body read" "a function whose body is not read" \
+    hold_templates 23 "$(at templates-23.txt)" "$(at instances-23.txt)" "$(at planted-bodies.txt)"
+
+with _Z10quick_looki "$(at blind-20.txt)" planted-blind-20.txt
+with _Z10quick_looki "$(at blind-23.txt)" planted-blind-23.txt
+control refused "both language modes: _Z10quick_looki" "a function of another namespace that calls expected" \
+    hold_blind "$(at planted-blind-20.txt)" "$(at planted-blind-23.txt)"
+control taken "" "one the C++23 object alone defines" hold_blind "$(at blind-20.txt)" "$(at planted-blind-23.txt)"
+without "$blind_control" "$(at blind-23.txt)" planted-blind-23.txt
+control refused "$blind_control, a control" "a reading that does not find the control" \
+    hold_blind "$(at blind-20.txt)" "$(at planted-blind-23.txt)"
+
+# One function of the parser's, given another last line in the C++23 object; then as many functions lost there as leave
+# the floor, and one more.
+one="$(awk -F '\t' 'FNR == NR { there[$1]; next }
+                    ($1 in there) && $1 !~ /abi_control|AbiControl/ && (one == "" || $1 < one) { one = $1 }
+                    END { print one }' "$(at bodies-20.txt)" "$(at bodies-23.txt)")"
+with "$one"$'\tret' "$(at bodies-23.txt)" planted-bodies.txt
+control refused "one name, two bodies (C++20, C++23): $one" "a function with two bodies" \
+    hold_bodies "$(at bodies-20.txt)" "$(at planted-bodies.txt)" "$parser_floor"
+lose() { # how many
+    awk -F '\t' -v lost="$1" 'FNR == NR { there[$1]; next }
+        ($1 in there) && $1 !~ /abi_control|AbiControl/ && !($1 in seen) { seen[$1] = ++n }
+        !(($1 in seen) && seen[$1] <= lost)' "$(at bodies-20.txt)" "$(at bodies-23.txt)" > "$(at planted-bodies.txt)"
+    landed "$(at planted-bodies.txt)" "$(at bodies-23.txt)"
+}
+lose $((shared - parser_floor + 1))
+control refused "$((parser_floor - 1)) function(s) of the parser's headers" "one function fewer than the floor" \
+    hold_bodies "$(at bodies-20.txt)" "$(at planted-bodies.txt)" "$parser_floor"
+lose $((shared - parser_floor))
+control taken "" "as many functions as the floor" \
+    hold_bodies "$(at bodies-20.txt)" "$(at planted-bodies.txt)" "$parser_floor"
+for name in "${controls[@]}"; do
+    without "^$name\$" "$(at bodies-23.txt)" planted-bodies.txt
+    control refused "the control $name has two bodies and was not told so" "a control not read in the C++23 object" \
+        hold_bodies "$(at bodies-20.txt)" "$(at planted-bodies.txt)" "$parser_floor"
+    without "^$name\$" "$(at bodies-20.txt)" planted-bodies.txt
+    control refused "the control $name has two bodies and was not told so" "a control not read in the C++20 object" \
+        hold_bodies "$(at planted-bodies.txt)" "$(at bodies-23.txt)" "$parser_floor"
 done
-if grep -q '^two bodies ' <<< "$verdict"; then
-    grep '^two bodies ' <<< "$verdict" | sed 's/^two bodies /one name, two bodies (C++20, C++23): /' | sort >&2
-    echo "each such function of the parser's headers needs a template discriminator" >&2
-    exit 1
-fi
-shared=$(($(sed -n 's/^shared //p' <<< "$verdict") - ${#controls[@]}))
-if [[ "$shared" -lt "$parser_floor" ]]; then
-    echo "$shared function(s) of the parser's headers are defined by both language modes' objects, at least $parser_floor" \
-        "expected under $cxx: the check no longer compares what it did. The floor is parser_floor in $0; only a change" \
-        "that takes functions out of the headers lowers it, to the count of that change" >&2
-    exit 1
-fi
+awk -F '\t' '$2 !~ /^R_/' "$(at bodies-20.txt)" > "$(at planted-20.txt)"
+awk -F '\t' '$2 !~ /^R_/' "$(at bodies-23.txt)" > "$(at planted-23.txt)"
+landed "$(at planted-23.txt)" "$(at bodies-23.txt)"
+control refused "the control ${controls[2]} has two bodies and was not told so" "bodies read without the symbols they call" \
+    hold_bodies "$(at planted-20.txt)" "$(at planted-23.txt)" "$parser_floor"
+with "${controls[2]}"$'\tret' "$(at bodies-23.txt)" planted-bodies.txt
+control refused "differ by more than the symbol they call" "a third control that differs by an instruction" \
+    hold_bodies "$(at bodies-20.txt)" "$(at planted-bodies.txt)" "$parser_floor"
+
 echo "parser functions one name in both language modes: $shared (at least $parser_floor), each one body (every function of" \
-    "qb::redis that is no template, and an instance of each of $(wc -l < "$build_dir/templates-23.txt" | tr -d ' ') function" \
+    "qb::redis that is no template, and an instance of each of $(wc -l < "$(at templates-23.txt)" | tr -d ' ') function" \
     "templates; not the bytes of a constant, nor a class's layout); the ${#expected_users[@]} functions that use expected" \
-    "are read in each, under names that tell the modes apart"
+    "are read in each, under names that tell the modes apart; $controls_answered controls answered as planted"
 
 for main_std in 20 23; do
     for helper_std in 20 23; do

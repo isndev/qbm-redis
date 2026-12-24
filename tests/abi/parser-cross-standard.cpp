@@ -47,7 +47,8 @@ instantiate_templates() {
 }
 
 // The comparison's controls: nobody calls them, and each has one name and two bodies. The first is outside qb::redis,
-// and its two bodies call the qb::expected of the language mode.
+// and its two bodies call the qb::expected of the language mode. abi_control_caller's two bodies hold the same
+// instructions and differ by the function they call alone, which the comparison reads in the relocations.
 inline bool
 abi_control_uses_expected(int value) {
     return qb::redis::parser::ParseResult<int>(value).has_value();
@@ -57,6 +58,25 @@ namespace qb::redis::parser {
 inline int
 abi_control_function() {
     return __cplusplus > 202002L ? 23 : 20;
+}
+
+inline int
+abi_control_called_in_20() {
+    return 1;
+}
+
+inline int
+abi_control_called_in_23() {
+    return 1;
+}
+
+inline int
+abi_control_caller() {
+#if __cplusplus > 202002L
+    return abi_control_called_in_23();
+#else
+    return abi_control_called_in_20();
+#endif
 }
 
 struct AbiControl {
