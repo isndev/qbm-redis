@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <gtest/gtest.h>
 #include <memory>
 #include <stdexcept>
@@ -145,10 +146,9 @@ TEST_F(PipelineCallbackTest, CallbacksRunInSendOrder) {
     EXPECT_EQ(order, (std::vector<int>{1, 2, 3}));
 }
 
-// A named callback is borrowed by ordinary command submission. It stays alive
-// until await() has dispatched both replies; its captures and mutable state are
-// the caller's original state throughout that interval.
-TEST_F(PipelineCallbackTest, NamedCallbackKeepsItsStateAcrossQueuedCommands) {
+// A callback given by name is copied by each command it is given to: each reply is answered by the copy its own command
+// kept, whose captures and mutable state start from those of the caller's object, and that object is left as it was.
+TEST_F(PipelineCallbackTest, NamedCallbackIsCopiedByEachQueuedCommand) {
     std::vector<std::string> replies;
     std::vector<std::string> captures;
     std::vector<unsigned>    invocations;
@@ -169,8 +169,37 @@ TEST_F(PipelineCallbackTest, NamedCallbackKeepsItsStateAcrossQueuedCommands) {
 
     EXPECT_EQ(replies, (std::vector<std::string>{"first", "second"}));
     EXPECT_EQ(captures, (std::vector<std::string>{"named-callback-state", "named-callback-state"}));
-    EXPECT_EQ(invocations, (std::vector<unsigned>{1u, 2u})) << "the named callback remains caller-owned";
+    EXPECT_EQ(invocations, (std::vector<unsigned>{1u, 1u})) << "each command calls the copy it kept";
     EXPECT_EQ(redis.pending_reply_count(), 0u);
+
+    callback(qb::redis::Reply<std::string>{true, "third", nullptr, ""});
+    EXPECT_EQ(captures.back(), "named-callback-state") << "a copy was made, nothing was moved out";
+    EXPECT_EQ(invocations.back(), 1u) << "the caller's own object was never called by a command";
+}
+
+// std::ref() shares it: one object answers both replies, and it is the caller's, which stays alive until await() has
+// dispatched them.
+TEST_F(PipelineCallbackTest, CallbackGivenByStdRefKeepsItsStateAcrossQueuedCommands) {
+    std::vector<std::string> replies;
+    std::vector<unsigned>    invocations;
+    auto                     callback = [calls = 0u, &replies, &invocations](qb::redis::Reply<std::string> &&reply) mutable {
+        EXPECT_TRUE(reply.ok()) << reply.error();
+        replies.push_back(reply.result());
+        invocations.push_back(++calls);
+    };
+
+    redis.ping(std::ref(callback), "first");
+    redis.ping(std::ref(callback), "second");
+    EXPECT_EQ(redis.pending_reply_count(), 2u);
+
+    redis.await();
+
+    EXPECT_EQ(replies, (std::vector<std::string>{"first", "second"}));
+    EXPECT_EQ(invocations, (std::vector<unsigned>{1u, 2u})) << "both replies went to the caller's object";
+    EXPECT_EQ(redis.pending_reply_count(), 0u);
+
+    callback(qb::redis::Reply<std::string>{true, "third", nullptr, ""});
+    EXPECT_EQ(invocations.back(), 3u);
 }
 
 TEST_F(PipelineCallbackTest, RvalueMoveOnlyCallbackSurvivesQueuedSubmission) {
