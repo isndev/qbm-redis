@@ -98,6 +98,7 @@ class Server {
     Manner                _manner;
     std::atomic<bool>     _stop{false};
     std::atomic<int>      _accepted{0};
+    std::atomic<int>      _heard{0};
     std::thread           _thread;
 
     static std::string
@@ -159,6 +160,7 @@ class Server {
                 for (int n; (n = peer->sock.read(buffer, sizeof buffer)) > 0;)
                     peer->in.append(buffer, static_cast<std::size_t>(n));
                 for (auto command = next(peer->in); !command.empty(); command = next(peer->in)) {
+                    ++_heard;
                     if (_manner == Manner::answers)
                         peer->out += answer(command);
                     else if (_manner == Manner::babbles)
@@ -194,6 +196,11 @@ public:
     [[nodiscard]] int
     accepted() const noexcept {
         return _accepted;
+    }
+    /// The commands read, on every connection.
+    [[nodiscard]] int
+    heard() const noexcept {
+        return _heard;
     }
 };
 
@@ -510,6 +517,58 @@ TEST_F(AwaitEndsTheOldLink, TheWaitIsBoundedByTheCommandTimeoutOnTheNextLinkToo)
     ASSERT_TRUE(run_until([&] { return scene.returned; }));
     run_until([] { return false; }, 20ms);
     EXPECT_EQ(scene.told, (Events{"one:ok", "lost:user", "up", "link1:up", "held1:failed", "lost:peer", "down:peer", "back1"}));
+}
+
+TEST_F(AwaitEndsTheOldLink, AHandlerOfTheNextLinkThatWaitsIsNotHandedTheSameReplyAgain) {
+    // The io never enters a link one of whose handlers is on the stack, and the wait that serves the next link does not
+    // either: the reply being handed out is still at the front of what was read, and would answer the command behind it.
+    // What a handler waits for on its own link, first or next, the command's deadline ends.
+    const Watchdog                bound{"AHandlerOfTheNextLinkThatWaits"};
+    Server                        first{Manner::answers}, second{Manner::answers};
+    Scene<qb::redis::tcp::client> scene;
+    scene.watch();
+    open(scene, first.port());
+    scene.send("one", [&] {
+        scene.client.disconnect();
+        scene.client.connect([](bool) {}, uri_of(second.port()), 5s);
+        scene.send("held", [&] {
+            scene.client.set_command_timeout(100ms);
+            scene.send("inner");
+            scene.client.await();
+            scene.told.push_back("back from the inner wait");
+        });
+        scene.send("behind");
+        scene.client.await();
+        scene.told.push_back("back");
+        scene.returned = true;
+    });
+    ASSERT_TRUE(run_until([&] { return scene.returned; }));
+    run_until([] { return false; }, 20ms);
+    EXPECT_EQ(scene.told, (Events{
+                              "one:ok", "lost:user", "up", "held:ok", "behind:failed", "inner:failed", "lost:peer", "down:peer",
+                              "back from the inner wait", "back"
+                          }));
+}
+
+TEST_F(AwaitEndsTheOldLink, WhatTheHandlerQueuedBeforeItsDisconnectLeavesAsWithoutTheWait) {
+    const Watchdog bound{"WhatTheHandlerQueued"};
+    for (const bool waits : {false, true}) {
+        Server                        first{Manner::answers}, second{Manner::answers};
+        Scene<qb::redis::tcp::client> scene;
+        scene.next = second.port();
+        open(scene, first.port());
+        scene.send("one", [&] {
+            scene.send("last");
+            scene.client.disconnect();
+            scene.link("1");
+            scene.send("held");
+            if (waits)
+                scene.client.await();
+        });
+        ASSERT_TRUE(run_until([&] { return scene.told.size() == 4; }));
+        EXPECT_EQ(scene.told, (Events{"one:ok", "last:failed", "link1:up", "held:ok"})) << waits;
+        EXPECT_TRUE(run_until([&] { return first.heard() == 2; }, 2000ms)) << "the first server never heard the last command, waits: " << waits;
+    }
 }
 
 TEST_F(AwaitEndsTheOldLink, AReconnectionRunBringsTheNextLinkUpUnderTheHookThatWaitsForIt) {
