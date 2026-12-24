@@ -60,9 +60,14 @@ done
 # A third object a language mode, compared and never linked: every function of the parser's headers that is no template
 # is in it, called or not. GCC and Clang each have their option for that, and Clang's holds at -O0 alone. A function
 # marked always_inline leaves no code of its own under Clang, so the mark is taken off there.
+#
+# parser_floor: how many functions the comparison below reads, at least. Measured: 316 under Clang 22 and 381 under
+# g++ 14 (which keeps a constructor under two names), on x86-64 as on arm64, and there under asan, tsan and coverage
+# too. What the floor lets go is less than the smallest of the parser's four headers holds, some forty: a run that lost
+# one header fails. Only a change that takes functions out of the headers may lower it.
 case "$("$cxx" -dM -E -x c++ /dev/null)" in
-    *__clang__*) emit_all=-femit-all-decls ;;
-    *) emit_all=-fkeep-inline-functions ;;
+    *__clang__*) emit_all=-femit-all-decls parser_floor=300 ;;
+    *) emit_all=-fkeep-inline-functions parser_floor=360 ;;
 esac
 for std in 20 23; do
     "$cxx" -std="c++$std" -O0 -g "$emit_all" -Dalways_inline=noinline "${extra[@]}" "${defines[@]}" "${includes[@]}" \
@@ -258,12 +263,13 @@ if grep -q '^two bodies ' <<< "$verdict"; then
     exit 1
 fi
 shared=$(($(sed -n 's/^shared //p' <<< "$verdict") - ${#controls[@]}))
-if [[ "$shared" -lt 1 ]]; then
-    echo "no function of the parser's headers is defined by both language modes' objects: the check compared nothing" >&2
+if [[ "$shared" -lt "$parser_floor" ]]; then
+    echo "$shared function(s) of the parser's headers are defined by both language modes' objects, at least $parser_floor" \
+        "expected under $cxx: the check no longer compares what it did" >&2
     exit 1
 fi
-echo "parser functions one name in both language modes: $shared, each one body (every function that is no template, and" \
-    "an instance of each of $(wc -l < "$build_dir/templates-23.txt" | tr -d ' ') function templates)"
+echo "parser functions one name in both language modes: $shared (at least $parser_floor), each one body (every function" \
+    "that is no template, and an instance of each of $(wc -l < "$build_dir/templates-23.txt" | tr -d ' ') function templates)"
 
 for main_std in 20 23; do
     for helper_std in 20 23; do

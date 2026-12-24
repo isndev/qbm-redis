@@ -206,8 +206,14 @@ jobs:
             *) echo "::error::configured with '${got}', not clang++-${LLVM_VERSION}"; exit 1 ;;
           esac
 
-      - name: C++20 and C++23 compiled extractor ABI
+      # Under both compilers the build profile installs: each has its own option to emit a function nobody calls and makes
+      # its own bodies of the same source, so one that differs between the language modes can show under one of them
+      # alone. The script holds how many functions it must have compared, a floor for each compiler.
+      - name: C++20 and C++23 compiled extractor ABI (clang++)
         run: QB_EXPECTED_ABI_REQUIRE_SPLIT=1 CXX="clang++-${LLVM_VERSION}" ./module/scripts/check-expected-abi.sh "${GITHUB_WORKSPACE}/qb"
+
+      - name: C++20 and C++23 compiled extractor ABI (g++)
+        run: QB_EXPECTED_ABI_REQUIRE_SPLIT=1 CXX=g++-14 ./module/scripts/check-expected-abi.sh "${GITHUB_WORKSPACE}/qb"
 
       # Registration floors need only the configure step, so a suite that vanished from
       # registration fails here rather than being silently absent from the totals later.
