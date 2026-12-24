@@ -225,9 +225,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   (`on(event::dispose&&)`), then looks again at who owns the client. `setup_connection()` installs its link before
   it returns, as it always did, except in that one case: it keeps the socket, the client reads `connecting`, and
   the link is installed from the loop once the teardown is over; a `disconnect()` made meanwhile closes the socket.
-  The wait has no deadline of its own -- `connect(timeout)` and an attempt's limit bound the transport and the
-  handshake, not this -- because it ends when the handler on the stack returns: a handler that waits synchronously
-  for the link it has just asked for does not see it come up.
+  `await()` called from that handler, or from a failure callback or the hook of a lost link, does not wait for that
+  end, it makes it: what was in flight fails, `on_disconnected` fires, each once, then the next link comes up and is
+  served until the wait is over -- `disconnect(); connect(); get(k, f); await();` returns with both answered. In 3.3.0
+  that wait returned too, but over the link still being read, and the new link was lost when the handler returned. The
+  replies the same read had brought for the ended link are dropped. A handler that runs the loop itself (`async::run()`,
+  `run_sync()`) sees the link come up only once it has returned, and no `connect(timeout)` bounds that wait.
+  What is told of a lost link -- the failures, the hook -- is told once its transport has ended, where 3.3.0 told it just
+  before. `qbm-redis-test-system-await-under-a-handler` holds the wait, for the client and both consumers.
 - **A consumer's callback that ends its link is no longer handed the rest of that link's read (Huly QB-1278).** One
   read can bring several pushes. When the callback of the first called `disconnect()`, the teardown waited for the
   read dispatch to return and the dispatch went on: the callback received the next message of the link it had just
@@ -244,8 +249,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
 - **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
   consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
   every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler
-  asked meanwhile was lost, and the main loop went on. Both now pump through `detail::pump_while()`, which ends with
-  qb-io's `listener::relay_break()` (qb 3.4): the main loop ends when the handler that awaited returns. Called from a
+  asked meanwhile was lost, and the main loop went on. Both now end their pump with qb-io's
+  `listener::relay_break()` (qb 3.4): the main loop ends when the handler that awaited returns. Called from a
   deferred callback `await()` needed nothing: there qb's loop says a kept break again by itself. Held by
   `CommandRetry.ABreakAskedWhileAwaitSpinsEndsTheLoopItWasAskedOf`.
 

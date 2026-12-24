@@ -320,10 +320,10 @@ on `RESET`. After a reconnect, treat the connection as having **no** transaction
 one.
 
 > `reset_transaction_state()` is one of three same-named `reset` surfaces in the client; do not confuse it with the
-> others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:208-211`) and the server-facing `RESET` command
+> others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:209-212`) and the server-facing `RESET` command
 > in [connection.md](./connection.md) (`connection_commands.h:303-323`). This one only clears the client-side MULTI flag.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:72-81,315-326, qbm/redis/src/qbm/redis/redis.h:2334-2335 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:72-81,315-326, qbm/redis/src/qbm/redis/redis.h:2529-2530 -->
 
 ---
 
