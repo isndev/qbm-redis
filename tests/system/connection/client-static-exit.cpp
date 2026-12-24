@@ -410,12 +410,19 @@ TEST_F(RedisClientStaticExitOnceDeathTest, ExitFromTheCallbackOfAReply) {
 }
 
 // What a client told ends at the tail of the loop's pass. A process that ends in that pass, from another client's callback:
-// the loop, as it goes, ends it.
+// the loop, as it goes, ends it. The peers are scripted in both tiers: the two answers are written before the loop looks.
 [[noreturn]] void
 run_two_clients_read_in_one_pass() {
     std::atexit(judge);
-    relay                 &first  = redis_peer();
-    relay                 &second = redis_peer();
+    static int answered = 0;
+    relay     &first    = new_peer();
+    relay     &second   = new_peer();
+    for (relay *one : {&first, &second})
+        one->answer([](std::string &unread) {
+            auto out = answer_commands(unread);
+            answered += !out.empty();
+            return out;
+        });
     static at_exit<client> object{address(first)};
     static client          other{address(second)};
     make_ready(object.client, first);
@@ -427,10 +434,11 @@ run_two_clients_read_in_one_pass() {
                 std::exit(3); // what this one keeps is on the stack: it does not end
         });
     pump_for(nullptr, 20ms); // both commands leave
-    for (int turn = 0; turn < 3; ++turn)
+    answered = 0;
+    for (const auto deadline = steady::now() + 30s; answered < 2 && steady::now() < deadline;)
         for (relay *one : {&first, &second})
-            one->step(); // both answers are there before the loop looks
-    std::this_thread::sleep_for(20ms);
+            one->step();
+    std::this_thread::sleep_for(20ms); // written, then there to be read
     pump_for(nullptr, 30s);
     setup_failed("the replies never came");
 }
