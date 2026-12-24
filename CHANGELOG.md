@@ -79,6 +79,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
   MULTI's own failure (never on the nested-MULTI error, never for a MULTI submitted after it), on RESET -- the
   client's own or through a view -- and on the loss of the link the MULTI was sent on; a MULTI held for the next link
   keeps it. `stats().oneway` (`qb_redis_oneway_total`) counts the commands of the batches the server confirmed.
+  `redirects` and `oneway` stand behind the ten members `qb::redis::stats` has in 3.3.0: an initializer by position
+  fills what it filled; a structured binding of a `stats` names twelve members now.
   `qbm-redis-bench-oneway-batch` (client, loopback and an in-process peer) counts 2.07--2.31 allocations per SET sent
   the usual way and 0.03--0.25 per SET of a batch of 256 or 16 (the batch's completion handler and buffers, once),
   and times both. A server that rejects the ON after applying the OFF (`-BUSY` while another client's script outlasts

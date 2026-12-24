@@ -5,6 +5,14 @@
 #include <qbm/redis/metrics.h>
 
 namespace redis_metrics_test {
+// 3.3.0's members come first, in 3.3.0's order: its initializer by position -- a program's mock -- compiles against any
+// later stats, and must go on giving each of them its own value. A new count stands after them, or this does not build.
+constexpr qb::redis::stats by_position{1, 2, 3, 4, {5}, 6, 7, 8, 9, 10};
+static_assert(by_position.commands == 1 && by_position.errors == 2 && by_position.failed == 3 && by_position.held == 4);
+static_assert(by_position.by_family[0] == 5 && by_position.retries == 6 && by_position.reconnects == 7);
+static_assert(by_position.gaps == 8 && by_position.messages_received == 9 && by_position.messages_dropped == 10);
+static_assert(by_position.redirects == 0 && by_position.oneway == 0);
+
 TEST(RedisMetrics, TotalsAndFamiliesAreSeparateExactCounters) {
     qb::redis::stats        stats;
     constexpr std::uint64_t first = 9007199254740993ULL;
