@@ -55,7 +55,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
   the pool's destructor -- where a callback or a hook that asks the pool for a node is refused: `get()` returns
   `nullptr` once the pool is being destroyed, and neither makes a node's client nor connects one again; a node
   client of one's own resolver destroyed with a command on it ends the seed's hold with that command. A resolver that
-  throws hands the redirection to the caller. "Inside MULTI" is read from what was submitted: a command pipelined
+  throws hands the redirection to the caller; one that destroys the seed, asked about another node's answer, drops the
+  command with it. "Inside MULTI" is read from what was submitted: a command pipelined
   behind a `multi()` not yet answered reaches the caller unfollowed, and so does a redirection to a client with a
   `multi()` submitted. Held by `qbm-redis-test-system-cluster-redirects` (loopback nodes) and
   `qbm-redis-test-unit-redirection`.
@@ -279,10 +280,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
   The client stays `down` with the reason the loss gave it.
   `qbm-redis-test-system-lifecycle-in-reply-handler` holds the three entries.
 - **A client may be destroyed by what it tells (Huly QB-1284).** The callback of a command that ends without a reply,
-  `on_disconnected`, `on_down`, `on_connected`, `on_retry` and a `connect(callback)`'s verdict may each destroy the
-  client that runs it, also inside `disconnect()`, which read the client again behind them. What the client had left to
-  tell is discarded with it. The callback of a reply and a consumer's `on_message` still may not: the read below them is
-  the client's own. They hand the client to the loop (`qb::io::async::defer`). The same suite holds it.
+  `on_disconnected`, `on_down`, `on_connected`, `on_retry` (of a run, of a `retrying()` command that ended without a
+  reply) and a `connect(callback)`'s verdict may each destroy the client that runs it, also inside `disconnect()`, which
+  read the client again behind them. What the client had left to tell is discarded with it. The callback of a reply and a
+  consumer's `on_message` still may not: the read below them is the client's own. They hand the client to the loop
+  (`qb::io::async::defer`). The same suite and `qbm-redis-test-system-command-retry` hold it.
 - **A callback may own the last reference to its client and end inside the call it is given to (Huly QB-1284).** A call
   moves its callback to where it is kept, and the one it was moved from may end there: a temporary, or the small target
   of a `std::function` whose library ends it as it moves it, as Microsoft's does. A setter ends the callable it replaces.
