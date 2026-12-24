@@ -522,27 +522,30 @@ private:
     };
 
     /// Where a connect() reports: its awaiter's coroutine, or its callback.
-    struct connect_completion {
+    struct connect_completion final : detail::shared_callable {
         std::coroutine_handle<>   waiter;
         std::function<void(bool)> callback;
+        connector                *client = nullptr; ///< of a callback, which a client that is gone never calls
+        std::shared_ptr<bool>     alive;
         bool                      ok = false;
-
-        void
-        settle(bool value) {
-            ok = value;
-            if (waiter) {
-                auto h = std::exchange(waiter, {});
-                ::qb::io::async::resume_via_current(h);
-            } else if (callback) {
-                auto cb = std::move(callback);
-                cb(value);
-            }
-        }
     };
+
+    /// Report to whoever waits, once.
+    static void
+    settle_(std::shared_ptr<connect_completion> const &done, bool value) {
+        done->ok = value;
+        if (done->waiter) {
+            auto h = std::exchange(done->waiter, {});
+            ::qb::io::async::resume_via_current(h);
+        } else if (done->alive && *std::exchange(done->alive, nullptr)) {
+            done->client->_ended.let_go(done);
+            done->callback(value);
+        }
+    }
 
     qb::io::uri _uri;
     /// Null: no run. By pointer, as every callable the client holds (set_hook_()).
-    std::shared_ptr<RetryPolicy> _reconnect_policy;
+    detail::hook_of<RetryPolicy> _reconnect_policy;
     qb::io::connection_state     _state         = qb::io::connection_state::idle;
     qb::io::down_reason          _down_reason   = qb::io::down_reason::user;
     qb::io::down_reason          _loss_cause    = qb::io::down_reason::peer; ///< why the last link went away
@@ -570,12 +573,12 @@ private:
     std::optional<std::string>      _hs_user;
     std::optional<std::string>      _hs_password;
     std::optional<long long>        _hs_db;
-    std::shared_ptr<handshake_hook> _hs_hook;
+    detail::hook_of<handshake_hook> _hs_hook;
     // Observability hooks: empty until set, read only on the cold transitions.
     // Shared with the call that runs one: a hook may replace itself, or destroy the client.
-    std::shared_ptr<std::function<void()>>                    _on_connected;
-    std::shared_ptr<std::function<void(qb::io::down_reason)>> _on_disconnected;
-    std::shared_ptr<std::function<void(qb::io::down_reason)>> _on_down;
+    detail::hook_of<std::function<void()>>                    _on_connected;
+    detail::hook_of<std::function<void(qb::io::down_reason)>> _on_disconnected;
+    detail::hook_of<std::function<void(qb::io::down_reason)>> _on_down;
     qb::redis::stats                                          _stats{}; ///< what this client or consumer has done (stats(), Huly QB-134)
     bool                  _lost_since_ready = false; ///< a ready link was lost, not by disconnect(): the next ready is a reconnect
     std::shared_ptr<bool> _alive{std::make_shared<bool>(true)};
@@ -608,6 +611,8 @@ private:
     std::size_t _own_read     = 0;
     std::size_t _own_written  = 0;
     std::size_t _own_messages = 0;
+    /// What the client was given that ended while it read.
+    detail::ended_callables _ended;
     /// The attempts and adoptions that wait for the last link's teardown to be over. Shared: an awaiter whose frame
     /// is destroyed after the client leaves the list by it, not by the client.
     struct link_gate {
@@ -813,9 +818,10 @@ private:
     /// must leave the buffer alone: the link it read from was ended under it (`end_old_link_()`), `in()` is the next one's.
     void
     flush(std::size_t size) noexcept {
-        if (_dispatch_held) [[unlikely]] {
-            _dispatch_held = false; // that pass is over: the io serves the link from its next readiness on
-            return;
+        if (_ended.read_over()) [[unlikely]] {
+            _ended.end_in_the_loop();
+            if (std::exchange(_dispatch_held, false))
+                return; // that pass is over: the io serves the link from its next readiness on
         }
         this->in().free_front(size);
     }
@@ -837,6 +843,7 @@ private:
         }
         (void) write_queued_();
         _dispatch_held = true;
+        _ended.ask_read_over();
         this->protocol()->reset();
         this->dispose();
     }
@@ -962,7 +969,7 @@ private:
         if (epoch != _epoch || _state != qb::io::connection_state::ready)
             return; // a marker or a release callback disconnected
         if (const auto hook = _on_connected)
-            notify_(*hook, "on_connected");
+            notify_(hook->value, "on_connected");
     }
 
     /// The message held work fails with when the client goes down for `reason`. A spent run's carries how its last
@@ -1006,11 +1013,12 @@ private:
         if (epoch != _epoch)
             return; // a failure callback connected again: the client did not stay down
         if (const auto hook = _on_down)
-            notify_(*hook, "on_down", reason);
+            notify_(hook->value, "on_down", reason);
     }
 
     void
     on(typename redis_protocol::message msg) {
+        _ended.read_begins(); // until flush(), which the io calls when the protocol has told the last reply
         derived().on(std::move(msg));
     }
 
@@ -1096,7 +1104,7 @@ private:
             // on_connected / on_disconnected strictly alternate.
             _loss_step = loss_step::decision;
             if (const auto hook = _on_disconnected)
-                notify_(*hook, "on_disconnected", _loss_told);
+                notify_(hook->value, "on_disconnected", _loss_told);
             if (!*alive)
                 return;
         }
@@ -1130,7 +1138,7 @@ private:
         }
         _state      = qb::io::connection_state::reconnecting;
         _recovering = true;
-        auto policy = *_reconnect_policy;
+        auto policy = _reconnect_policy->value;
         ::qb::io::async::coro_scheduler().spawn(run_(std::move(policy), _alive, _epoch));
     }
 
@@ -1156,6 +1164,27 @@ private:
         return policy.connect_timeout > qb::duration::zero() ? policy.connect_timeout : qb::duration{std::chrono::seconds(3)};
     }
 
+    /// A callable a coroutine of the client holds for itself. Its frame may end under the client's own read, when a handler
+    /// of that read runs the loop.
+    template <typename Hook>
+    class held_by_frame {
+        connector            &_client;
+        std::shared_ptr<bool> _alive;
+        Hook                 &_hook;
+
+    public:
+        held_by_frame(connector &client, std::shared_ptr<bool> alive, Hook &hook) noexcept
+            : _client(client)
+            , _alive(std::move(alive))
+            , _hook(hook) {}
+        held_by_frame(held_by_frame const &)            = delete;
+        held_by_frame &operator=(held_by_frame const &) = delete;
+        ~held_by_frame() {
+            if (_hook && *_alive && _client._ended.in_read()) [[unlikely]]
+                _client._ended.let_go(std::make_shared<detail::kept_hook<Hook>>(std::move(_hook)));
+        }
+    };
+
     /**
      * @brief The one engine behind every connect form and the reconnection run: attempts until the client is
      *        ready, the handshake is refused, the policy is spent, or the lifecycle is superseded.
@@ -1165,7 +1194,8 @@ private:
      */
     qb::io::async::task<bool>
     establish_(RetryPolicy policy, run_mode mode, std::shared_ptr<bool> alive, std::uint64_t epoch) {
-        static thread_local std::mt19937 rng_{std::random_device{}()};
+        static thread_local std::mt19937               rng_{std::random_device{}()};
+        const held_by_frame<decltype(policy.on_retry)> on_retry{*this, alive, policy.on_retry};
         const auto         between = mode == run_mode::recovery ? qb::io::connection_state::reconnecting : qb::io::connection_state::connecting;
         const qb::duration limit   = attempt_timeout_(policy);
         int                attempt = 0;
@@ -1297,14 +1327,15 @@ private:
             if (auto end = judge(r.ok(), r.raw() != nullptr, r.error()))
                 co_return finish_attempt_(*end);
         }
-        std::optional<handshake_hook> hook; // ends with this frame: a hook may own the last reference to the client
+        handshake_hook                      hook; // ends with this frame: a hook may own the last reference to the client
+        const held_by_frame<handshake_hook> hook_end{*this, alive, hook};
         if (_hs_hook) {
             // A copy: the hook may be replaced while it runs, and the closure it calls must outlive it.
-            hook.emplace(*_hs_hook);
+            hook                = _hs_hook->value;
             bool        verdict = false;
             std::string why;
             try {
-                verdict = co_await (*hook)(hs);
+                verdict = co_await hook(hs);
             } catch (const std::exception &ex) {
                 why = ex.what();
             } catch (...) {
@@ -1352,7 +1383,7 @@ private:
     qb::io::async::task<void>
     connect_flow_(RetryPolicy policy, std::shared_ptr<connect_completion> done, std::shared_ptr<bool> alive, std::uint64_t epoch) {
         const bool ok = co_await establish_(std::move(policy), run_mode::single, alive, epoch);
-        done->settle(ok && *alive);
+        settle_(done, ok && *alive);
     }
 
     /// connect_with_retry(): on_retry may own the last reference to the client, and ends once on its way to this frame.
@@ -1388,12 +1419,53 @@ protected:
     /// after. Either may own the last reference to the client.
     template <typename Hook>
     void
-    set_hook_(std::shared_ptr<Hook> &kept, std::type_identity_t<Hook> &&hook) const {
+    set_hook_(detail::hook_of<Hook> &kept, std::type_identity_t<Hook> &&hook) {
         const client_life<Hook> life{*this};
-        auto                    next = std::make_shared<Hook>(std::move(hook));
-        if (life)
-            kept.swap(next);
+        auto                    next = std::make_shared<detail::kept_hook<Hook>>(std::move(hook));
+        if (!life) [[unlikely]]
+            return;
+        kept.swap(next);
+        _ended.let_go(std::move(next));
     }
+
+    /// Take a hook off.
+    template <typename Hook>
+    void
+    drop_hook_(detail::hook_of<Hook> &kept) {
+        _ended.let_go(std::exchange(kept, nullptr));
+    }
+
+    /// Let go of a share of something the client was given.
+    void
+    let_go_(std::shared_ptr<detail::shared_callable> callable) noexcept {
+        _ended.let_go(std::move(callable));
+    }
+
+    /// Tell a handler the one reply of its command, read from the server. It ends once the read is over.
+    void
+    complete_(std::unique_ptr<IReply> &handler, std::unique_ptr<ReplyValue> &reply) {
+        handler.release()->complete(reply, &_ended);
+    }
+
+    /// Ends, with its scope, the handler of a command that is told without a reply of the server: its callback has run, and
+    /// may have destroyed the client.
+    class last_call {
+        connector               &_client;
+        std::shared_ptr<bool>    _alive;
+        std::unique_ptr<IReply> &_handler;
+
+    public:
+        last_call(connector &client, std::unique_ptr<IReply> &handler) noexcept
+            : _client(client)
+            , _alive(client._alive)
+            , _handler(handler) {}
+        last_call(last_call const &)            = delete;
+        last_call &operator=(last_call const &) = delete;
+        ~last_call() {
+            if (_handler && *_alive)
+                _handler.release()->end(_client._ended);
+        }
+    };
 
     // The derived class's part of the lifecycle. A derived class that needs one declares its own, which hides
     // the default; the connector calls them through derived().
@@ -1529,13 +1601,14 @@ protected:
     void
     fail_soon_(std::unique_ptr<IReply> handler, std::string reason) {
         ++_failing_soon;
-        std::shared_ptr<IReply> shared{std::move(handler)};
+        auto shared = std::make_shared<std::unique_ptr<IReply>>(std::move(handler));
         qb::io::async::defer([alive = _alive, shared, reason = std::move(reason), this]() {
             if (!*alive)
                 return;
             --_failing_soon;
+            const last_call last{*this, *shared};
             try {
-                shared->fail(reason);
+                (*shared)->fail(reason);
             } catch (const std::exception &ex) {
                 QB_LOG_WARN("[qbm][redis] callback error: " << ex.what());
             } catch (...) {
@@ -1768,12 +1841,13 @@ public:
         auto callable = std::make_shared<std::decay_t<Func>>(std::forward<Func>(func));
         if (!*alive) [[unlikely]]
             return; // the callback's own end destroyed the client
-        done->callback = [alive, callable](bool ok) {
-            if (*alive)
-                (*callable)(ok);
+        done->callback = [callable](bool ok) {
+            (*callable)(ok);
         };
+        done->client = this;
+        done->alive  = std::move(alive);
         if (!begin_connect_(timeout, done)) {
-            qb::io::async::defer([done]() { done->settle(false); });
+            qb::io::async::defer([done]() { settle_(done, false); });
         }
     }
 
@@ -1891,7 +1965,7 @@ public:
     /** @brief Disarm the reconnection run for the next loss (a run in progress still finishes). */
     void
     disable_auto_reconnect() noexcept {
-        _reconnect_policy.reset();
+        drop_hook_(_reconnect_policy);
     }
 
     /** @brief Whether a reconnection run is in progress: from the loss until it is ready or down. */
@@ -1933,7 +2007,7 @@ public:
         if (hook)
             set_hook_(_hs_hook, std::move(hook));
         else
-            _hs_hook.reset();
+            drop_hook_(_hs_hook);
         return derived().self_();
     }
 
@@ -2083,6 +2157,23 @@ private:
 // Redis awaiter
 // ============================================================================
 
+/// The callback of an awaited command: its end releases nothing but a flag.
+template <typename Awaiter, typename T>
+struct awaited_reply {
+    Awaiter              *awaiter;
+    std::shared_ptr<bool> valid;
+
+    void
+    operator()(Reply<T> &&reply) const {
+        if (!*valid)
+            return; // the frame that waited is gone
+        awaiter->result_ = std::move(reply);
+        qb::io::async::resume_via_current(awaiter->handle_);
+    }
+};
+template <typename Awaiter, typename T>
+inline constexpr bool ends_quietly_v<awaited_reply<Awaiter, T>> = true;
+
 /**
  * @class redis_awaiter
  * @brief Coroutine awaiter for Redis command results
@@ -2093,6 +2184,8 @@ private:
  */
 template <typename T, typename Operation>
 class redis_awaiter {
+    friend struct awaited_reply<redis_awaiter, T>;
+
     Reply<T>                result_;
     std::coroutine_handle<> handle_;
     std::shared_ptr<bool>   valid_{std::make_shared<bool>(true)};
@@ -2115,14 +2208,8 @@ public:
     void
     await_suspend(std::coroutine_handle<> h) {
         qb::io::async::track_suspension(h, "redis");
-        handle_    = h;
-        auto valid = valid_;
-        operation_([this, valid](Reply<T> &&reply) {
-            if (!*valid)
-                return;
-            result_ = std::move(reply);
-            qb::io::async::resume_via_current(handle_);
-        });
+        handle_ = h;
+        operation_(awaited_reply<redis_awaiter, T>{this, valid_});
     }
 
     [[nodiscard]] Reply<T>
@@ -2160,6 +2247,7 @@ make_redis_awaiter(Func &&operation) {
  * @par Destruction
  * Never from the callback of a reply, nor from a consumer's `on_message` or `on_gap`: the read below them is the client's
  * own. Hand the client, a `std::shared_ptr`, to the loop there: `qb::io::async::defer([last = std::move(client)] {})`.
+ * A callback may own the client and destroy it by its end: what ends under that read is ended by the loop, once it is over.
  *
  * @tparam QB_IO_ I/O transport type (e.g. qb::io::transport::tcp)
  */
@@ -2197,6 +2285,8 @@ public:
     using server_commands<Redis<QB_IO_>>::command;
 
 private:
+    using last_call = typename connector<QB_IO_, Redis<QB_IO_>>::last_call;
+
     /**
      * @struct PendingReply
      * @brief One in-flight command awaiting its positional RESP reply: 16 bytes.
@@ -2272,7 +2362,7 @@ private:
     /// Latency stats, allocated as one block by set_latency_stats(true); null when off.
     std::unique_ptr<latency_state> _latency;
     /// Told of every completed command; null by default (one predictable branch per completion).
-    std::shared_ptr<std::function<void(command_info const &)>> _on_command_complete;
+    detail::hook_of<std::function<void(command_info const &)>> _on_command_complete;
     /// Verbs the command table does not know (module commands), interned on first use so a completion can
     /// name them; stable addresses, looked up by view.
     std::deque<std::string>                                 _other_verbs;
@@ -2386,9 +2476,10 @@ private:
 
     /// Refuse a command before anything of it is written: counted, then its handler failed with `reason`.
     QB_NOINLINE void
-    refuse_(IReply &handler, std::uint16_t const verb, std::string const &reason) {
+    refuse_(std::unique_ptr<IReply> handler, std::uint16_t const verb, std::string const &reason) {
         complete_failed_(verb, verb_family_(verb), qb::mono_time{}, reason);
-        handler.fail(reason);
+        const last_call last{*this, handler};
+        handler->fail(reason);
     }
 
     /// The histograms and the hook. An exception escaping the hook is contained and logged.
@@ -2405,7 +2496,7 @@ private:
             return;
         try {
             const command_info info{family, verb_name_(verb), took, outcome == command_outcome::ok, outcome, error};
-            (*hook)(info);
+            hook->value(info);
         } catch (const std::exception &ex) {
             QB_LOG_WARN("[qbm][redis] on_command_complete hook error: " << ex.what());
         } catch (...) {
@@ -2439,10 +2530,11 @@ private:
         }
     }
 
-    static void
-    fail_monitor(IReply &handler, const std::string &reason) {
+    void
+    fail_monitor(MonitorSession &session, const std::string &reason) {
+        const last_call last{*this, session.handler};
         try {
-            handler.fail(reason);
+            session.handler->fail(reason);
         } catch (const std::exception &ex) {
             QB_LOG_WARN("[qbm][redis] MONITOR callback error: " << ex.what());
         } catch (...) {
@@ -2469,7 +2561,7 @@ private:
         if (session->terminal) {
             auto reason = std::move(*session->terminal);
             session->terminal.reset();
-            fail_monitor(*session->handler, reason);
+            fail_monitor(*session, reason);
         }
     }
 
@@ -2482,7 +2574,7 @@ private:
         if (session->delivering)
             session->terminal = reason;
         else
-            fail_monitor(*session->handler, reason);
+            fail_monitor(*session, reason);
     }
 
     [[nodiscard]] static bool
@@ -2604,7 +2696,7 @@ private:
         // reply/command FIFO desynchronizes permanently. The plain client does
         // not consume pushes, so discard them. (RedisConsumer overrides this to
         // route pub/sub messages.)
-        if (msg.reply && reply::is_push(*msg.reply)) {
+        if (reply::is_push(*msg.reply)) { // the protocol hands out a value, always
             return;
         }
         // disconnect_now() can defer teardown until this read dispatch returns.
@@ -2630,7 +2722,7 @@ private:
                         end_monitor(session, "monitor stopped");
                     }
                     try {
-                        (*entry.handler)(std::move(msg.reply));
+                        this->complete_(entry.handler, msg.reply);
                     } catch (const std::exception &ex) {
                         QB_LOG_WARN("[qbm][redis] reply handler error: " << ex.what());
                     } catch (...) {
@@ -2660,6 +2752,7 @@ private:
                 deliver_monitor(session, std::move(msg.reply));
             } else {
                 _monitor.reset();
+                const last_call last{*this, session->handler};
                 deliver_monitor(session, std::move(msg.reply));
                 session->ended = true;
             }
@@ -2676,7 +2769,7 @@ private:
         // transform/user callback: this runs inside the libev read dispatch, so
         // an escaping exception would cross a noexcept boundary and terminate.
         try {
-            (*entry.handler)(std::move(msg.reply));
+            this->complete_(entry.handler, msg.reply);
         } catch (const std::exception &ex) {
             QB_LOG_WARN("[qbm][redis] reply handler error: " << ex.what());
         }
@@ -2738,6 +2831,7 @@ private:
         complete_failed_(entry.verb, entry.family, _lost->sent.take(), lost);
         if (entry.kind == PendingReply::Kind::monitor_admission)
             return true; // the session was failed exactly once above
+        const last_call last{*this, entry.handler};
         try {
             if (timed_out)
                 entry.handler->fail(lost);
@@ -2791,6 +2885,7 @@ private:
                 end_monitor(session, reason);
             return;
         }
+        const last_call last{*this, entry.handler};
         try {
             entry.handler->fail(reason);
         } catch (const std::exception &ex) {
@@ -2867,7 +2962,7 @@ private:
         }
         const std::size_t before = _held_out.size();
         if (auto error = this->serialize_into_(_held_out, name, std::forward<Args>(args)...)) {
-            refuse_(*handler, verb, *error); // nothing held, nothing written (Huly QB-255)
+            refuse_(std::move(handler), verb, *error); // nothing held, nothing written (Huly QB-255)
             return;
         }
         ++this->stats_mut_().held;
@@ -2889,11 +2984,11 @@ private:
             return;
         const std::uint16_t verb = verb_id_(name);
         if (verb == detail::verb<"MONITOR">.row) {
-            refuse_(*handler, verb, "MONITOR cannot run in the handshake");
+            refuse_(std::move(handler), verb, "MONITOR cannot run in the handshake");
             return;
         }
         if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) {
-            refuse_(*handler, verb, *error);
+            refuse_(std::move(handler), verb, *error);
             return;
         }
         const bool blocking = verb_blocks_(verb);
@@ -2913,7 +3008,7 @@ private:
     submit_(std::unique_ptr<IReply> handler, std::uint16_t const verb, std::string_view const name, Args &&...args) {
         auto kind = PendingReply::Kind::command;
         if (_monitor || verb == detail::verb<"MONITOR">.row) [[unlikely]] {
-            const auto admitted = monitor_gate_(*handler, verb);
+            const auto admitted = monitor_gate_(handler, verb);
             if (!admitted)
                 return;
             kind = *admitted;
@@ -2924,7 +3019,7 @@ private:
             return;
         }
         if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) [[unlikely]] {
-            refuse_(*handler, verb, *error); // the client is consistent again: a callback may issue its next command
+            refuse_(std::move(handler), verb, *error); // the client is consistent again: a callback may issue its next command
             return;
         }
         const bool blocking = verb_blocks_(verb);
@@ -2941,15 +3036,15 @@ private:
      *        but for the RESET or QUIT that ends the stream, whose kind is returned.
      */
     QB_NOINLINE std::optional<typename PendingReply::Kind>
-                monitor_gate_(IReply &handler, std::uint16_t const verb) {
+                monitor_gate_(std::unique_ptr<IReply> &handler, std::uint16_t const verb) {
         if (verb == detail::verb<"MONITOR">.row) {
-            refuse_(handler, verb, "use monitor(callback) for the MONITOR stream");
+            refuse_(std::move(handler), verb, "use monitor(callback) for the MONITOR stream");
             return std::nullopt;
         }
         const bool resetting = verb == detail::verb<"RESET">.row;
         const bool quitting  = verb == detail::verb<"QUIT">.row;
         if ((!resetting && !quitting) || _monitor->stopping) {
-            refuse_(handler, verb, "MONITOR owns this connection; only RESET or QUIT may end it");
+            refuse_(std::move(handler), verb, "MONITOR owns this connection; only RESET or QUIT may end it");
             return std::nullopt;
         }
         return resetting ? PendingReply::Kind::monitor_reset : PendingReply::Kind::monitor_quit;
@@ -2965,7 +3060,7 @@ private:
      *          those replies is read.
      */
     template <typename Func>
-    class OnewayReply final : public IReply {
+    class OnewayReply final : public detail::ending_reply {
         Func                  _func;
         std::size_t           _commands;
         Redis                *_client;
@@ -3033,11 +3128,11 @@ private:
     submit_oneway_(std::unique_ptr<IReply> handler, oneway_batch const &batch) {
         const std::uint16_t verb = detail::verb<"CLIENT">.row;
         if (_monitor) {
-            refuse_(*handler, verb, "MONITOR owns this connection; only RESET or QUIT may end it");
+            refuse_(std::move(handler), verb, "MONITOR owns this connection; only RESET or QUIT may end it");
             return;
         }
         if (this->multi_submitted_()) {
-            refuse_(*handler, verb, "a MULTI is open: the server would queue the one-way batch inside the transaction");
+            refuse_(std::move(handler), verb, "a MULTI is open: the server would queue the one-way batch inside the transaction");
             return;
         }
         if (!this->ready_()) {
@@ -3160,7 +3255,7 @@ public:
             return *this;
         const std::uint16_t verb = detail::verb<"MONITOR">.row;
         if (_monitor) {
-            refuse_(*handler, verb, "MONITOR already active");
+            refuse_(std::move(handler), verb, "MONITOR already active");
             return *this;
         }
         if (!this->ready_()) [[unlikely]] {
@@ -3172,7 +3267,7 @@ public:
             }
             const std::size_t before = _held_out.size();
             if (auto error = this->serialize_into_(_held_out, "MONITOR")) {
-                refuse_(*handler, verb, *error);
+                refuse_(std::move(handler), verb, *error);
                 return *this;
             }
             _monitor = std::make_shared<MonitorSession>(std::move(handler));
@@ -3182,7 +3277,7 @@ public:
             return *this;
         }
         if (auto error = this->try_put_command("MONITOR")) {
-            refuse_(*handler, verb, *error);
+            refuse_(std::move(handler), verb, *error);
             return *this;
         }
         _monitor = std::make_shared<MonitorSession>(std::move(handler));
@@ -3397,7 +3492,7 @@ public:
         if (hook)
             this->set_hook_(_on_command_complete, std::move(hook));
         else
-            _on_command_complete.reset();
+            this->drop_hook_(_on_command_complete);
         return *this;
     }
 
@@ -3646,7 +3741,7 @@ private:
     qb::unordered_flat_set<std::string> _confirmed_patterns;
     qb::unordered_flat_set<std::string> _confirmed_shards;
 
-    std::shared_ptr<std::function<void(qb::io::gap_info const &)>> _on_gap;
+    detail::hook_of<std::function<void(qb::io::gap_info const &)>> _on_gap;
 
 protected:
     /// A hole is pending in the stream: the marker goes before the next item, or at the next ready (R5, R7).
@@ -3686,7 +3781,7 @@ protected:
         if (!hook)
             return;
         try {
-            (*hook)(gap);
+            hook->value(gap);
         } catch (const std::exception &ex) {
             QB_LOG_WARN("[qbm][redis] on_gap hook error: " << ex.what());
         } catch (...) {
@@ -3695,6 +3790,15 @@ protected:
     }
 
 private:
+    using last_call = typename connector<QB_IO_, RedisConsumer<QB_IO_, Derived>>::last_call;
+
+    /// Refuse a command before anything of it is written.
+    QB_NOINLINE void
+    refuse_(std::unique_ptr<IReply> handler, std::string const &reason) {
+        const last_call last{*this, handler};
+        handler->fail(reason);
+    }
+
     template <typename Ret, typename Func, typename... Args>
     requires std::invocable<Func, Reply<Ret> &&>
     Derived &
@@ -3707,7 +3811,7 @@ private:
             return derived();
         }
         if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) {
-            handler->fail(*error); // nothing queued, nothing written (Huly QB-255)
+            refuse_(std::move(handler), *error); // nothing queued, nothing written (Huly QB-255)
             return derived();
         }
         _replies.push(PendingReply{std::move(handler), 1});
@@ -3730,7 +3834,7 @@ private:
         if (!handler) [[unlikely]]
             return;
         if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) {
-            handler->fail(*error);
+            refuse_(std::move(handler), *error);
             return;
         }
         _replies.push(PendingReply{std::move(handler), 1});
@@ -3746,7 +3850,7 @@ private:
         }
         const std::size_t before = _held_out.size();
         if (auto error = this->serialize_into_(_held_out, name, std::forward<Args>(args)...)) {
-            handler->fail(*error);
+            refuse_(std::move(handler), *error);
             return;
         }
         HeldCommand entry;
@@ -3849,7 +3953,7 @@ private:
         if (!handler) [[unlikely]]
             return derived();
         if (_reset_pending) {
-            handler->fail("RESET pending; await its reply before Pub/Sub commands");
+            refuse_(std::move(handler), "RESET pending; await its reply before Pub/Sub commands");
             return derived();
         }
         if (!this->ready_()) [[unlikely]] {
@@ -3865,7 +3969,7 @@ private:
     put_pubsub_(std::unique_ptr<IReply> handler, const char *cmd, bool is_unsub, subscription_kind kind,
                 const std::vector<std::string> &names) {
         if (auto error = write_pubsub_(handler, cmd, is_unsub, kind, names))
-            handler->fail(*error);
+            refuse_(std::move(handler), *error);
     }
 
     /// put_pubsub_() but the failure, returned: the handler is then the caller's still.
@@ -3930,8 +4034,9 @@ private:
         derived().consumer_ready_();
     }
 
-    static void
+    void
     fail_held_entry_(HeldCommand &entry, const std::string &reason) {
+        const last_call last{*this, entry.handler};
         try {
             entry.handler->fail(reason);
         } catch (const std::exception &ex) {
@@ -4000,7 +4105,7 @@ private:
                     auto handler = std::move(_replies.front().handler);
                     _replies.pop();
                     try {
-                        (*handler)(std::move(msg.reply));
+                        this->complete_(handler, msg.reply);
                     } catch (const std::exception &e) {
                         QB_LOG_WARN("[qbm][redis] consumer error: " << e.what());
                     }
@@ -4080,7 +4185,7 @@ private:
                     auto handler = std::move(front.handler);
                     _replies.pop();
                     try {
-                        (*handler)(std::move(msg.reply));
+                        this->complete_(handler, msg.reply);
                     } catch (const std::exception &e) {
                         QB_LOG_WARN("[qbm][redis] consumer error: " << e.what());
                     }
@@ -4111,7 +4216,7 @@ private:
                 auto handler = std::move(_replies.front().handler);
                 _replies.pop();
                 try {
-                    (*handler)(std::move(msg.reply));
+                    this->complete_(handler, msg.reply);
                 } catch (const std::exception &e) {
                     QB_LOG_WARN("[qbm][redis] consumer error: " << e.what());
                 }
@@ -4124,6 +4229,7 @@ private:
                 auto       handler = std::move(_replies.front().handler);
                 _replies.pop();
                 try {
+                    const last_call last{*this, handler};
                     (*handler)(nullptr); // Completes awaitable with error
                 } catch (const std::exception &ex) {
                     QB_LOG_WARN("[qbm][redis] consumer callback error while reporting a protocol error: " << ex.what());
@@ -4234,6 +4340,7 @@ private:
             return false;
         auto handler = std::move(_replies.front().handler);
         _replies.pop();
+        const last_call last{*this, handler};
         try {
             (*handler)(nullptr);
         } catch (const std::exception &ex) {
@@ -4289,7 +4396,7 @@ public:
         if (hook)
             this->set_hook_(_on_gap, std::move(hook));
         else
-            _on_gap.reset();
+            this->drop_hook_(_on_gap);
         return derived();
     }
 
@@ -4322,13 +4429,12 @@ class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallbackConsumer
     // Sinks default to a no-op and are NEVER left empty (the ctor and setters below fall back to the
     // no-op), so dispatch is an UNCONDITIONAL call — no per-event `if (cb)` branch. This matters for
     // `_on_message` under a busy subscription: the happy path is a single indirect call, nothing to
-    // predict or skip. Contract (matches the documented setup order): configure the sinks BEFORE
-    // subscribing, and never reassign a sink from within its own running handler — that would free
-    // the callable whose operator() is on the stack (the modify-what-you're-executing hazard). The
-    // setup-before-subscribe flow never does this, so no per-call copy/guard is needed to defend it.
+    // predict or skip. A sink may be replaced from within its own running handler: a sink runs under
+    // the consumer's read, which keeps what is replaced until it is over (`detail::ended_callables`) --
+    // but for the marker told at ready, whose call holds a share of its own.
     // By pointer, never null: a sink that owns the last reference to the consumer ends after the setter is done with it.
-    std::shared_ptr<cb_msg_t> _on_message = std::make_shared<cb_msg_t>([](qb::redis::message &&) {});
-    std::shared_ptr<cb_err_t> _on_error   = std::make_shared<cb_err_t>([](qb::redis::error &&) {});
+    detail::hook_of<cb_msg_t> _on_message = std::make_shared<detail::kept_hook<cb_msg_t>>([](qb::redis::message &&) {});
+    detail::hook_of<cb_err_t> _on_error   = std::make_shared<detail::kept_hook<cb_err_t>>([](qb::redis::error &&) {});
 
     // Exception safety of the user callable is handled UPSTREAM: RedisConsumer::on wraps the
     // message/pmessage dispatch in try/catch, and qb::protocol::redis::onMessage adds a
@@ -4339,7 +4445,7 @@ class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallbackConsumer
         if (this->_gap_pending) [[unlikely]]
             if (!deliver_gap_())
                 return; // the ended link's, as the frames behind it: the loss that follows leaves a gap of its own
-        (*_on_message)(std::move(msg));
+        _on_message->value(std::move(msg));
     }
 
     /// The pending gap's marker, through on_message, before the next item (R5). False when on_gap or on_message ended the
@@ -4351,7 +4457,8 @@ class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallbackConsumer
         this->gap_flushed_();
         if (!link.holds())
             return false;
-        (*_on_message)(std::move(marker));
+        const auto sink = _on_message;
+        sink->value(std::move(marker));
         return link.holds();
     }
 
@@ -4372,7 +4479,7 @@ class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallbackConsumer
 
     void
     on(qb::redis::error &&error) {
-        (*_on_error)(std::move(error));
+        _on_error->value(std::move(error));
     }
 
 public:
@@ -4382,9 +4489,9 @@ public:
         // Keep the no-op default unless a real callable was supplied — a passed-but-empty sink must
         // not leave the member empty (dispatch is branch-free and would throw bad_function_call).
         if (on_message)
-            *_on_message = std::move(on_message);
+            _on_message->value = std::move(on_message);
         if (on_error)
-            *_on_error = std::move(on_error);
+            _on_error->value = std::move(on_error);
         if (on_disconnected)
             this->on_disconnected(std::move(on_disconnected)); // the connector's: once per ready connection lost
     }
@@ -4451,7 +4558,7 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
 
     size_t                                 _msg_capacity = DEFAULT_MSG_CAPACITY;
     std::unique_ptr<message_channel>       _msg_channel  = std::make_unique<message_channel>(DEFAULT_MSG_CAPACITY);
-    std::shared_ptr<message_drop_callback> _on_message_dropped;
+    detail::hook_of<message_drop_callback> _on_message_dropped;
 
     /**
      * @brief Queue the pending gap's marker, with room left for the item behind it (R5, R7).
@@ -4477,7 +4584,7 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
         ++this->stats_mut_().messages_dropped;
         if (const auto hook = _on_message_dropped) { // shared with this call, as on_gap is
             try {
-                (*hook)(std::move(msg));
+                hook->value(std::move(msg));
             } catch (const std::exception &ex) {
                 QB_LOG_WARN("[qbm][redis] coro consumer on_message_dropped error: " << ex.what());
             } catch (...) {
@@ -4563,7 +4670,7 @@ public:
         if (cb)
             this->set_hook_(_on_message_dropped, std::move(cb));
         else
-            _on_message_dropped.reset();
+            this->drop_hook_(_on_message_dropped);
         return *this;
     }
 
@@ -4831,6 +4938,20 @@ transient_server_error(std::string_view error) noexcept {
 
 } // namespace retry_detail
 
+/// The callback of one attempt. Its end releases nothing: the state sees to the end of what the application gave.
+template <typename State>
+struct attempt_reply {
+    std::shared_ptr<State> state;
+
+    template <typename Told>
+    void
+    operator()(Told &&reply) const {
+        state->settle(std::forward<Told>(reply));
+    }
+};
+template <typename State>
+inline constexpr bool ends_quietly_v<attempt_reply<State>> = true;
+
 /**
  * @brief The plain client's retrying view: its command surface, each eligible command retried
  *        (`Redis::retrying()`, `qb::redis::command_retry`).
@@ -4873,7 +4994,9 @@ class RetryingClient<Redis<QB_IO_>>
 
     /// One command being retried: the arguments it was serialized with, the attempts made, its callback.
     template <typename Ret, typename Func>
-    struct attempt_state : std::enable_shared_from_this<attempt_state<Ret, Func>> {
+    struct attempt_state final
+        : std::enable_shared_from_this<attempt_state<Ret, Func>>
+        , shared_callable {
         Client                   *client;
         std::shared_ptr<bool>     alive;
         qb::redis::command_retry  retry;
@@ -4916,7 +5039,7 @@ class RetryingClient<Redis<QB_IO_>>
         issue() {
             ++attempts;
             auto self = this->shared_from_this();
-            client->template command<Ret>([self](Reply<Ret> &&reply) { self->settle(std::move(reply)); }, name, parts);
+            client->template command<Ret>(attempt_reply<attempt_state>{std::move(self)}, name, parts);
         }
 
         /// Whether `reply`'s failure is worth another attempt: no answer while the client can still carry the
@@ -4933,6 +5056,8 @@ class RetryingClient<Redis<QB_IO_>>
 
         void
         settle(Reply<Ret> &&reply) {
+            if (!ends_quietly_v<Func> || retry.backoff.on_retry)
+                client->let_go_(this->shared_from_this());
             if (reply.ok() || !retry.backoff.allows_attempt(attempts) || !retryable(reply)) {
                 callback(std::move(reply)); // the last outcome, once
                 return;
@@ -4955,6 +5080,7 @@ class RetryingClient<Redis<QB_IO_>>
                 // A multi() submitted during the backoff: issued now, the command would be queued inside that
                 // transaction. Its last failure is the outcome.
                 if (self->client->multi_submitted_()) {
+                    self->client->let_go_(self);
                     self->callback(std::move(*self->last));
                     return;
                 }
@@ -5121,7 +5247,9 @@ private:
 
     /// One command being followed: the arguments it was serialized with, where it was last sent, its callback.
     template <typename Ret, typename Func>
-    struct hop_state : std::enable_shared_from_this<hop_state<Ret, Func>> {
+    struct hop_state final
+        : std::enable_shared_from_this<hop_state<Ret, Func>>
+        , shared_callable {
         Client                    *origin;
         std::shared_ptr<bool>      origin_alive;
         resolver                   resolve;
@@ -5178,6 +5306,7 @@ private:
         deliver(Reply<Ret> &&reply) {
             if (std::exchange(held, false))
                 origin->view_release_();
+            origin->let_go_(this->shared_from_this());
             callback(std::move(reply));
         }
 

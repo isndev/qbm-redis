@@ -23,7 +23,7 @@ the methods below are called on a live client through its public alias `qb::redi
 `make_coro_command<T>(...)`, which own argument serialization, I/O, and connection lifetime (
 see [connection.md](./connection.md)).
 
-<!-- src: qbm/redis/src/qbm/redis/commands/publish_commands.h:38-43 (the CRTP derived accessor), redis.h:5342 (tcp::client alias) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/publish_commands.h:38-43 (the CRTP derived accessor), redis.h:5471 (tcp::client alias) -->
 
 ```cpp
 #include <qbm/redis/redis.h>            // umbrella header; pulls in publish_commands.h
@@ -64,7 +64,7 @@ durability, or consumer groups, use Redis Streams instead (see your stream comma
 - `reply.result()` (alias `reply.value()`) — the `long long` subscriber count.
 - `reply.error()` — the error message string when `!reply.ok()`.
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1343-1425 (Reply ok/result/value/error) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1344-1426 (Reply ok/result/value/error) -->
 
 ---
 

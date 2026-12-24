@@ -39,6 +39,7 @@
 #include <qb/utility/type_traits.h>
 
 // Include types first (which includes parser)
+#include "ended_callables.h"
 #include "types.h"
 
 namespace qb::redis {
@@ -1463,7 +1464,7 @@ using kept_callable_t =
  */
 template <typename F>
 class client_life {
-    static constexpr bool watched = !std::is_trivially_destructible_v<std::decay_t<F>>;
+    static constexpr bool watched = !ends_quietly_v<std::decay_t<F>>;
 
     std::shared_ptr<bool> _alive; ///< null when there is nothing to watch, or a class of the application gives no token
 
@@ -1478,6 +1479,26 @@ public:
     [[nodiscard]] explicit
     operator bool() const noexcept {
         return !_alive || *_alive;
+    }
+};
+} // namespace detail
+
+namespace detail {
+/// Ends a handler with the scope of its last call, the call that throws included.
+template <typename Handler>
+class handler_end {
+    Handler         &_handler;
+    ended_callables *_ended; ///< null: not its last call
+
+public:
+    handler_end(Handler &handler, ended_callables *ended) noexcept
+        : _handler(handler)
+        , _ended(ended) {}
+    handler_end(handler_end const &)            = delete;
+    handler_end &operator=(handler_end const &) = delete;
+    ~handler_end() {
+        if (_ended)
+            _handler.end(*_ended);
     }
 };
 } // namespace detail
@@ -1502,7 +1523,39 @@ public:
         (void) reason;
         operator()(nullptr);
     }
+    /// The command is over: this handler, which its owner has released, ends -- once the client's read is over, if it reads.
+    virtual void
+    end(detail::ended_callables &) noexcept {
+        delete this;
+    }
+    /// operator() for a reply read from the server, then end() with `ended`; null: it is called again.
+    virtual void
+    complete(std::unique_ptr<ReplyValue> &reply, detail::ended_callables *ended) {
+        const detail::handler_end<IReply> end{*this, ended};
+        operator()(std::move(reply));
+    }
 };
+
+namespace detail {
+/// A handler whose callable may release something of the application's as it ends.
+class ending_reply
+    : public IReply
+    , public ended_callable {
+    void
+    let_go_() noexcept final {
+        delete this;
+    }
+
+public:
+    void
+    end(ended_callables &ended) noexcept final {
+        ended.take(*this);
+    }
+};
+/// What the handler of a callable kept as an F derives from.
+template <typename F>
+using reply_of_t = std::conditional_t<ends_quietly_v<F>, IReply, ending_reply>;
+} // namespace detail
 
 /**
  * @class TReply
@@ -1511,7 +1564,7 @@ public:
  * @tparam T Expected result type for parsing
  */
 template <typename Func, typename T>
-class TReply final : public IReply {
+class TReply final : public detail::reply_of_t<detail::kept_callable_t<Func>> {
     detail::kept_callable_t<Func> func;
 
 public:
@@ -1527,11 +1580,15 @@ public:
 
     void
     operator()(std::unique_ptr<ReplyValue> raw) final {
-        if (raw == nullptr) {
-            func(Reply<T>{false, {}, nullptr, "disconnected"});
-            return;
-        }
+        if (raw == nullptr)
+            fail("disconnected");
+        else
+            complete(raw, nullptr);
+    }
 
+    void
+    complete(reply_ptr &raw, detail::ended_callables *ended) final {
+        const detail::handler_end<TReply> end{*this, ended};
         if (raw->is_attribute()) [[unlikely]] {
             dispatch_attributed(raw);
             return;
