@@ -26,7 +26,7 @@ The `server_commands<Derived>` mixin is one of the command groups inherited by t
 `qb::redis::tcp::client` (and `qb::redis::tcp::ssl::client`). You never instantiate the mixin directly; you call these
 methods on a client instance.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2015 (public inheritance), qbm/redis/src/qbm/redis/redis.h:5073 (tcp::client alias) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2029 (public inheritance), qbm/redis/src/qbm/redis/redis.h:5098 (tcp::client alias) -->
 
 Every command is exposed in two fully asynchronous forms, both shown throughout this page:
 
@@ -122,7 +122,7 @@ empty error string. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h
 `QUIT` ends monitoring, or when the connection drops. While the stream is active, other commands fail locally; the
 `RESET`/`QUIT` reply goes to its own callback. If you disconnect from a line callback while either is pending, its
 callback fails with `"disconnected"`; later frames from that read batch are discarded. Reconnect does not restart
-monitoring. <!-- src: qbm/redis/src/qbm/redis/redis.h:2978-3022,2457-2508,2554,2570-2575,2749-2794,3281-3292 -->
+monitoring. <!-- src: qbm/redis/src/qbm/redis/redis.h:2996-3040,2471-2522,2568,2584-2589,2767-2812,3299-3313 -->
 
 ### `COMMAND`'s named overload actually issues `COMMAND INFO`
 
@@ -219,7 +219,7 @@ redis.client_id([](qb::redis::Reply<long long> &&r) {
 `MONITOR` (callback-only, streaming):
 
 ```cpp
-// <!-- src: qbm/redis/src/qbm/redis/redis.h:2978-3022 -->
+// <!-- src: qbm/redis/src/qbm/redis/redis.h:2996-3040 -->
 // The callback receives +OK, each command line, and one terminal failure.
 redis.monitor([](qb::redis::Reply<std::string> &&line) {
     if (line.ok())

@@ -248,6 +248,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
   itself. `disconnect()` on a client that is `down` now keeps it down until the next `connect()`.
   The client stays `down` with the reason the loss gave it.
   `qbm-redis-test-system-lifecycle-in-reply-handler` holds the three entries.
+- **A client may be destroyed by what it tells (Huly QB-1284).** The callback of a command that ends without a reply,
+  `on_disconnected`, `on_down`, `on_connected`, `on_retry` and a `connect(callback)`'s verdict may each destroy the
+  client that runs it, also inside `disconnect()`, which read the client again behind them. What the client had left to
+  tell is discarded with it. The callback of a reply and a consumer's `on_message` still may not: the read below them is
+  the client's own. They hand the client to the loop (`qb::io::async::defer`). The same suite holds it.
 - **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
   consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
   every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler

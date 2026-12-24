@@ -37,6 +37,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <qb/io/async.h>
 #include <qb/io/async/coroutine.h>
@@ -737,4 +738,209 @@ TEST_F(LifecycleInReplyHandler, ADisconnectMadeByAFailureCallbackOfALostLinkStar
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     ASSERT_EQ(downs.size(), 1u) << "down is told once";
     EXPECT_EQ(downs.front(), qb::io::down_reason::peer) << "down as the loss left it";
+}
+
+/// The loop destroys `client` after `passes` more of its passes.
+void
+destroy_after(std::shared_ptr<Client> client, int passes) {
+    qb::io::async::defer([client = std::move(client), passes]() mutable {
+        if (passes > 0)
+            destroy_after(std::move(client), passes - 1);
+    });
+}
+
+TEST_F(LifecycleInReplyHandler, AClientGivenUpByItsHandlerAfterTheNextConnectLeavesNothingThatReadsIt) {
+    // A client is not destroyed inside its own reply handler: the read pass below that handler is the client's own, and
+    // reads it afterwards. A handler done with its client gives it to the loop, which destroys it once that pass is over
+    // -- here with the old link just torn down and the attempt the handler began anywhere on its way, or up.
+    enum class Way { disconnects, connects, waits, submits, submits_and_waits };
+    for (const Way way : {Way::disconnects, Way::connects, Way::waits, Way::submits, Way::submits_and_waits})
+        for (int passes = 0; passes < 8; ++passes) {
+            SCOPED_TRACE(::testing::Message() << "way " << static_cast<int>(way) << ", " << passes << " passes later");
+            FakeRedis server;
+            bool      gone   = false;
+            auto      client = std::shared_ptr<Client>{new Client{server.uri()}, [&gone](Client *last) {
+                                                      delete last;
+                                                      gone = true;
+                                                       }};
+            auto      first  = connect(*client, server);
+            ASSERT_TRUE(first);
+
+            int replies = 0, failed = 0;
+            client->set_command_timeout(50ms);
+            client->command<std::string>(
+                [&](qb::redis::Reply<std::string> &&) {
+                    ++replies;
+                    client->disconnect();
+                    if (way != Way::disconnects)
+                        client->connect([](bool) {}, server.uri(), 200ms);
+                    if (way == Way::submits || way == Way::submits_and_waits)
+                        client->command<std::string>([](qb::redis::Reply<std::string> &&) {}, "GET", "held");
+                    if (way == Way::waits || way == Way::submits_and_waits)
+                        client->await(); // the server answers nothing on the new link: the command timeout ends the wait
+                    destroy_after(std::move(client), passes);
+                },
+                "GET", "a");
+            client->command<std::string>([&](qb::redis::Reply<std::string> &&reply) { failed += !reply.ok(); }, "GET", "b");
+            ASSERT_TRUE(first->expect(2));
+            first->send(bulk("a") + bulk("b"));
+
+            ASSERT_TRUE(run_until([&] { return gone; })) << "the client was never destroyed";
+            run_until([] { return false; }, 5ms); // what it left on the loop finds it gone
+            EXPECT_EQ(replies, 1);
+            EXPECT_EQ(failed, 1) << "the command behind the handler's own fails once, with the old link";
+        }
+}
+
+/// How the client of the case below comes to tell what it tells.
+enum class End { peer_closes, disconnects, times_out, refused, run_spent, abandoned, held_too_long, handshake_refused, comes_up };
+
+/// What it tells, of which one destroys it.
+enum class Told_by { in_flight, on_disconnected, on_down, verdict, held, on_retry, on_connected };
+
+template <typename C>
+class DestroyedByWhatItTells : public LifecycleInReplyHandler {
+protected:
+    std::unique_ptr<C> _client;
+    Told_by            _by{};
+    int                _told = 0;
+
+    static constexpr bool has_command_timeout = std::is_same_v<C, Client>; // a consumer has none
+
+    /// A callback of the client: the one the case is about destroys it, inside itself.
+    auto
+    tells(Told_by who) {
+        return [this, who](auto &&...) {
+            if (who != _by)
+                return;
+            ++_told;
+            _client.reset();
+        };
+    }
+
+    void
+    submit(Told_by who) {
+        if constexpr (std::is_same_v<C, Client>)
+            _client->template command<std::string>(tells(who), "GET", "a");
+        else
+            _client->subscribe(tells(who), "a");
+    }
+
+    void
+    run(End end, Told_by by) {
+        SCOPED_TRACE(::testing::Message() << "end " << static_cast<int>(end) << ", told by " << static_cast<int>(by));
+        _by   = by;
+        _told = 0;
+        FakeRedis     server;
+        std::uint16_t nobody = 0;
+        {
+            FakeRedis closed; // its port, once nobody listens there
+            nobody = closed.port;
+        }
+        const qb::io::uri refusing{"tcp://127.0.0.1:" + std::to_string(nobody)};
+        _client = std::make_unique<C>(server.uri());
+        _client->on_disconnected(tells(Told_by::on_disconnected));
+        _client->on_down(tells(Told_by::on_down));
+        _client->on_connected(tells(Told_by::on_connected));
+
+        std::unique_ptr<Peer> peer;
+        const auto            up = [&] {
+            _client->connect([](bool) {}, server.uri());
+            peer = server.accept();
+            return peer && run_until([&] { return !_client || _client->state() == qb::io::connection_state::ready; });
+        };
+        qb::io::async::task<bool> spent;
+        switch (end) {
+            case End::peer_closes:
+            case End::disconnects:
+            case End::times_out:
+                ASSERT_TRUE(up());
+                if constexpr (has_command_timeout)
+                    if (end == End::times_out)
+                        _client->set_command_timeout(20ms);
+                submit(Told_by::in_flight);
+                submit(Told_by::in_flight); // never told once the first has destroyed the client
+                ASSERT_TRUE(peer->expect(2));
+                if (end == End::peer_closes)
+                    peer->sock.disconnect();
+                else if (end == End::disconnects)
+                    _client->disconnect();
+                break;
+            case End::refused:
+            case End::abandoned:
+                _client->connect(tells(Told_by::verdict), refusing);
+                submit(Told_by::held);
+                submit(Told_by::held);
+                if (end == End::abandoned)
+                    _client->disconnect();
+                break;
+            case End::run_spent:
+                _client->set_uri(refusing);
+                spent = _client->connect_with_retry(
+                    qb::redis::RetryPolicy{}.with_max_attempts(2).with_initial_delay(1ms).with_jitter(false).with_on_retry(
+                        tells(Told_by::on_retry)));
+                qb::io::async::coro_scheduler().spawn([](auto run) -> qb::io::async::task<void> {
+                    co_await std::move(run);
+                }(std::move(spent)));
+                ASSERT_TRUE(run_until([&] { return !_client || _client->state() == qb::io::connection_state::connecting; }));
+                if (_client) {
+                    submit(Told_by::held);
+                    submit(Told_by::held);
+                }
+                break;
+            case End::held_too_long:
+                if constexpr (has_command_timeout)
+                    _client->set_command_timeout(20ms);
+                _client->set_handshake([](auto &) -> qb::io::async::task<bool> {
+                    co_await qb::io::async::sleep(200ms);
+                    co_return true;
+                });
+                _client->connect([](bool) {}, server.uri());
+                submit(Told_by::held);
+                submit(Told_by::held);
+                break;
+            case End::handshake_refused:
+                _client->set_handshake([this](auto &link) -> qb::io::async::task<bool> {
+                    link.template command<std::string>(tells(Told_by::in_flight), "PING");
+                    co_return false;
+                });
+                _client->connect(tells(Told_by::verdict), server.uri());
+                submit(Told_by::held);
+                break;
+            case End::comes_up:
+                _client->connect(tells(Told_by::verdict), server.uri());
+                break;
+        }
+        EXPECT_TRUE(run_until([&] { return _client == nullptr; })) << "what was to destroy it was never told";
+        run_until([] { return false; }, 5ms); // what the client left on the loop finds it gone
+        EXPECT_EQ(_told, 1) << "told again by a client that is gone";
+        _client.reset();
+    }
+};
+
+using Tellers = ::testing::Types<Client, qb::redis::tcp::cb_consumer>;
+TYPED_TEST_SUITE(DestroyedByWhatItTells, Tellers);
+
+TYPED_TEST(DestroyedByWhatItTells, NothingReadsTheClientAfterwards) {
+    // Whatever the client tells outside a read of its own link may destroy it: what it had left to tell is discarded with
+    // it. (Read under AddressSanitizer: the assertions here only say that the callback ran, once.)
+    struct Row {
+        End                  end;
+        std::vector<Told_by> tellers;
+    };
+    using enum Told_by;
+    for (const Row &row : {
+             Row{End::peer_closes, {in_flight, on_disconnected, on_down}},
+             Row{End::disconnects, {in_flight, on_disconnected, on_down}},
+             Row{End::times_out, {in_flight, on_disconnected, on_down}},
+             Row{End::refused, {held, on_down, verdict}},
+             Row{End::run_spent, {on_retry, held, on_down}},
+             Row{End::abandoned, {held, on_down, verdict}},
+             Row{End::held_too_long, {held}},
+             Row{End::handshake_refused, {in_flight, held, on_down, verdict}},
+             Row{End::comes_up, {on_connected, verdict}},
+         })
+        for (const Told_by by : row.tellers)
+            if (this->has_command_timeout || (row.end != End::times_out && row.end != End::held_too_long))
+                this->run(row.end, by);
 }
