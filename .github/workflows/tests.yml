@@ -57,6 +57,8 @@ on:
       - 'src/**'
       - 'tests/**'
       - 'scripts/check-expected-abi.sh'
+      - 'scripts/expected_abi.py'
+      - 'scripts/bounded.py'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - '.github/ci/**'
@@ -67,6 +69,8 @@ on:
       - 'src/**'
       - 'tests/**'
       - 'scripts/check-expected-abi.sh'
+      - 'scripts/expected_abi.py'
+      - 'scripts/bounded.py'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - '.github/ci/**'
@@ -208,8 +212,10 @@ jobs:
 
       # Under both compilers the build profile installs: each has its own option to emit a function nobody calls and makes
       # its own bodies of the same source, so one that differs between the language modes can show under one of them
-      # alone. The script holds how many functions it must have compared, a floor for each compiler, and carries the
-      # controls of its rules; it takes about a minute on a busy machine.
+      # alone. Clang reads the headers in both steps (clang++-${LLVM_VERSION}, the job's): every function they write a body
+      # for must be in both modes' objects, whatever the compiler that made them. scripts/expected_abi.py says what is
+      # compared, holds a floor for each compiler and carries the controls of its rules; the script ends within 280
+      # seconds, or says DID NOT END.
       - name: C++20 and C++23 compiled extractor ABI (clang++)
         timeout-minutes: 5
         run: QB_EXPECTED_ABI_REQUIRE_SPLIT=1 CXX="clang++-${LLVM_VERSION}" ./module/scripts/check-expected-abi.sh "${GITHUB_WORKSPACE}/qb"
