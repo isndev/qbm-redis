@@ -276,7 +276,7 @@ only a log line. Handle your own errors inside the callback; do not rely on the 
 
 The streaming `RespParser` distinguishes a missing byte from a protocol error. Its result-returning
 functions are templates with a default argument tied to the caller's `ParseResult<Value>`. This gives
-C++20 and C++23 callers separate symbols (`parser/parser.h:191`, `:1529`). Direct calls keep their spelling.
+C++20 and C++23 callers separate symbols (`parser/parser.h:191`, `:1532`). Direct calls keep their spelling.
 Without a target type use
 `auto p = &RespParser::parse<>`. A target such as `ParseResult<Value> (RespParser::*p)() = &RespParser::parse`
 deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-argument function
@@ -286,13 +286,15 @@ deduces the specialization. As in 3.3.0, `&make_parse_error<>` names the two-arg
   consumes the complete replies before the partial one. For example, `+\r\n+` returns one value and leaves
   the final `+`. The bytes of the incomplete reply stay buffered (`src/qbm/redis/parser/parser.h:339-355,216-248`).
 - **Protocol error.** On `%-7\r\n`, `has_complete_value()` answers true, `parse()` returns `INVALID_LENGTH`
-  and both leave a nonfaulted parser `READY`. Only `parse_all()` sets `FAULT`, as in 3.3.0. Then `feed()`
-  returns false and `parse()` returns `PROTOCOL_ERROR` with "Parser in error state". Call `reset()` to clear
-  the fault and discard buffered input. Moving the parser transfers the fault and leaves the source empty
-  and `READY` (`src/qbm/redis/parser/parser.h:115-119,154-156,192-194,235-238`).
+  and both leave a nonfaulted parser `READY`. Once `parse()` has returned the error, `has_complete_value()`
+  answers false until `reset()`: `while (parser.has_complete_value()) parser.parse();` ends, and sees the error
+  once. Only `parse_all()` sets `FAULT`, as in 3.3.0. Then `feed()` returns false and `parse()` returns
+  `PROTOCOL_ERROR` with "Parser in error state". Call `reset()` to clear the fault and discard buffered input.
+  Moving the parser transfers the fault and leaves the source empty and `READY`
+  (`src/qbm/redis/parser/parser.h:115-119,154-156,192-196,235-238`).
 - **Fixed terminators.** Bulk payloads (`$`, `!`, `=`), nulls and booleans require CRLF. A lone wrong byte
   still needs a successor. For example, `_x` needs more input and `_x\r` yields `PROTOCOL_ERROR`
-  (`src/qbm/redis/parser/parser.h:369-376,1444-1451`). Only `-1` denotes a null length
+  (`src/qbm/redis/parser/parser.h:369-376,1447-1454`). Only `-1` denotes a null length
   (`src/qbm/redis/parser/parser.h:576-583`).
 - **Views.** `ViewBuffer::consume` saturates at the end even for `SIZE_MAX`
   (`src/qbm/redis/parser/buffer.h:482-485`). A probe or drain keeps input storage in place. A later
@@ -325,7 +327,7 @@ how that attempt ended, `"handshake refused: …"`).
 
 ### Reply size and depth checks
 
-<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:38-44,383-384,611-613,703-706,728-731,753-756,778-781,812-815,1467-1486 -->
+<!-- src: qbm/redis/src/qbm/redis/parser/parser.h:38-44,383-384,611-613,703-706,728-731,753-756,778-781,812-815,1470-1489 -->
 
 The configuration defaults match 3.3.0. The protocol driver drains with `parse_all()`, which faults on
 these errors. A direct `parse()` reports the code without faulting.

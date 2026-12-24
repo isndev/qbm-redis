@@ -113,8 +113,8 @@ public:
     /** @brief Reset the parser to its initial state and discard buffered bytes. */
     void
     reset() {
-        // forget_partial_value() returns the state to READY, a fault included; the buffered bytes go below.
-        forget_partial_value();
+        forget_partial_value(); // the state returns to READY, a fault included
+        _told = false;
         _buffer.reset();
     }
 
@@ -183,17 +183,17 @@ public:
      * Success consumes just this reply. Incomplete input and protocol errors consume no bytes.
      * The input storage stays in place. The decoded value, saved frames or diagnostic may allocate.
      * A protocol error leaves a nonfaulted parser READY. See @ref parse_all() for batch faults.
-     *
-     * @return An owning value, INCOMPLETE_DATA if the reply needs more bytes, or a protocol error.
+     * @return An owning value, INCOMPLETE_DATA if the reply needs more bytes, or a protocol error: told
+     *         from then on, has_complete_value() answers false for it until reset().
      */
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] ParseResult<Value>
     parse() {
-        if (has_error()) {
-            return make_parse_error(ParseErrorCode::PROTOCOL_ERROR, "Parser in error state");
-        }
-        // The buffered bytes are one run: the decode reads them where they are, nothing is moved first.
-        return try_parse_from_view();
+        if (!has_error())
+            return try_parse_from_view(); // the buffered bytes are one run, decoded where they are
+        auto fault = make_parse_error(ParseErrorCode::PROTOCOL_ERROR, "Parser in error state");
+        _told      = true; // once the error is built: an allocation that throws has told nothing
+        return fault;
     }
 
     /**
@@ -255,15 +255,15 @@ public:
      * and keeps the line end or value. As in 3.3.0, a status string allocation can fail on
      * delivery by parse() or parse_all(), never on the probe.
      *
-     * This const operation updates decode state. Do not call concurrently on one parser.
-     * It never changes input storage or sets FAULT.
-     * @return False only while more data is needed. A faulted parser always answers true.
+     * This const operation updates decode state. Do not call concurrently on one parser. It never changes
+     * input storage or sets FAULT. A loop that calls parse() while this answers true ends, malformed input included.
+     * @return False while more data is needed, and once parse() has told the error, until reset(). Else true.
      */
     template <typename Abi = ParseResult<Value>>
     [[nodiscard]] bool
     has_complete_value() const {
-        if (_state == State::COMPLETE || has_error()) // a faulted parser's parse() answers its error at once
-            return true;
+        if (_state == State::COMPLETE || has_error() || _told) // a fault too is an answer, until parse() has told it:
+            return !_told;                                     // the error consumes nothing, a loop would find it for ever
         if (_buffer.empty())
             return false;
 
@@ -319,13 +319,13 @@ private:
         return Step::failed;
     }
 
-    // The protocol error the decode wrote, handed out: nothing of it stays. Its type is the language mode's, so its
-    // name is too, as the public calls' are.
+    // The protocol error the decode wrote, handed out: told, and not kept. Its name is the language mode's, as its type.
     template <typename Abi = unexpected<ParseError>>
     [[nodiscard]] QB_NOINLINE QB_COLD unexpected<ParseError>
                                       take_failure() noexcept {
         unexpected<ParseError> failure(std::move(*_failure));
         _failure.reset();
+        _told = true;
         return failure;
     }
 
@@ -1375,7 +1375,8 @@ public:
         , _noted(other._noted)
         , _bulk_len(other._bulk_len)
         , _bulk_type(other._bulk_type)
-        , _held(other._held) {
+        , _held(other._held)
+        , _told(std::exchange(other._told, false)) {
         other.forget_partial_value();
     }
 
@@ -1401,6 +1402,7 @@ public:
             _bulk_len    = other._bulk_len;
             _bulk_type   = other._bulk_type;
             _held        = other._held;
+            _told        = std::exchange(other._told, false);
             other.forget_partial_value();
         }
         return *this;
@@ -1426,6 +1428,7 @@ private:
     mutable int64_t                   _bulk_len  = 0;
     mutable char                      _bulk_type = 0;     ///< The type byte of a bulk payload owed, or zero.
     mutable bool                      _held      = false; ///< Resume a stack, payload, cached Value or diagnostic.
+    bool                              _told      = false; ///< parse() returned the protocol error at the front: see has_complete_value().
 };
 
 namespace detail {
