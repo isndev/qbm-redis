@@ -2562,7 +2562,7 @@ TEST(StateBetweenReads, AProtocolErrorFaultsAtTheReplyThatHoldsIt) {
     EXPECT_TRUE(parser.has_error());
     EXPECT_FALSE(parser.is_parsing());
     EXPECT_FALSE(parser.feed(":1\r\n"));
-    EXPECT_TRUE(parser.has_complete_value()) << "a faulted parser's parse() answers its error at once";
+    EXPECT_FALSE(parser.has_complete_value()) << "parse() has told the error: nothing is left to hand out";
 }
 
 // Malformed replies, each with the length of the shortest prefix that holds its error: the byte at which 3.3.0 judged
@@ -2744,6 +2744,92 @@ TEST(ProtocolErrorBetweenReads, AnErrorTheQuestionFoundIsHandedOutWithoutASecond
         std::printf("[ error    ] the read that brings the error, asked first, then %s: %zu allocations\n", all ? "parse_all()" : "parse()",
                     allocations);
         EXPECT_LT(allocations, elements) << "the error the question found was decoded again, its reply with it";
+    }
+}
+
+// A program that drains with `while (parser.has_complete_value()) parser.parse();` leaves its loop on malformed input, as
+// it did in 3.3.0, and is told the error: parse() consumes nothing of a malformed reply, so a question that went on
+// answering true for it would hold the loop for ever. Each malformed shape, alone and behind two valid replies; its
+// bytes brought at once or one a read, the loop run after each; the parser faulted by parse_all() first; moved after
+// the error was told and before. Nothing that follows the malformed reply starts the loop again, reset() does.
+TEST(ProtocolErrorBetweenReads, ALoopOverTheQuestionAndParseEndsAndTellsTheErrorOnce) {
+    struct Drained {
+        std::size_t                 values = 0;
+        std::vector<ParseErrorCode> errors;
+        bool                        ended = false;
+    };
+    const auto drain = [](RespParser &parser) {
+        Drained out;
+        for (int turn = 0; turn < 8; ++turn) { // bounded: more turns than a drain here can need
+            if (!parser.has_complete_value()) {
+                out.ended = true;
+                break;
+            }
+            auto result = parser.parse();
+            if (result.has_value())
+                ++out.values;
+            else
+                out.errors.push_back(result.error().code());
+        }
+        return out;
+    };
+    for (const auto &c : malformed_replies()) {
+        for (const bool behind : {false, true}) {
+            SCOPED_TRACE(c.wire + (behind ? ", behind two valid replies" : ", alone"));
+            const std::string before = behind ? ":1\r\n+OK\r\n" : "";
+            for (const bool by_one : {false, true}) {
+                SCOPED_TRACE(by_one ? "one byte a read" : "one read");
+                RespParser        parser(config_of(c));
+                Drained           seen;
+                const std::string wire = before + c.wire;
+                for (std::size_t at = 0; at < wire.size(); at += by_one ? 1 : wire.size()) {
+                    ASSERT_TRUE(parser.feed(std::string_view(wire).substr(at, by_one ? 1 : wire.size())));
+                    const auto now = drain(parser);
+                    ASSERT_TRUE(now.ended) << "the loop does not end";
+                    seen.values += now.values;
+                    seen.errors.insert(seen.errors.end(), now.errors.begin(), now.errors.end());
+                }
+                EXPECT_EQ(seen.values, behind ? 2u : 0u);
+                ASSERT_EQ(seen.errors.size(), 1u) << "the error is told once";
+                EXPECT_EQ(seen.errors.front(), c.code);
+                EXPECT_FALSE(parser.has_error());
+                ASSERT_TRUE(parser.feed(":7\r\n")) << "the parser is not faulted";
+                EXPECT_FALSE(parser.has_complete_value()) << "a reply behind the malformed one cannot be reached";
+                const auto again = parser.parse(); // asked again without the question, the error is still the answer
+                ASSERT_FALSE(again.has_value());
+                EXPECT_EQ(again.error().code(), c.code);
+                EXPECT_FALSE(parser.has_complete_value());
+
+                RespParser moved(std::move(parser));
+                EXPECT_FALSE(moved.has_complete_value()) << "told before the move, told after it";
+                ASSERT_TRUE(parser.feed(":7\r\n")); // the source is a new parser
+                const auto anew = drain(parser);
+                EXPECT_TRUE(anew.ended);
+                EXPECT_EQ(anew.values, 1u);
+                EXPECT_TRUE(anew.errors.empty());
+                RespParser assigned(config_of(c));
+                assigned = std::move(moved);
+                EXPECT_FALSE(assigned.has_complete_value());
+                ASSERT_TRUE(moved.feed(":7\r\n"));
+                EXPECT_TRUE(moved.has_complete_value());
+                assigned.reset();
+                ASSERT_TRUE(assigned.feed(":7\r\n"));
+                EXPECT_EQ(drain(assigned).values, 1u) << "reset() starts again";
+            }
+            // The error parse_all() faulted on is told by parse() too, once.
+            RespParser faulted(config_of(c));
+            ASSERT_TRUE(faulted.feed(before + c.wire));
+            EXPECT_EQ(faulted.parse_all().size(), behind ? 2u : 0u);
+            ASSERT_TRUE(faulted.has_error());
+            EXPECT_TRUE(faulted.has_complete_value()) << "its parse() has an answer";
+            const auto told = drain(faulted);
+            EXPECT_TRUE(told.ended) << "the loop does not end on a faulted parser";
+            EXPECT_EQ(told.errors, std::vector<ParseErrorCode>{ParseErrorCode::PROTOCOL_ERROR});
+            EXPECT_TRUE(faulted.has_error()) << "the fault stays until reset()";
+            faulted.reset();
+            ASSERT_TRUE(faulted.feed(":7\r\n"));
+            EXPECT_EQ(drain(faulted).values, 1u);
+        }
     }
 }
 

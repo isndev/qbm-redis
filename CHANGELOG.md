@@ -123,9 +123,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
 - **`has_complete_value()` answers whether `parse()` can return a value or a protocol error (Huly QB-1284).**
   In 3.3.0 the scalar probe looks for CRLF without validating numbers or remembering the end. The probe now
   shares the decode, keeps the line end or decoded result and marks a complete value `COMPLETE`. On malformed
-  input it answers true as soon as the error is decidable and leaves the parser `READY`. As in 3.3.0, only
-  `parse_all()` sets `FAULT`. A faulted parser answers true for its sticky error. As in 3.3.0, allocating the
-  string for a standalone status can fail in `parse()` or `parse_all()`, never in the probe.
+  input it answers true as soon as the error is decidable, until `parse()` has returned that error once, then
+  false until `reset()`: `while (parser.has_complete_value()) parser.parse();` ends, and sees the error. A faulted
+  parser answers the same way. The probe leaves the parser `READY`; as in 3.3.0, only `parse_all()` sets `FAULT`.
+  As in 3.3.0, allocating the string for a standalone status can fail in `parse()` or `parse_all()`, never in the
+  probe.
 
 - **The input buffer holds at most 512 MiB minus one byte of unread data (Huly QB-1284).** Input storage is capped at
   `InputBuffer::MAX_CAPACITY` (512 MiB), including the spare byte. A constructor request above that capacity
