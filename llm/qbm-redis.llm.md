@@ -456,6 +456,9 @@ if (!r.ok()) {
   _(metrics.h:21,31)_
 - A client or a consumer destroyed is NOT disconnected: what was in flight or held is
   discarded with it, no callback runs, and the transport closes with the object. A
+  callback told no reply came, `on_disconnected`, `on_down`, `on_connected`, `on_retry` or a
+  `connect(cb)` verdict may destroy it; NEVER destroy it in the callback of a reply or in
+  `on_message` (the read below is its own): `defer([last = std::move(shared)] {})`. A
   `node_pool` destroyed disconnects its node clients first: what was in flight on one
   fails once with "disconnected", inside the pool's destructor, and `node_pool::get()`
   returns nullptr from then on -- a callback or a hook that runs there is refused a node:

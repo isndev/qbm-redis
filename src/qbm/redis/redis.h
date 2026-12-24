@@ -570,11 +570,12 @@ private:
     std::optional<long long>   _hs_db;
     handshake_hook             _hs_hook;
     // Observability hooks: empty until set, read only on the cold transitions.
-    std::function<void()>                    _on_connected;
-    std::function<void(qb::io::down_reason)> _on_disconnected;
-    std::function<void(qb::io::down_reason)> _on_down;
-    qb::redis::stats                         _stats{}; ///< what this client or consumer has done (stats(), Huly QB-134)
-    bool                  _lost_since_ready = false;   ///< a ready link was lost, not by disconnect(): the next ready is a reconnect
+    // Shared with the call that runs one: a hook may replace itself, or destroy the client.
+    std::shared_ptr<std::function<void()>>                    _on_connected;
+    std::shared_ptr<std::function<void(qb::io::down_reason)>> _on_disconnected;
+    std::shared_ptr<std::function<void(qb::io::down_reason)>> _on_down;
+    qb::redis::stats                                          _stats{}; ///< what this client or consumer has done (stats(), Huly QB-134)
+    bool                  _lost_since_ready = false; ///< a ready link was lost, not by disconnect(): the next ready is a reconnect
     std::shared_ptr<bool> _alive{std::make_shared<bool>(true)};
     /// What the application has still to be told of the lost link, in this order. Each step is left before the
     /// application runs, so that a wait it makes there (`await()`) goes on with the next one: nothing is told twice.
@@ -914,10 +915,14 @@ private:
             ++_stats.reconnects;
         }
         const auto epoch = _epoch;
+        const auto alive = _alive;
         derived().on_ready_(); // held work leaves in order; a consumer then queues its pending gap marker
+        if (!*alive)
+            return; // the callback given that marker destroyed the consumer
         if (epoch != _epoch || _state != qb::io::connection_state::ready)
             return; // a marker or a release callback disconnected
-        notify_(_on_connected, "on_connected");
+        if (const auto hook = _on_connected)
+            notify_(*hook, "on_connected");
     }
 
     /// The message held work fails with when the client goes down for `reason`. A spent run's carries how its last
@@ -954,10 +959,14 @@ private:
 
     void
     settle_down_(qb::io::down_reason reason, std::uint64_t epoch) {
+        const auto alive = _alive;
         derived().on_down_(down_text_(reason)); // held work fails once; a consumer's stream drains then ends
+        if (!*alive)
+            return; // a failure callback destroyed the client
         if (epoch != _epoch)
             return; // a failure callback connected again: the client did not stay down
-        notify_(_on_down, "on_down", reason);
+        if (const auto hook = _on_down)
+            notify_(*hook, "on_down", reason);
     }
 
     void
@@ -1046,7 +1055,8 @@ private:
             // the policy. The hook fires whatever a failure callback did: it reports this link's loss, and
             // on_connected / on_disconnected strictly alternate.
             _loss_step = loss_step::decision;
-            notify_(_on_disconnected, "on_disconnected", _loss_told);
+            if (const auto hook = _on_disconnected)
+                notify_(*hook, "on_disconnected", _loss_told);
             if (!*alive)
                 return;
         }
@@ -1223,7 +1233,7 @@ private:
             if (had_reply && is_transient_error_(error)) {
                 _attempt_error = error;
                 drop_link_(qb::io::down_reason::peer);
-                return attempt_outcome::transport_failed;
+                return *alive ? attempt_outcome::transport_failed : attempt_outcome::cancelled; // its failures may destroy the client
             }
             _refusal        = error.empty() ? std::string{"refused"} : error;
             _live_handshake = 0;
@@ -1828,7 +1838,7 @@ public:
     /** @brief Called each time the client becomes ready: the first connection, and after every reconnection. */
     auto &
     on_connected(std::function<void()> hook) {
-        _on_connected = std::move(hook);
+        _on_connected = std::make_shared<std::function<void()>>(std::move(hook));
         return derived().self_();
     }
 
@@ -1840,7 +1850,7 @@ public:
      */
     auto &
     on_disconnected(std::function<void(qb::io::down_reason)> hook) {
-        _on_disconnected = std::move(hook);
+        _on_disconnected = std::make_shared<std::function<void(qb::io::down_reason)>>(std::move(hook));
         return derived().self_();
     }
 
@@ -1851,7 +1861,7 @@ public:
      */
     auto &
     on_down(std::function<void(qb::io::down_reason)> hook) {
-        _on_down = std::move(hook);
+        _on_down = std::make_shared<std::function<void(qb::io::down_reason)>>(std::move(hook));
         return derived().self_();
     }
 
@@ -1893,15 +1903,19 @@ public:
                 _user_down_epoch = ++_epoch;
                 drop_link_(qb::io::down_reason::user); // on(disconnected) says so, then settles down
                 return;
-            default:
+            default: {
+                const auto alive = _alive;
                 ++_epoch; // the attempt or the run in progress steps aside at its next step
                 drop_link_(qb::io::down_reason::user);
+                if (!*alive)
+                    return; // a callback of that teardown destroyed the client
                 try {
                     enter_down_(qb::io::down_reason::user);
                 } catch (...) {
                     QB_LOG_WARN("[qbm][redis] disconnect: a failure callback threw");
                 }
                 return;
+            }
         }
     }
 
@@ -2645,16 +2659,20 @@ private:
     }
 
     /// Down: what was held fails once, with the reason. A failure callback that submits again finds the
-    /// client down and is failed on the next loop pass.
+    /// client down and is failed on the next loop pass; one that destroys the client discards what is left.
     void
     on_down_(const std::string &reason) {
+        const auto alive = this->connector_alive();
         ++_held_gen;
         _held_armed = false;
         auto held   = std::move(_held);
         _held.clear();
         _held_out.reset();
-        for (auto &entry : held)
+        for (auto &entry : held) {
             fail_held_entry_(entry, reason);
+            if (!*alive)
+                return;
+        }
     }
 
     /// Arm the held-deadline watcher if a held command can time out and none is live.
@@ -3279,7 +3297,10 @@ public:
     /** @brief Stop a MONITOR stream before another frame from the current read batch is dispatched. */
     void
     disconnect() noexcept {
+        const auto alive = this->connector_alive();
         connector<QB_IO_, Redis<QB_IO_>>::disconnect();
+        if (!*alive)
+            return; // a callback of that teardown destroyed the client
         // disconnect_now() defers teardown when called inside a reply callback. Close
         // the stream here so already-parsed frames cannot reach that old session.
         if (auto session = std::move(_monitor)) {
@@ -3730,14 +3751,18 @@ private:
         }
     }
 
-    /// Down: what was held fails once, with the reason.
+    /// Down: what was held fails once, with the reason; a failure callback that destroys the consumer discards the rest.
     void
     on_down_(const std::string &reason) {
-        auto held = std::move(_held);
+        const auto alive = this->connector_alive();
+        auto       held  = std::move(_held);
         _held.clear();
         _held_out.reset();
-        for (auto &entry : held)
+        for (auto &entry : held) {
             fail_held_entry_(entry, reason);
+            if (!*alive)
+                return;
+        }
         derived().consumer_down_();
     }
 

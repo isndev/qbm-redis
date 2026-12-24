@@ -88,7 +88,7 @@ Everything lives in `namespace qb::redis`. The transport-bound aliases you insta
 | `qb::redis::tcp::pipeline`                    | plaintext TCP | named callback-pipelining wrapper                                              |
 | `qb::redis::tcp::cb_consumer` / `co_consumer` | plaintext TCP | pub/sub consumers (see [subscription_commands.md](./subscription_commands.md)) |
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:5068-5094 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:5093-5119 -->
 
 `qb::redis::tcp::client` is the alias for `qb::redis::detail::Redis<qb::io::transport::tcp>`; `database<QB_IO_>` is the
 generic template behind it. All the command mixins (`connection_commands`, `string_commands`, …) are inherited by this
@@ -132,20 +132,20 @@ instead be selected by setting `REDIS_UNIX_SOCKET` before running CTest directly
 four coroutine overloads and two callback overloads:
 
 ```cpp
-// Coroutine form — qbm/redis/src/qbm/redis/redis.h:1584-1603
+// Coroutine form — qbm/redis/src/qbm/redis/redis.h:1594-1613
 connect_awaiter connect();                                   // use the stored URI, 3s default timeout
 connect_awaiter connect(qb::io::uri uri);                    // set + use this URI
 connect_awaiter connect(qb::duration timeout);              // stored URI, custom timeout
 connect_awaiter connect(qb::io::uri uri, qb::duration timeout);
 
-// Callback form — qbm/redis/src/qbm/redis/redis.h:1644-1665
+// Callback form — qbm/redis/src/qbm/redis/redis.h:1654-1675
 template <std::invocable<bool> Func>
 void connect(Func &&func, qb::io::uri uri, qb::duration timeout = std::chrono::seconds(3));
 template <std::invocable<bool> Func>
 void connect(Func &&func, qb::duration timeout = std::chrono::seconds(3));
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:1533-1603,1644-1665 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:1543-1613,1654-1675 -->
 
 The default connect timeout is **3 seconds** (`qb::duration`), and it bounds the connection's handshake too. The
 awaiter resolves to `true` only once that handshake ran -- the client is **ready**, which is what `is_connected()`
@@ -276,7 +276,7 @@ redis.connect([&redis](bool connected) {
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:1644-1665 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:1654-1675 -->
 
 `set_uri(uri)` updates the stored endpoint without connecting; a later argument-less `connect()` uses it. `uri()`
 returns the current endpoint. `is_connected()` is `true` while the client is ready -- connected and its handshake run
@@ -303,7 +303,7 @@ if (!co_await redis.connect())           // true once all of the above ran
     co_return;
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:1202-1273 (the handshake, in order: HELLO 3 or AUTH, SELECT, the hook, the replay), 1743-1777 (set_handshake, with_auth, with_select, with_resp3) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:1212-1283 (the handshake, in order: HELLO 3 or AUTH, SELECT, the hook, the replay), 1753-1787 (set_handshake, with_auth, with_select, with_resp3) -->
 
 The order is fixed: HELLO 3 (with `AUTH user password` when credentials are set) or AUTH alone, then SELECT, then the
 hook. The hook writes through the `handshake_client&` it is given, never
@@ -346,7 +346,7 @@ if (!co_await redis.connect())
 #endif
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:1676-1703 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:1686-1713 -->
 
 `set_verify_peer(bool)` toggles TLS chain + hostname verification; it **defaults to `true`** and must be set before
 `connect()`. `verify_peer()` reads the current setting. For a **private CA**, call `set_ssl_root_cert(path)` (a PEM
@@ -475,7 +475,7 @@ was armed when the link was lost or is armed by that same callback.
 `on_disconnected` runs after the work in flight failed and before the connector decides whether to start the run: if it
 throws, the connector logs the error and still checks the current policy, so a hook that calls
 `disable_auto_reconnect()` prevents the run even if it later throws.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:975-1085 (link-loss order, exception containment, reconnect decision), :4014-4029 (consumer pending-reply drain before notification) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:984-1095 (link-loss order, exception containment, reconnect decision), :4039-4054 (consumer pending-reply drain before notification) -->
 
 > **Auto-reconnect replays the handshake, never a request.** Every reconnection runs the configured handshake --
 > RESP3, credentials, database, the hook, and a consumer's CONFIRMED subscriptions -- before anything else, so nothing
@@ -506,7 +506,7 @@ if (!r) {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2541-2598 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2555-2612 -->
 
 The queue is swapped *before* the drain loop so that a failing handler may legitimately re-issue a command without
 that brand-new command being failed by the same loop. Where it goes then depends on the state the client is in:
@@ -551,7 +551,11 @@ before its handshake.
   shared liveness token so a detached reconnect or timer that fires after destruction safely no-ops instead of touching
   freed memory.
   A client destroyed is not disconnected: what was in flight or held is discarded with it and no callback runs (a
-  `node_pool` disconnects its node clients first, so what was in flight on one fails with "disconnected"). Nothing in
+  `node_pool` disconnects its node clients first, so what was in flight on one fails with "disconnected"). What the
+  client tells may destroy it -- the callback of a command that ends without a reply, `on_disconnected`, `on_down`,
+  `on_connected`, `on_retry`, the verdict of a `connect(callback)` --, but not the callback of a reply nor a consumer's
+  `on_message`: the read below those is the client's own. Hand the client to the loop there:
+  `qb::io::async::defer([last = std::move(client)] {})`, `client` a `std::shared_ptr`. Nothing in
   a destructor asks for the event loop, so a client, a consumer or a pool kept in static storage -- destroyed at
   process exit after the loop, which is a thread-local -- ends cleanly. A client: never connected, connecting, in its
   handshake, ready, with a command in flight, disconnected or in a reconnection run. A consumer: never connected,
@@ -577,7 +581,7 @@ redis.set_command_timeout(500ms);   // arm
 // redis.set_command_timeout(qb::duration::zero());  // disarm
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3142-3172 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3160-3190 -->
 
 This is **not a per-command timer.** A FIFO-pipelined protocol cannot fail one mid-queue command without desynchronizing
 every later reply, so the only safe action on a stall is to drop the connection. Blocking commands (`BLPOP`, `WAIT`,
@@ -621,7 +625,7 @@ _redis.on_command_complete([this, metrics = _metrics_id](qb::redis::command_info
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/stats.h:489-503 (command_info), :562-576 (stats), :509-553 (latency_histogram); qbm/redis/src/qbm/redis/redis.h:3181-3224 (set_latency_stats, latency, on_command_complete), qbm/redis/src/qbm/redis/redis.h:2186-2258 (each command counted once, inline at the dispatch; latency and the hook out of line) -->
+<!-- src: qbm/redis/src/qbm/redis/stats.h:489-503 (command_info), :562-576 (stats), :509-553 (latency_histogram); qbm/redis/src/qbm/redis/redis.h:3199-3242 (set_latency_stats, latency, on_command_complete), qbm/redis/src/qbm/redis/redis.h:2200-2272 (each command counted once, inline at the dispatch; latency and the hook out of line) -->
 
 ---
 
