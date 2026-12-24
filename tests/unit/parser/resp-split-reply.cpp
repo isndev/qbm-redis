@@ -503,6 +503,12 @@ drive_name(Drive drive) {
     }
 }
 
+// The cases below skip where the count sees nothing. Compiled into this binary, the replacement sees it: a build that
+// loses it fails here, by name, and does not skip them.
+TEST(AllocationCount, SeesThisBinaryWhereverItIsCompiled) {
+    EXPECT_EQ(counter_is_live(), QB_TEST_TSAN_ACTIVE == 0);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Each element is built once, whatever the size of the reads.
 // ---------------------------------------------------------------------------------------------------------------

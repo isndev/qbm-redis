@@ -275,6 +275,12 @@ allocation_counter_is_live() {
 /// magnitude below the ~512 MB the declared counts used to buy.
 constexpr std::size_t kFrameBudget = 4u * 1024u * 1024u;
 
+// The two byte-budget cases skip where the count sees nothing. Compiled into this binary, the replacement sees it: a
+// build that loses it fails here, by name, and does not skip them.
+TEST(RespAggregateReserve, TheCountSeesThisBinaryWhereverItIsCompiled) {
+    EXPECT_EQ(allocation_counter_is_live(), QB_TEST_TSAN_ACTIVE == 0);
+}
+
 // With 3.3.0 the first 640 bytes are incomplete. Opening one more nonempty array
 // requires a child at depth 65 even when no byte of that child has arrived.
 TEST(RespAggregateReserve, DepthIsCheckedOnEntryToTheChild) {
