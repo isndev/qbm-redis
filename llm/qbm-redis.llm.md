@@ -488,7 +488,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1500-1522,1525-1530,1534-1567; src/qbm/redis/reply.cpp:67-76)_
+  _(src/qbm/redis/reply.h:1528-1550,1553-1558,1562-1595; src/qbm/redis/reply.cpp:67-76)_
 
 ---
 

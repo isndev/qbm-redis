@@ -1451,6 +1451,34 @@ using kept_callable_t =
                            && (!std::is_constructible_v<std::decay_t<F>, F>
                                || (std::is_polymorphic_v<std::remove_cvref_t<F>> && !std::is_final_v<std::remove_cvref_t<F>>) ),
                        F, std::decay_t<F>>;
+
+/**
+ * @brief The life of the client a callable is given to, held while the call moves that callable to where it is kept.
+ * @details A callable may own the last reference to that client, and it may end inside the call: a standard library may end
+ *          a small callable of a `std::function` as it moves it, and a temporary of the call ends with it. A call takes this
+ *          first, moves the callable, then asks before it reads or writes the client again. Once the client is gone, the
+ *          callable is dropped uncalled, as those the client held. A callable that does nothing when it ends costs nothing.
+ * @tparam F The callable's type as a forwarding reference deduced it.
+ */
+template <typename F>
+class client_life {
+    static constexpr bool watched = !std::is_trivially_destructible_v<std::remove_cvref_t<F>>;
+
+    std::shared_ptr<bool> _alive; ///< null when there is nothing to watch, or a class of the application gives no token
+
+public:
+    /// Of the client, or of the view or the handshake's handle that stands for it.
+    template <typename Client>
+    explicit client_life(Client const &client) noexcept {
+        if constexpr (watched && requires { client.life_(); })
+            _alive = client.life_();
+    }
+
+    [[nodiscard]] explicit
+    operator bool() const noexcept {
+        return !_alive || *_alive;
+    }
+};
 } // namespace detail
 
 /**
