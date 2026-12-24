@@ -248,7 +248,9 @@ All notable changes to the qbm-redis module are documented here. The format is b
   end, it makes it: what was in flight fails, `on_disconnected` fires, each once, then the next link comes up and is
   served until the wait is over -- `disconnect(); connect(); get(k, f); await();` returns with both answered. In 3.3.0
   that wait returned too, but over the link still being read, and the new link was lost when the handler returned. The
-  replies the same read had brought for the ended link are dropped. A handler that runs the loop itself (`async::run()`,
+  replies the same read had brought for the ended link are dropped. What the wait reads and writes itself counts in
+  `bytes_read()`, `bytes_written()` and `messages_processed()`, as what the loop does. A handler that runs the loop
+  itself (`async::run()`,
   `run_sync()`) sees the link come up only once it has returned, and no `connect(timeout)` bounds that wait.
   What is told of a lost link -- the failures, the hook -- is told once its transport has ended, where 3.3.0 told it just
   before. `qbm-redis-test-system-await-under-a-handler` holds the wait, for the client and both consumers.
