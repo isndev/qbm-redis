@@ -781,7 +781,7 @@ TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedOnATransientRefusa
 }
 
 // The same for a link the server closes under the handshake (the attempt's words: "disconnected"), and for bytes the
-// parser refuses there (the link's cause protocol, the same words).
+// parser refuses there: this side ended that link, and says for what.
 TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedWhenTheLinkGoesUnderTheHandshake) {
     for (const bool garbage : {false, true}) {
         SCOPED_TRACE(garbage ? "bytes the parser refuses" : "the server closes the link");
@@ -801,8 +801,58 @@ TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedWhenTheLinkGoesUnd
         ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }));
         EXPECT_FALSE(**verdict);
         EXPECT_EQ(client.down_reason(), garbage ? qb::io::down_reason::protocol : qb::io::down_reason::peer);
-        EXPECT_EQ(held.error, "connect failed -- the attempt: disconnected");
+        const std::string words = garbage ? "connect failed -- the attempt: protocol error in the server's answer" //
+                                          : "connect failed -- the attempt: disconnected";
+        EXPECT_EQ(held.error, words);
+        Outcome after;
+        client.command<std::string>(after.sink(), "PING");
+        ASSERT_TRUE(run_until([&] { return after.calls == 1; }));
+        EXPECT_EQ(after.error, words);
     }
+}
+
+// A run spent on a server that speaks something else says so: its down_reason() is retries_exhausted, and tells nothing.
+TEST_F(ReconnectContract, ASpentRunSaysThatTheServersAnswerIsNoRedis) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    bool done = false;
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        (void) co_await client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(1));
+        done = true;
+    });
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    peer->send("HTTP/1.1 400 Bad Request\r\n\r\n");
+    ASSERT_TRUE(run_until([&] { return done; }));
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::retries_exhausted);
+    Outcome after;
+    client.command<std::string>(after.sink(), "PING");
+    ASSERT_TRUE(run_until([&] { return after.calls == 1; }));
+    EXPECT_EQ(after.error, "reconnection attempts exhausted -- the last attempt: protocol error in the server's answer");
+}
+
+// set_command_timeout() met by the handshake's own command: the work that waited and the work submitted afterwards name
+// one cause, that timeout.
+TEST_F(ReconnectContract, ACommandTimeoutMetInTheHandshakeIsTheOneCauseGiven) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    client.set_command_timeout(100ms);
+    auto    verdict = start_connect(client);
+    Outcome held;
+    client.command<std::string>(held.sink(), "PING");
+    auto peer = server.accept(); // takes the AUTH, answers nothing
+    ASSERT_TRUE(peer);
+    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }));
+    EXPECT_FALSE(**verdict);
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+    EXPECT_NE(held.error.find("command timed out"), std::string::npos) << held.error; // its own wait, or the attempt's end
+    Outcome after;
+    client.command<std::string>(after.sink(), "PING");
+    ASSERT_TRUE(run_until([&] { return after.calls == 1; }));
+    EXPECT_EQ(after.error, "connect failed -- the attempt: command timed out");
 }
 
 // setup_connection() is one attempt on an adopted socket: its failed handshake says how it ended too.
