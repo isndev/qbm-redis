@@ -1462,7 +1462,7 @@ using kept_callable_t =
  */
 template <typename F>
 class client_life {
-    static constexpr bool watched = !std::is_trivially_destructible_v<std::remove_cvref_t<F>>;
+    static constexpr bool watched = !std::is_trivially_destructible_v<std::decay_t<F>>;
 
     std::shared_ptr<bool> _alive; ///< null when there is nothing to watch, or a class of the application gives no token
 

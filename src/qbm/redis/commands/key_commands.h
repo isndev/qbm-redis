@@ -120,10 +120,13 @@ private:
         /**
          * @brief Factory method to create and start a scanner safely
          */
+        template <typename F>
         static void
-        create_and_start(Derived &derived, std::string pattern, Func func) {
-            auto ptr = std::make_shared<scanner>(derived, std::move(pattern), std::move(func));
-            ptr->start();
+        create_and_start(Derived &derived, std::string pattern, F &&func) {
+            const detail::client_life<F> life{derived};
+            auto                         ptr = std::make_shared<scanner>(derived, std::move(pattern), std::forward<F>(func));
+            if (life) [[likely]] // else the callback's own end destroyed the client
+                ptr->start();
         }
     };
 

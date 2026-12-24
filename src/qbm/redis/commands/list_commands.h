@@ -235,8 +235,11 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::string>> &&>, Derived &>
     lpop(Func &&func, const std::string &key, long long count) {
-        return derived().template command<std::optional<std::vector<std::string>>>(
-            nil_as_default<std::vector<std::string>>(std::forward<Func>(func)), detail::verb<"LPOP">, key, count);
+        const detail::client_life<Func> life{derived()};
+        auto                            answer = nil_as_default<std::vector<std::string>>(std::forward<Func>(func));
+        if (!life) [[unlikely]]
+            return derived();
+        return derived().template command<std::optional<std::vector<std::string>>>(std::move(answer), detail::verb<"LPOP">, key, count);
     }
 
     /**
@@ -291,8 +294,11 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::string>> &&>, Derived &>
     rpop(Func &&func, const std::string &key, long long count) {
-        return derived().template command<std::optional<std::vector<std::string>>>(
-            nil_as_default<std::vector<std::string>>(std::forward<Func>(func)), detail::verb<"RPOP">, key, count);
+        const detail::client_life<Func> life{derived()};
+        auto                            answer = nil_as_default<std::vector<std::string>>(std::forward<Func>(func));
+        if (!life) [[unlikely]]
+            return derived();
+        return derived().template command<std::optional<std::vector<std::string>>>(std::move(answer), detail::verb<"RPOP">, key, count);
     }
 
     /**
