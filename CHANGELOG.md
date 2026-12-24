@@ -180,19 +180,24 @@ All notable changes to the qbm-redis module are documented here. The format is b
   the complete replies in the result. Single-value `parse()` consumes no bytes on an incomplete or
   invalid reply.
 
-- **Upgrade note: a call that takes a callback keeps a copy of one given by name (Huly QB-1284).** `auto callback = ...;
-  redis.get(callback, "k");` kept a reference to the caller's object and read it when the reply came, which is after
-  the function that sent the command has returned. A callback is now kept until it has been called: a temporary is
-  moved in, one given by name is copied, and `std::ref(callback)` shares it. One given by name whose type cannot be
-  copied, or whose class is polymorphic and not `final`, is kept by reference, as before: keep it alive until it has been
-  called, or move it. What a program sees change: a callback with a state of its own -- a function object, a `mutable` lambda -- given by name no longer shares
-  that state with the caller's object, nor what is assigned to that object after the call; `std::ref` gives both back.
-  A type that says it can be copied and cannot -- a closure that holds a `std::vector<std::unique_ptr<T>>` -- no longer
-  compiles when it is given by name: `std::move` it, or `std::ref` it. The scanners, multi-key `hvals`, `connect`,
-  `send_oneway`, a retried or a redirected command, `multi`, `exec` and `discard` copied a name already; they now take
-  one that cannot be copied, by the same rule, where they did not compile. A callback given as a temporary is never
-  copied. Held by `qbm-redis-test-system-named-callbacks`: each way to a callback, 31 of them, with a callback gone
-  before its reply, a temporary, `std::ref` and a type that cannot be copied.
+- **Upgrade note: a call that takes a callback keeps a copy of one given by name (Huly QB-1284).** This changes what a
+  program written for 3.3.0 does, and one of the two changes says nothing at compile time. In 3.3.0 `auto callback = ...;
+  redis.get(callback, "k");` kept a reference to the caller's object, which had to outlive the reply, as the reference
+  said; the function that sent the command has usually returned by then. A callback is now kept until it has been called:
+  a temporary is moved in, one given by name is copied.
+  1. The state is no longer shared. A callback with a state of its own -- a function object, a `mutable` lambda -- given
+     by name to two commands counts from the start in each, and the caller's object stays as it was; what is assigned to
+     that object after the call is not seen either. `std::ref(callback)` shares the object, as 3.3.0 did: it must then
+     outlive the reply.
+  2. A type that declares a copy it cannot make -- a closure that holds a `std::vector<std::unique_ptr<T>>` -- no longer
+     compiles when it is given by its name. `std::move(callback)` or `std::ref(callback)` does.
+
+  One given by name whose type cannot be copied, or whose class is polymorphic and not `final`, is kept by reference, as in
+  3.3.0. The scanners, multi-key `hvals`, `connect`, `send_oneway`, a retried or a redirected command, `multi`, `exec` and
+  `discard` copied a name already. They now take one that cannot be copied, where they did not compile, and keep one of a
+  polymorphic class by reference, where they copied it: keep it alive until it has been called, or move it. A callback
+  given as a temporary is never copied. Held by `qbm-redis-test-system-named-callbacks`: each way to a callback, 31 of
+  them.
 
 ### Removed
 
