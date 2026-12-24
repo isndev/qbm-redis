@@ -46,7 +46,13 @@ instantiate_templates() {
     (void) qb::redis::parser::Serializer::serialize_command(std::string_view("PING"));
 }
 
-// The comparison's controls: nobody calls them, and each has one name and two bodies.
+// The comparison's controls: nobody calls them, and each has one name and two bodies. The first is outside qb::redis,
+// and its two bodies call the qb::expected of the language mode.
+inline bool
+abi_control_uses_expected(int value) {
+    return qb::redis::parser::ParseResult<int>(value).has_value();
+}
+
 namespace qb::redis::parser {
 inline int
 abi_control_function() {
