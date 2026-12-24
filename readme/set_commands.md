@@ -46,7 +46,7 @@ remain `qb::duration` at the client level — see [connection.md](./connection.m
 
 ## Reply types at a glance
 
-`Reply<T>` is the uniform envelope (`qbm/redis/src/qbm/redis/reply.h:1340-1422`): `reply.ok()` reports success, `reply.result()` (alias
+`Reply<T>` is the uniform envelope (`qbm/redis/src/qbm/redis/reply.h:1343-1425`): `reply.ok()` reports success, `reply.result()` (alias
 `reply.value()`) holds the parsed payload, `reply.error()` holds the server error string, and `Reply<T>` is contextually
 convertible to `bool` (explicit). Container payloads are **mixed**: only `smembers` uses a qb-core container
 (`qb::unordered_set<std::string>` — `set_commands.h:468`); every other multi-value reply in this group is a `std::`
@@ -64,7 +64,7 @@ than assuming either family.
 | `spop(key, count)`, `srandmember(key, count)`                                     | `std::vector<std::string>`                                           |
 | `sscan` (cursor form)                                                             | `qb::redis::scan<Out>`, `Out` defaults to `std::vector<std::string>` |
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:140, 176, 212, 246, 282, 316, 356, 391, 430, 467, 503, 539, 574, 610, 646, 684, 725, 796, 833; qbm/redis/src/qbm/redis/types.h:621 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:140, 176, 212, 246, 282, 316, 356, 391, 430, 467, 503, 539, 574, 610, 646, 684, 725, 796, 833; qbm/redis/src/qbm/redis/types.h:622 -->
 
 > **`smembers` yields a set, not a vector.** The reply payload is `qb::unordered_set<std::string>` (
 `set_commands.h:482`), iterable but unordered with no index access. The `sdiff` / `sinter` / `sunion` family return
@@ -75,7 +75,7 @@ than assuming either family.
 The `scan<Out>` struct has two fields — `cursor` (a `std::size_t`; `0` means iteration is complete) and `items` (the
 `Out` page, here `std::vector<std::string>`).
 
-<!-- src: qbm/redis/src/qbm/redis/types.h:620-624 -->
+<!-- src: qbm/redis/src/qbm/redis/types.h:621-625 -->
 
 ---
 

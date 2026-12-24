@@ -91,7 +91,7 @@ and the `EXEC`, the server aborts the transaction: `EXEC` returns a nil array an
 | `watch`        | `Reply<status>`              | `Reply<status> &&`              |
 | `unwatch`      | `Reply<status>`              | `Reply<status> &&`              |
 
-`qb::redis::status` (defined in `src/qbm/redis/types.h:563`) wraps a Redis simple-string reply such as `"OK"`. It converts to `bool` (
+`qb::redis::status` (defined in `src/qbm/redis/types.h:564`) wraps a Redis simple-string reply such as `"OK"`. It converts to `bool` (
 `true` when the string is `"OK"`), to `std::string`, and exposes `.str()` and `.ok()`. Read the outcome through the
 surrounding `Reply`: `reply.ok()` for success, `reply.result()` (alias `reply.value()`) for the payload, `reply.error()`
 for the message on failure.
@@ -100,7 +100,7 @@ For `exec<Result>`, you pick `Result` to match what your queued commands return.
 status strings, so `exec<std::string>()` yields a `std::vector<std::string>` of `"OK"` values — one element per queued
 command, in order.
 
-<!-- src: qbm/redis/src/qbm/redis/types.h:563-614, qbm/redis/src/qbm/redis/reply.h:1340-1472 -->
+<!-- src: qbm/redis/src/qbm/redis/types.h:564-615, qbm/redis/src/qbm/redis/reply.h:1343-1475 -->
 
 > **Time units:** No method in this group takes a time argument. Connect and command timeouts and the `RetryPolicy`
 > delays are `qb::duration` and live on the client, not here. Redis command arguments that *do* carry time (for example
@@ -176,12 +176,28 @@ qb::io::async::task<void> run_tx(qb::redis::tcp::client &redis) {
 
 <!-- src: qbm/redis/tests/integration/transaction/transaction-multi-exec.cpp:54-108, 344-360 -->
 
-> **Per-command sub-replies.** `exec<Result>()` decodes the EXEC array into a homogeneous `std::vector<Result>`, which
-> is the right shape when every queued command returns the same type. When the queued commands return *different* types,
-> prefer the pipeline path and read the raw EXEC array through `Reply<pipeline_result>.raw()`: per-command
-`parser::Value`
-> results are move-only and are not cloned into a typed vector. See [pipeline_and_await.md](./pipeline_and_await.md). (
-`qbm/redis/src/qbm/redis/types.h:457-467`, `qbm/redis/src/qbm/redis/reply.cpp:561-579`.)
+> **Mixed replies.** `exec<Result>()` decodes the EXEC array into a homogeneous `std::vector<Result>`, which is the
+> right shape when every queued command returns the same type: one reply that is no `Result`, a command's error
+> included, makes the whole reply `ok() == false`, although the server committed the transaction. When the replies
+> differ, or a command may fail, call `exec<qb::redis::pipeline_result>()`: it is `ok()` whenever the transaction was
+> committed, with one summary a command, in order (`size`, `error_count`, `all_succeeded`).
+
+The values themselves are move-only and stay in the EXEC array, at the same index:
+
+```cpp
+auto ran = co_await redis.exec<qb::redis::pipeline_result>();  // SET, INCR, LPUSH on a string
+if (ran.ok()) {                                                // committed: do not run it again
+    const auto &values = ran.raw()->as_array();
+    if (ran.result()[1].all_succeeded)
+        qb::io::cout() << "counter: " << values[1]->as_integer().value << '\n';
+    if (!ran.result()[2].all_succeeded)
+        qb::io::cout() << "LPUSH: " << values[2]->get_error_message() << '\n';
+} else if (ran.raw() && ran.raw()->is_null()) {
+    // aborted: a watched key changed, nothing ran
+}
+```
+
+<!-- src: qbm/redis/src/qbm/redis/types.h:457-469, qbm/redis/src/qbm/redis/reply.cpp:561-601 -->
 
 ### `DISCARD`
 
@@ -334,9 +350,9 @@ one.
   success.
 - **`is_in_multi()` can lie after a drop.** It is a client-side hint. The client clears it when the link is lost, but
   never assume the *server* still holds a transaction after a reconnect — re-issue `MULTI`.
-- **`exec<Result>()` is homogeneous.** It decodes every sub-reply as `Result`. If your queued commands return mixed
-  types, that single `Result` will not fit them all; use the raw reply through `Reply<pipeline_result>.raw()` (
-  see [pipeline_and_await.md](./pipeline_and_await.md)) instead.
+- **`exec<Result>()` is homogeneous.** It decodes every sub-reply as `Result`, and one that is not fails the whole
+  reply although the transaction was committed: a program that retries on `ok() == false` runs it twice. For mixed
+  types, or commands that may fail, use `exec<qb::redis::pipeline_result>()` and read the values from `raw()`.
 - **Empty `WATCH` is a failed reply, not a throw.** `watch("")` and `watch({})` short-circuit to `ok() == false` with
   `error()` mentioning `"empty"`, sending nothing. Check `ok()` rather than relying on an exception.
 - **The client is not thread-safe.** A transaction spans several round-trips on one connection. Drive a given client
@@ -361,8 +377,7 @@ one.
 
 ## See also
 
-- [pipeline_and_await.md](./pipeline_and_await.md) — the reply queue that `MULTI`/`EXEC` build on, and
-  `Reply<pipeline_result>.raw()` for mixed-type results.
+- [pipeline_and_await.md](./pipeline_and_await.md) — the reply queue that `MULTI`/`EXEC` build on.
 - [scripting_commands.md](./scripting_commands.md) — `EVAL`/Lua scripts, the atomic alternative when you need
   server-side logic.
 - [key_commands.md](./key_commands.md) — `EXPIRE` (seconds) vs. `PEXPIRE` (milliseconds), the native-unit boundary

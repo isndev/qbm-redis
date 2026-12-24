@@ -46,7 +46,7 @@ In both forms `T` is the command's reply payload. Read it through `qb::redis::Re
 - `reply.result()` (alias `reply.value()`) — the decoded payload of type `T`.
 - `reply.error()` — the error message string when `!reply.ok()`.
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1340-1422 (ok/result/value/error) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1343-1425 (ok/result/value/error) -->
 
 ---
 
@@ -67,7 +67,7 @@ In both forms `T` is the command's reply payload. Read it through `qb::redis::Re
 comparison. For `std::optional<std::string>` payloads (a key that may be absent), check `reply.ok()` first, then
 `reply.result().has_value()` before dereferencing.
 
-<!-- src: qbm/redis/src/qbm/redis/types.h:563-614 (status), qbm/redis/src/qbm/redis/commands/string_commands.h (per-command R) -->
+<!-- src: qbm/redis/src/qbm/redis/types.h:564-615 (status), qbm/redis/src/qbm/redis/commands/string_commands.h (per-command R) -->
 
 ---
 

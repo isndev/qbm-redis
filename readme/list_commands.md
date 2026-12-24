@@ -44,7 +44,7 @@ them. These are protocol seconds, **not** `qb::duration`; do not substitute qb t
 | `std::optional<std::pair<std::string, std::string>>`              | `{key, element}` from a blocking pop                    | `blpop`, `brpop`                                                                            |
 | `std::optional<std::pair<std::string, std::vector<std::string>>>` | `{key, elements}` from a multi-key pop                  | `lmpop`, `blmpop`                                                                           |
 
-`qb::redis::Reply<T>` (`reply.h:1340-1422`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
+`qb::redis::Reply<T>` (`reply.h:1343-1425`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
 an explicit `operator bool()`. Optional replies are tested with `reply.result().has_value()`.
 See [Command API model](./commands_overview.md) for the full reply surface.
 
@@ -62,7 +62,7 @@ Two enums from `src/qbm/redis/types.h` parameterize this group:
 - `qb::redis::ListPosition` (`src/qbm/redis/types.h:57`) — `LEFT`, `RIGHT` — selects the list end for `lmove`,
   `blmove`, `lmpop`, and `blmpop`.
 
-Both are serialized to wire keywords through `to_string(...)` (`src/qbm/redis/types.h:646`, `:648`); you pass the enum,
+Both are serialized to wire keywords through `to_string(...)` (`src/qbm/redis/types.h:647`, `:649`); you pass the enum,
 not a string.
 
 ### Variadic pushes

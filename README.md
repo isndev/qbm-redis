@@ -229,7 +229,7 @@ sequenceDiagram
 | `result()` / `value()`            | The decoded value of type `T`.                                                                                 |
 | `value_or(default)`               | Returns the value, or `default` when `!ok()` — and for `std::optional<T>` results, when the optional is empty. |
 | `error()`                         | The error string when `!ok()` (Redis error text, `"command timed out"`, `"disconnected"`, or `"String too large"`). |
-| `raw()`                           | The owning original `parser::Value`, needed for payloads such as `pipeline_result`.                            |
+| `raw()`                           | The owning original `parser::Value`, needed for the values behind `exec<pipeline_result>()`.                   |
 | `attributes()`                    | Borrowed outermost RESP3 metadata map (`const parser::Map *`), or null; its lifetime follows the raw owner.     |
 
 Redis-side command errors do **not** throw; they surface as `ok() == false` with `error()` set, and so do a reply that
@@ -237,7 +237,7 @@ does not decode into `T` and a lost connection (`"disconnected"`). So does a usa
 throws `SecurityError` while the command is serialized, and the client turns it into that command's failed `Reply`
 (`"String too large"`), leaving no handler queued and no partial frame in the outbound pipe (Huly QB-255; until 3.3 the
 throw reached the caller and left both behind).
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1347-1429 (Reply), 1474-1475,1479-1501,1504-1509,1513-1542 (failure dispatch and decoding), 845 (the limit), 869-889 (the throw); qbm/redis/src/qbm/redis/redis.h:1492-1516 (caught where the command is serialized, the pipe rolled back) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1350-1432 (Reply), 1477-1478,1482-1504,1507-1512,1516-1545 (failure dispatch and decoding), 848 (the limit), 872-892 (the throw); qbm/redis/src/qbm/redis/redis.h:1492-1516 (caught where the command is serialized, the pipe rolled back) -->
 
 ### Driving the loop
 

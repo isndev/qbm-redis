@@ -99,7 +99,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   decorated errors keep the server message. `raw()` owns the complete original value,
   and `attributes()` borrows its outermost `const parser::Map *` (null when absent).
   Metadata blocks are not merged; moving or releasing `raw()` transfers their lifetime
-  (`src/qbm/redis/reply.h:1405-1419`).
+  (`src/qbm/redis/reply.h:1408-1422`).
 - **Command groups are CRTP mixins** (`key_commands<Derived>`,
   `string_commands<Derived>`, …) composed into the client. You never
   instantiate them directly. Method names are lowercase Redis verbs, with
@@ -299,11 +299,13 @@ co_await redis.watch("balance");            // optimistic lock (abort on change)
 co_await redis.multi();                     // queued commands now return QUEUED
 co_await redis.set("balance", "100");
 co_await redis.incr("balance");
-auto exec = co_await redis.exec<long long>();            // Reply<std::vector<long long>>
+auto exec = co_await redis.exec<std::string>();          // Reply<std::vector<std::string>>: {"OK", "101"}
 // exec.ok()==false means EITHER an abort OR a decode error -- they are the same shape.
 // Discriminate: if (exec.raw() && exec.raw()->is_null()) { /* watched key changed, retry */ }
 // raw() is nullptr on the disconnect/failure paths, so the && is load-bearing.
-// For mixed reply types, exec<qb::redis::pipeline_result>() and read exec.raw().
+// One reply that is no Result, an error included, fails exec<Result>() although the server COMMITTED.
+// Mixed replies, or commands that may fail: exec<qb::redis::pipeline_result>() -- ok() == committed, one
+// {size, error_count, all_succeeded} a command, the values in exec.raw()->as_array() at the same index.
 // Abort manually: co_await redis.discard();  clear watches: co_await redis.unwatch();
 ```
 NEVER read an intermediate reply's VALUE between `multi()` and `exec()`. `+QUEUED` is a RESP
@@ -483,7 +485,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1479-1501,1504-1509,1513-1546; src/qbm/redis/reply.cpp:67-76)_
+  _(src/qbm/redis/reply.h:1482-1504,1507-1512,1516-1549; src/qbm/redis/reply.cpp:67-76)_
 
 ---
 
@@ -537,8 +539,9 @@ if (!r.ok()) {
   mean 60 **seconds**; `pexpire(k, 60ms)` is 60 ms. Passing a raw `long long`
   bypasses the type-level unit check.
 - **`exec` returns a vector**; an aborted transaction (watched key changed)
-  surfaces as `!ok()`/nil, not an exception. For heterogeneous queued replies use
-  `exec<pipeline_result>()` and read `.raw()` (entries are move-only).
+  surfaces as `!ok()`/nil, not an exception. For heterogeneous queued replies, or
+  commands that may fail, use `exec<pipeline_result>()`: `ok()` means committed, and the
+  values are read from `.raw()` (entries are move-only).
 - **A missing key's nil is a value, not a failure.** Counted `lpop`/`rpop` yield an
   empty vector and `memory_usage` yields `0` (`raw()` keeps the server's nil);
   `sortKey` elements are strings, so a `GET` of a missing key fails the reply —

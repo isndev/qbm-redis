@@ -68,7 +68,7 @@ see [Pipelining and `await()`](./pipeline_and_await.md).
 
 A numeric `qb::json` or `json_value` passed to a generic command emits its number as one decimal bulk string, not a
 JSON document. Floating values use the same round-trip formatting as a direct `double` argument; `1e-7` stays nonzero
-for `command<double>("INCRBYFLOAT", key, qb::json(1e-7))` (`reply.h:1056-1057`, `reply.h:1083-1094`).
+for `command<double>("INCRBYFLOAT", key, qb::json(1e-7))` (`reply.h:1059-1060`, `reply.h:1086-1097`).
 Numeric `qb::json` integers preserve their signed or unsigned decimal value through the full 64-bit domain.
 A value above `INT64_MAX` remains a positive unsigned decimal argument; it is not cast to a signed value first.
 
@@ -100,7 +100,7 @@ container, is copied, and what it pointed at may change or go before the `co_awa
 
 ### The reply type: `qb::redis::Reply<T>`
 
-Every command resolves to a `qb::redis::Reply<T>` (`reply.h:1340`), where `T` is the **expected successful result type**
+Every command resolves to a `qb::redis::Reply<T>` (`reply.h:1343`), where `T` is the **expected successful result type**
 for that command — fixed per command, never chosen by you for the wrapped methods. Examples:
 
 | Command                 | Result type `T`                           |
@@ -115,15 +115,15 @@ for that command — fixed per command, never chosen by you for the wrapped meth
 | `SCAN`                  | `qb::redis::scan<Out>`                    |
 
 `Reply<T>` carries four things: a success flag, the parsed result, the raw owning `parser::Value`, and an owned error
-string (`reply.h:1340`). Its surface:
+string (`reply.h:1343`). Its surface:
 
 - `reply.ok()` / `if (reply)` — `true` when the command was sent, a reply arrived, and it was **not** a Redis error.
 - `reply.result()` / `reply.value()` — the decoded `T` (aliases; `value()` is preferred in new code).
 - `reply.value_or(default)` — returns the value when `ok()` (and, for `std::optional<T>`, when it holds a value);
   otherwise `default`. This collapses the common `if (ok && has_value)` dance into one call.
 - `reply.error()` — the owned error message (empty on success). Never a dangling view.
-- `reply.raw()` — the original `parser::Value`, needed for move-only payloads such as `pipeline_result` whose
-  sub-replies are only reachable through the owning array.
+- `reply.raw()` — the original `parser::Value`, needed where the sub-replies are only reachable through the owning
+  array, as after `exec<pipeline_result>()`.
 - `reply.attributes()` — a borrowed `const parser::Map *` to the outermost RESP3 metadata, or null when absent;
   nested metadata blocks remain separate, and the pointer lives with the raw owner.
 
@@ -141,19 +141,19 @@ if (!r) {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1340-1422 (Reply<T>) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1343-1425 (Reply<T>) -->
 
 #### `qb::redis::status` — the "OK" reply
 
 Commands that return a RESP simple string (such as `SET`, `MULTI`, `SELECT`) decode to `qb::redis::status` (
-`src/qbm/redis/types.h:563`). A `status` is truthy **only** when the server string equals exactly `"OK"`; use `.ok()` or the `bool`
+`src/qbm/redis/types.h:564`). A `status` is truthy **only** when the server string equals exactly `"OK"`; use `.ok()` or the `bool`
 conversion rather than comparing strings yourself. So for `Reply<status>`, `reply.ok()` confirms the command did not
 fail at the protocol level, and `reply.value().ok()` confirms the server replied `+OK`.
 
 ### How replies are decoded
 
 Decoding lives in `reply.h` and runs inside the reply handler (`TReply<Func, T>`), which takes ownership of the parsed
-RESP node and produces the `Reply<T>` (`reply.h:1464`). The handler distinguishes three cases:
+RESP node and produces the `Reply<T>` (`reply.h:1467`). The handler distinguishes three cases:
 
 1. **Disconnect / failure** — a null reply yields `Reply{ ok = false, error = "disconnected" }` (or the explicit
    `fail()` reason, e.g. `"command timed out"`).
@@ -173,7 +173,7 @@ arrive as a flat `[k, v, k, v]` array (RESP2) or a native map (RESP3), and the m
 See [Error handling](./error_handling.md) for the full error taxonomy and the few command-specific exceptions to the
 no-throw rule.
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1479-1501,1504-1509,1513-1546 (the TReply operator, cold dispatch member and decoder template), 373-384 (generic dispatch) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1482-1504,1507-1512,1516-1549 (the TReply operator, cold dispatch member and decoder template), 373-384 (generic dispatch) -->
 
 ### Coroutine vs callback
 
@@ -309,7 +309,7 @@ on the client; the table links the per-group reference pages.
   your lambda parameter is `Reply<T>&&` with the command's exact `T`.
 - **`status` truthiness is "OK"-only.** `reply.value().ok()` is `true` only when the server returned exactly `+OK`. Do
   not compare against arbitrary status strings.
-- **Move-only sub-replies.** `Reply<pipeline_result>` (and similar aggregate results) cannot clone their per-command
+- **Move-only sub-replies.** `exec<pipeline_result>()` (and similar aggregate results) cannot clone the per-command
   values; reach them through `reply.raw()`, not `reply.value()`.
 - **One accessor at a time.** The reply queue and outbound pipe are unsynchronized. Sharing a client across threads
   corrupts the FIFO ordering. Drive each client from a single I/O thread or strand.

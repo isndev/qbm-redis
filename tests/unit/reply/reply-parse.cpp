@@ -673,6 +673,38 @@ TEST(ReplyPipelineResult, NonArrayThrows) {
     EXPECT_THROW(do_parse<qb::redis::pipeline_result>(v), qb::redis::ProtoError);
 }
 
+// What exec<pipeline_result>() decodes: EXEC's array, one summary a command, whatever each command answered.
+TEST(ReplyPipelineResult, ATransactionsRepliesHaveOneSummaryEach) {
+    std::vector<std::unique_ptr<Value>> list;
+    list.push_back(mk_int(1));
+    list.push_back(std::make_unique<Value>(Value(qb::redis::parser::SimpleError{"ERR", "in the list"})));
+    std::vector<std::unique_ptr<Value>> elems;
+    elems.push_back(mk_simple("OK"));
+    elems.push_back(mk_int(101));
+    elems.push_back(std::make_unique<Value>(Value(qb::redis::parser::SimpleError{"WRONGTYPE", "bad"})));
+    elems.push_back(std::make_unique<Value>(Value(Null{})));
+    elems.push_back(std::make_unique<Value>(make_array(std::move(list))));
+    Value v = make_array(std::move(elems));
+
+    const auto commands = do_parse<std::vector<qb::redis::pipeline_result>>(v);
+    ASSERT_EQ(commands.size(), 5u);
+    const auto is = [&](std::size_t at, std::size_t size, std::size_t errors) {
+        EXPECT_EQ(commands[at].size, size) << at;
+        EXPECT_EQ(commands[at].error_count, errors) << at;
+        EXPECT_EQ(commands[at].all_succeeded, errors == 0) << at;
+    };
+    is(0, 1, 0);
+    is(1, 1, 0);
+    is(2, 1, 1);
+    is(3, 1, 0);
+    is(4, 2, 1); // an array counts its elements, as parse<pipeline_result> does
+}
+
+TEST(ReplyPipelineResult, AnAbortedTransactionIsNoListOfSummaries) {
+    Value v(Null{});
+    EXPECT_THROW((void) do_parse<std::vector<qb::redis::pipeline_result>>(v), qb::redis::ProtoError);
+}
+
 // ============================================================================
 // 12. parse<status> nil/string/error/throw
 // ============================================================================
