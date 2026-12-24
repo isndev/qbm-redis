@@ -594,6 +594,10 @@ private:
     bool          _dispatch_held = false;
     std::uint32_t _links         = 0; ///< the links installed so far: which one a frame below was dispatching
     std::uint32_t _link_served   = 0; ///< the link whose replies `await()` is handing out: never entered again under its own handler
+    /// What those passes of `await()` read, wrote and handed out: the io's own counters do not see it (`bytes_read()`).
+    std::size_t _own_read     = 0;
+    std::size_t _own_written  = 0;
+    std::size_t _own_messages = 0;
     /// The attempts and adoptions that wait for the last link's teardown to be over. Shared: an awaiter whose frame
     /// is destroyed after the client leaves the list by it, not by the client.
     struct link_gate {
@@ -841,8 +845,11 @@ private:
                     return false;
                 }
                 this->protocol()->onMessage(size);
-                if (!alive || _links != link)
-                    return true; // a handler destroyed the client, or ended this link and waited for the next one
+                if (!alive)
+                    return true; // a handler destroyed the client
+                ++_own_messages;
+                if (_links != link)
+                    return true; // a handler ended this link and waited for the next one
                 if (!_link_open) {
                     (void) write_queued_(); // a handler ended this link: what it had queued leaves first
                     return false;
@@ -869,7 +876,9 @@ private:
         const std::size_t room = std::min(this->max_read_buffer_size() - in.size(), QB_DEFAULT_READ_BUFFER_SIZE);
         const int         got  = this->transport().read(in.allocate_back(room), room);
         const bool        gone = got < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno());
-        in.free_back(room - static_cast<std::size_t>(std::max(got, 0)));
+        const auto        kept = static_cast<std::size_t>(std::max(got, 0));
+        in.free_back(room - kept);
+        _own_read += kept;
         return !gone;
     }
 
@@ -883,6 +892,7 @@ private:
         if (sent < 0)
             return qb::io::socket::not_send_error(qb::io::socket::get_last_errno());
         queued.free_front(static_cast<std::size_t>(sent));
+        _own_written += static_cast<std::size_t>(sent);
         if (!queued.size())
             queued.reset();
         return true;
@@ -1678,6 +1688,22 @@ public:
     [[nodiscard]] qb::io::uri const &
     uri() const noexcept {
         return _uri;
+    }
+
+    /** @brief The octets read from the server since the client was made, whoever ran the pass: the loop, or `await()`. */
+    [[nodiscard]] std::size_t
+    bytes_read() const noexcept {
+        return qb::io::async::io<connector<QB_IO_, Derived>>::bytes_read() + _own_read;
+    }
+    /** @brief The octets written to the server, counted as `bytes_read()` counts. */
+    [[nodiscard]] std::size_t
+    bytes_written() const noexcept {
+        return qb::io::async::io<connector<QB_IO_, Derived>>::bytes_written() + _own_written;
+    }
+    /** @brief The reads that brought a whole reply or more, counted as `bytes_read()` counts. */
+    [[nodiscard]] std::size_t
+    messages_processed() const noexcept {
+        return qb::io::async::io<connector<QB_IO_, Derived>>::messages_processed() + _own_messages;
     }
 
     /**
@@ -3143,7 +3169,8 @@ public:
      * @note From a frame of a link that has ended -- a reply handler that called @c disconnect(), a failure callback,
      *       the @c on_disconnected hook -- it ends that link itself when what it waits for is the next link's, or was in
      *       flight on the ended one: what was in flight fails and the hook fires before it returns, each once, and the
-     *       link a @c connect() made there asked for comes up and is served under it (Huly QB-1278).
+     *       link a @c connect() made there asked for comes up and is served under it (Huly QB-1278). What it then reads and
+     *       writes itself is counted as what the loop does: @c bytes_read(), @c bytes_written(), @c messages_processed().
      */
     Redis &
     await() {

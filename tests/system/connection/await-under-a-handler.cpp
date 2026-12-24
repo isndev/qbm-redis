@@ -619,6 +619,35 @@ TEST_F(AwaitEndsTheOldLink, WhatOneReadOrOneWriteCannotTakeCrossesTheNextLinkWho
     EXPECT_EQ(after, large.size());
 }
 
+TEST_F(AwaitEndsTheOldLink, WhatAWaitReadsAndWritesItselfIsCountedAsWhatTheLoopDoes) {
+    // One exchange, its second link served by the loop, then by the wait: the counters are the client's, whoever reads.
+    const Watchdog bound{"WhatAWaitReadsAndWrites"};
+    struct Counts {
+        std::size_t read = 0, written = 0, messages = 0;
+    } counts[2];
+    for (const bool waits : {false, true}) {
+        Server                        first{Manner::answers}, second{Manner::answers};
+        Scene<qb::redis::tcp::client> scene;
+        scene.next = second.port();
+        open(scene, first.port());
+        scene.send("one", [&] {
+            scene.client.disconnect();
+            scene.link("1");
+            scene.send("held");
+            if (waits)
+                scene.client.await();
+        });
+        ASSERT_TRUE(run_until([&] { return scene.told.size() == 3; }));
+        run_until([] { return false; }, 5ms); // the io counts a message once its handler has returned
+        EXPECT_EQ(scene.told, (Events{"one:ok", "link1:up", "held:ok"})) << waits;
+        counts[waits] = {scene.client.bytes_read(), scene.client.bytes_written(), scene.client.messages_processed()};
+    }
+    EXPECT_EQ(counts[0].read, std::string("$3\r\none\r\n$4\r\nheld\r\n").size());
+    EXPECT_EQ(counts[1].read, counts[0].read);
+    EXPECT_EQ(counts[1].written, counts[0].written);
+    EXPECT_EQ(counts[1].messages, counts[0].messages);
+}
+
 TEST_F(AwaitEndsTheOldLink, AWaitMadeByTheMessageCallbackOfAConsumerIsServedToo) {
     // A published message's callback is a handler of the link as a reply's is: the rest of its read is dropped.
     const Watchdog                     bound{"AWaitMadeByTheMessageCallback"};
