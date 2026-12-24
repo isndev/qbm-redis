@@ -263,6 +263,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   gap marker nor the message behind it is delivered, queued or told dropped; after one made by the callback given the
   marker, the message is not; after one made by the callback of a command that an unreadable reply failed, `on_error`
   is not called.
+- **`setup_connection()` given a socket that is no link is a failed attempt, no longer a client that waits for ever
+  (Huly QB-1284).** A socket whose connect had been refused was lost before the handshake began, and a handshake of no
+  step made the client `ready` over it; one that was closed or never connected reports nothing to the loop. What was
+  asked of that client was never answered. Now the client goes `down` from the loop, with `down_reason::peer`, and each
+  command fails once with `"connect failed -- the attempt: "` and how it ended: `"disconnected"` for a socket that was
+  refused or has ended, `"connection / TLS handshake failed"` for one that is closed or was never connected. On Windows
+  a socket that was never connected is not told apart from one whose connect is in progress, and only
+  `set_command_timeout()` bounds what is asked of it. `qbm-redis-test-system-reconnect-contract` holds it.
 - **A `disconnect()` made by a callback of a lost link starts no run, whatever policy that callback arms (Huly
   QB-1278).** `disconnect()` is terminal: no reconnection run starts, whatever the policy. On a client the loss had
   already left `down` -- no policy armed when the link was lost -- it only forgot that a link had been lost: a

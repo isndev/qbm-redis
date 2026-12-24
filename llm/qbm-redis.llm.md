@@ -394,7 +394,8 @@ if (!r.ok()) {
   after the handshake; at `down` it fails with the reason (`"disconnected"` for a
   ready session's loss, `"reconnection attempts exhausted -- the last attempt: …"` for a
   spent run -- how it ended, the words alone for zero attempts --, `"connect failed --
-  the attempt: …"` for a `connect()` / `setup_connection()` whose one attempt failed,
+  the attempt: …"` for a `connect()` / `setup_connection()` whose one attempt failed
+  (a socket given closed, never connected, refused or left by its peer included),
   `"handshake refused: …"`), on an idle or down
   client on the next loop pass. `disconnect()` has failed what was in flight by the
   time it returns, and it is terminal -- from a failure callback the loss runs, too (a
