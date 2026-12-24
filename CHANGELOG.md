@@ -184,8 +184,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
   redis.get(callback, "k");` kept a reference to the caller's object and read it when the reply came, which is after
   the function that sent the command has returned. A callback is now kept until it has been called: a temporary is
   moved in, one given by name is copied, and `std::ref(callback)` shares it. One given by name whose type cannot be
-  copied is kept by reference, as before: keep it alive until it has been called, or move it. What a program sees
-  change: a callback with a state of its own -- a function object, a `mutable` lambda -- given by name no longer shares
+  copied, or whose class is polymorphic and not `final`, is kept by reference, as before: keep it alive until it has been
+  called, or move it. What a program sees change: a callback with a state of its own -- a function object, a `mutable` lambda -- given by name no longer shares
   that state with the caller's object, nor what is assigned to that object after the call; `std::ref` gives both back.
   A type that says it can be copied and cannot -- a closure that holds a `std::vector<std::unique_ptr<T>>` -- no longer
   compiles when it is given by name: `std::move` it, or `std::ref` it. The scanners, multi-key `hvals`, `connect`,

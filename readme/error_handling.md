@@ -96,7 +96,7 @@ The accessors you use:
 
 `Reply<T>` is the *only* outcome channel. `reply.error()` is a `std::string` that the dispatch layer copies before any
 internal buffer is moved or freed, so it is always safe to read and store — it is never a view into reclaimed storage (
-`reply.h:1354`, `reply.h:1509`).
+`reply.h:1354`, `reply.h:1514`).
 
 RESP3 attributes decorate the underlying value without changing its typed result. The dispatcher unwraps
 attributes before error classification, and generic nested decoders unwrap them for container elements too.
@@ -149,7 +149,7 @@ redis.incr([](qb::redis::Reply<long long> &&reply) {
 
 ### RESP error replies become `ok() == false`, not exceptions
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1495-1512,1520-1525,1529-1539 -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1500-1517,1525-1530,1534-1544 -->
 
 When the server returns a RESP error frame, the reply dispatcher (`TReply::operator()`) recognizes it, copies the
 message, and constructs `Reply{ok=false}` — it does *not* throw. A decorated reply is routed through the private
@@ -167,7 +167,7 @@ if (raw->is_error()) {
 
 So a `WRONGTYPE` against a key, a `NOAUTH` before authentication, or a script syntax error all surface as
 `reply.ok() == false` with the server's text in `reply.error()`. This is a documented, deliberate contract: callers
-branch on `ok()`, never on a caught exception (`reply.h:1510`).
+branch on `ok()`, never on a caught exception (`reply.h:1515`).
 
 Every error frame, a Redis Cluster redirect included, surfaces as `ok() == false` with the server's text in
 `reply.error()`. `qb::redis::error_type(reply.error())` classifies it as `ReplyErrorType::MOVED`, `ASK` or `ERR`, and
@@ -180,7 +180,7 @@ See [cluster_commands.md](./cluster_commands.md).
 
 ### The parse seam: where exceptions live, and why you never see them
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1495-1517,1520-1525,1529-1562 -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1500-1522,1525-1530,1534-1567 -->
 
 The private `decode<Attributed>(reply_ptr&)` template handles typed replies. Its default `false` instantiation
 calls `parse<T>(*raw)` for an ordinary value. Its `true` instantiation unwraps attributes, classifies an inner server
@@ -223,7 +223,7 @@ for `catch` blocks in your code: nothing thrown while decoding a reply escapes t
 failed `Reply`. A user callback that throws is invoked only once; the dispatch boundary contains its exception after
 the handler has left the reply FIFO. In practice the parsers avoid throwing standard exceptions at all anyway (e.g.
 stream-id decoding parses each half with `qb::to_number<std::uint64_t>`, which returns `std::nullopt` rather than throwing
-on an out-of-range or malformed value, and the parser folds that `nullopt` into a `ProtoError`) (`reply.h:1529-1562`, `reply.cpp:273-297`
+on an out-of-range or malformed value, and the parser folds that `nullopt` into a `ProtoError`) (`reply.h:1534-1567`, `reply.cpp:273-297`
 stream-id path).
 
 ### Numeric-parse strictness

@@ -486,7 +486,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1495-1517,1520-1525,1529-1562; src/qbm/redis/reply.cpp:67-76)_
+  _(src/qbm/redis/reply.h:1500-1522,1525-1530,1534-1567; src/qbm/redis/reply.cpp:67-76)_
 
 ---
 
@@ -499,9 +499,10 @@ if (!r.ok()) {
 - **A call that takes a callback owns it.** A temporary, or `std::move(cb)`, is moved in (move-only
   captures are fine). One given by NAME is copied, so its scope may end before the reply; its own
   state is then the copy's. `std::ref` shares the caller's object. A name whose type cannot be
-  copied is kept by reference: keep it alive until it has been called, or move it. The same on every
-  door: commands, scanners, `retrying()` / `following_redirects()`, `connect(cb)`, `send_oneway`,
-  `RedisPipeline`, the handshake, a consumer's commands.
+  copied, or whose class is polymorphic and not `final`, is kept by reference: keep it alive until
+  it has been called, or move it. The same on every door: commands, scanners, `retrying()` /
+  `following_redirects()`, `connect(cb)`, `send_oneway`, `RedisPipeline`, the handshake, a consumer's
+  commands.
 - **Auto-iterating scanners and multi-key `hvals` are callback-only.** The
   no-cursor `sscan`/`zscan`/`hscan` and fan-out `hvals` buffer the whole result
   and fire once; **no coroutine form**, and a throwing callback is caught/logged,
