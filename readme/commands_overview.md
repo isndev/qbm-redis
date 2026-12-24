@@ -100,10 +100,11 @@ container, is copied, and what it pointed at may change or go before the `co_awa
 
 A callback is kept until it has been called, after the call that was given it has returned: a temporary, or
 `std::move(callback)`, is moved in, and one given by name is copied, so its scope may end before the reply.
-`std::ref(callback)` shares the caller's object, state included. One given by name whose type cannot be copied is kept by
-reference: keep it alive until it has been called, or move it (`detail::kept_callable_t` in `reply.h`). This is so for
-every call that takes one: the commands of a client, of a consumer and of the views, the scanners, `connect(callback)`,
-`send_oneway(batch, callback)`, a pipeline and a handshake.
+`std::ref(callback)` shares the caller's object, state included. One given by name whose type cannot be copied, or whose
+class is polymorphic and not `final` (a copy could be its base alone), is kept by reference: keep it alive until it has
+been called, or move it (`detail::kept_callable_t` in `reply.h`). This is so for every call that takes one: the commands
+of a client, of a consumer and of the views, the scanners, `connect(callback)`, `send_oneway(batch, callback)`, a
+pipeline and a handshake.
 
 ### The reply type: `qb::redis::Reply<T>`
 
@@ -160,7 +161,7 @@ fail at the protocol level, and `reply.value().ok()` confirms the server replied
 ### How replies are decoded
 
 Decoding lives in `reply.h` and runs inside the reply handler (`TReply<Func, T>`), which takes ownership of the parsed
-RESP node and produces the `Reply<T>` (`reply.h:1480`). The handler distinguishes three cases:
+RESP node and produces the `Reply<T>` (`reply.h:1485`). The handler distinguishes three cases:
 
 1. **Disconnect / failure** — a null reply yields `Reply{ ok = false, error = "disconnected" }` (or the explicit
    `fail()` reason, e.g. `"command timed out"`).
@@ -180,7 +181,7 @@ arrive as a flat `[k, v, k, v]` array (RESP2) or a native map (RESP3), and the m
 See [Error handling](./error_handling.md) for the full error taxonomy and the few command-specific exceptions to the
 no-throw rule.
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1495-1517,1520-1525,1529-1562 (the TReply operator, cold dispatch member and decoder template), 373-384 (generic dispatch) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1500-1522,1525-1530,1534-1567 (the TReply operator, cold dispatch member and decoder template), 373-384 (generic dispatch) -->
 
 ### Coroutine vs callback
 

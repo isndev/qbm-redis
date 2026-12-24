@@ -1440,12 +1440,17 @@ namespace detail {
  * @brief How a call that may run its callback after it has returned keeps it: it owns it.
  * @details A temporary, or `std::move(callback)`, is moved in. A callback given by name is copied, as `std::thread` and
  *          `std::bind` copy theirs: the caller's scope usually ends before the reply. `std::ref(callback)` shares the
- *          caller's object. A named callback whose type cannot be copied is kept by reference: keep it alive, or move it.
- * @tparam Func The callback's type as a forwarding reference deduced it.
+ *          caller's object. Two kinds of name are kept by reference: keep the callback alive, or move it. One whose type
+ *          cannot be copied; and one whose class is polymorphic and not final, because the object may be of a class derived
+ *          from it: the copy would be its base alone, and another operator would answer.
+ * @tparam F The callback's type as a forwarding reference deduced it.
  */
-template <typename Func>
+template <typename F>
 using kept_callable_t =
-    std::conditional_t<std::is_lvalue_reference_v<Func> && !std::is_constructible_v<std::decay_t<Func>, Func>, Func, std::decay_t<Func>>;
+    std::conditional_t<std::is_lvalue_reference_v<F>
+                           && (!std::is_constructible_v<std::decay_t<F>, F>
+                               || (std::is_polymorphic_v<std::remove_cvref_t<F>> && !std::is_final_v<std::remove_cvref_t<F>>) ),
+                       F, std::decay_t<F>>;
 } // namespace detail
 
 /**

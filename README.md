@@ -237,7 +237,7 @@ does not decode into `T` and a lost connection (`"disconnected"`). So does a usa
 throws `SecurityError` while the command is serialized, and the client turns it into that command's failed `Reply`
 (`"String too large"`), leaving no handler queued and no partial frame in the outbound pipe (Huly QB-255; until 3.3 the
 throw reached the caller and left both behind).
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1350-1432 (Reply), 1490-1491,1495-1517,1520-1525,1529-1558 (failure dispatch and decoding), 848 (the limit), 872-892 (the throw); qbm/redis/src/qbm/redis/redis.h:1492-1516 (caught where the command is serialized, the pipe rolled back) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1350-1432 (Reply), 1495-1496,1500-1522,1525-1530,1534-1563 (failure dispatch and decoding), 848 (the limit), 872-892 (the throw); qbm/redis/src/qbm/redis/redis.h:1492-1516 (caught where the command is serialized, the pipe rolled back) -->
 
 ### Driving the loop
 

@@ -24,7 +24,8 @@
  *
  * `auto cb = [...] {...}; redis.get(cb, "k");` in an actor's handler: the scope of `cb` ends before the reply. The door
  * keeps a copy of a callback given by name; a temporary is moved in and never copied; `std::ref(cb)` shares the caller's
- * object; a named callback whose type cannot be copied compiles and is kept by reference (`detail::kept_callable_t`).
+ * object; a named callback whose type cannot be copied, or whose class is polymorphic and not final, is kept by reference
+ * (`detail::kept_callable_t`).
  */
 
 #include <gtest/gtest.h>
@@ -96,6 +97,37 @@ public:
         tally.dead += _alive == 0;
     }
 };
+
+/// A callback whose answer is virtual: given through its base, the class derived from it answers. Counted as `Callback` is.
+struct Answering : Callback<true> {
+    int of_base = 0, of_derived = 0;
+
+    Answering()                  = default;
+    Answering(Answering const &) = default;
+    Answering(Answering &&)      = default;
+    virtual ~Answering()         = default;
+
+    template <typename Told>
+    void
+    operator()(Told &&told) {
+        Callback<true>::operator()(told);
+        answer();
+    }
+
+protected:
+    virtual void
+    answer() {
+        ++of_base;
+    }
+};
+struct Derived : Answering {
+protected:
+    void
+    answer() override {
+        ++of_derived;
+    }
+};
+struct Sealed final : Answering {};
 
 /// Refuses every command it reads.
 struct Server {
@@ -332,6 +364,23 @@ TEST_P(NamedCallbacks, ANameThatCannotBeCopiedIsKeptByReference) {
     const auto      told = through_the_door([&](auto &&door) { door(callback); });
     EXPECT_EQ(told.moves, 0);
     EXPECT_EQ(callback.calls, 1);
+}
+
+TEST_P(NamedCallbacks, ANameOfABaseIsKeptByReferenceSoTheDerivedClassAnswers) {
+    Derived    callback;
+    Answering &base = callback;
+    const auto told = through_the_door([&](auto &&door) { door(base); });
+    EXPECT_EQ(told.copies, 0) << "a copy would be a slice";
+    EXPECT_EQ(told.moves, 0);
+    EXPECT_EQ(callback.of_derived, 1);
+    EXPECT_EQ(callback.of_base, 0);
+}
+
+TEST_P(NamedCallbacks, ANameOfAFinalClassIsCopied) {
+    Sealed     callback; // polymorphic, and nothing derives from it: a copy is the whole object
+    const auto told = through_the_door([&](auto &&door) { door(callback); });
+    EXPECT_EQ(told.copies, 1);
+    EXPECT_EQ(callback.calls, 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(EveryDoor, NamedCallbacks, ::testing::Range<std::size_t>(0, door_count), door_name);
