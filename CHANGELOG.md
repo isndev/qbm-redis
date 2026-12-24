@@ -200,8 +200,10 @@ All notable changes to the qbm-redis module are documented here. The format is b
   answering `-LOADING`, or that no connection reached, could not say why. A plain `connect()`, or a
   `setup_connection()`, whose one attempt failed said `"disconnected"` -- a loss, for a link that was never there too.
   Every attempt now says how it ended -- `"connection / TLS handshake failed"` (no link), `"disconnected"` (its link
-  lost under the handshake), the server's transient refusal (`"LOADING ..."`, `"BUSY ..."`, `"TRYAGAIN ..."`,
-  `"MASTERDOWN ..."`), `"handshake timed out"` (the attempt's deadline) -- and the work fails with those words: a
+  lost under the handshake), `"protocol error in the server's answer"` (this side ended the link, on bytes the parser
+  refuses), the server's transient refusal (`"LOADING ..."`, `"BUSY ..."`, `"TRYAGAIN ..."`, `"MASTERDOWN ..."`),
+  `"handshake timed out"` (the attempt's deadline), `"command timed out"` (`set_command_timeout()`, met by a command of
+  the handshake) -- and the work fails with those words: a
   spent run's with `"reconnection attempts exhausted -- the last attempt: <those words>"`, the words alone for a policy
   of zero attempts, which makes none; a failed connect()'s with `"connect failed -- the attempt: <those words>"`. A
   ready session's loss still fails it with `"disconnected"`. Code that compared a spent run's error with the bare

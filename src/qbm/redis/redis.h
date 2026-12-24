@@ -921,7 +921,7 @@ private:
     }
 
     /// The message held work fails with when the client goes down for `reason`. A spent run's carries how its last
-    /// attempt ended -- every attempt that ends says it (a link it never had, a loss, a transient refusal, the deadline)
+    /// attempt ended -- every attempt that ends says it (no link, a loss, an answer that is no RESP, a refusal, a timeout)
     /// --, its words alone for a run of zero attempts, which made none; so does a connect() or a setup_connection()
     /// whose one attempt failed (down for the link's cause, peer or protocol) -- never "disconnected" for a link that was
     /// never there. A ready link's loss leaves no attempt's words (each attempt and each lifecycle begins with none, and
@@ -1214,8 +1214,8 @@ private:
             if (!*alive || epoch != _epoch)
                 return attempt_outcome::cancelled;
             if (_live_handshake != id || !_link_open) {
-                if (_attempt_error.empty())
-                    _attempt_error = "disconnected"; // the link went away under the step (the deadline said its own)
+                if (_attempt_error.empty()) // the link went away under the step; a deadline said its own
+                    _attempt_error = _loss_cause == qb::io::down_reason::protocol ? "protocol error in the server's answer" : "disconnected";
                 return attempt_outcome::transport_failed;
             }
             if (ok)
@@ -1385,6 +1385,14 @@ protected:
     [[nodiscard]] bool
     handshake_live_(std::uint64_t id) const noexcept {
         return id != 0 && _live_handshake == id && _link_open;
+    }
+
+    /// The command timeout fell: met under a handshake, it is how the attempt ends, and what the work given to the client
+    /// afterwards fails with -- as what waited meanwhile did, with its own timeout.
+    void
+    name_attempt_timeout_() {
+        if (_live_handshake != 0)
+            _attempt_error = "command timed out";
     }
 
     /// Drop the link as the client's own decision (the command watchdog): recoverable, cause `peer`.
@@ -2429,6 +2437,7 @@ private:
         QB_LOG_WARN("[qbm][redis] command timeout (" << qb::detail::to_ev_seconds(_command_timeout)
                                                      << "s) exceeded with no reply; dropping connection");
         _deadline_tripped = true;
+        this->name_attempt_timeout_();
         this->drop_unresponsive_link_(); // the client's own decision: recoverable, cause `peer`
     }
 
