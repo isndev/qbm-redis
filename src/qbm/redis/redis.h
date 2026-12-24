@@ -514,7 +514,8 @@ private:
     /// How one connection attempt -- the transport, then the handshake -- ended.
     enum class attempt_outcome : std::uint8_t {
         ready,            ///< the client is ready on the new link
-        transport_failed, ///< no link, a lost link, a transient refusal or a deadline: another attempt may follow
+        transport_failed, ///< a lost link, a transient refusal or a deadline: another attempt may follow
+        unreachable,      ///< the same, and no link was ever installed: the last link's cause is not this attempt's
         refused,          ///< the server or the hook refused the handshake: terminal
         cancelled,        ///< superseded (disconnect(), a new connect(), destruction): the new owner decides
     };
@@ -1118,12 +1119,13 @@ private:
         const auto         between = mode == run_mode::recovery ? qb::io::connection_state::reconnecting : qb::io::connection_state::connecting;
         const qb::duration limit   = attempt_timeout_(policy);
         int                attempt = 0;
+        auto               outcome = attempt_outcome::unreachable;
         while (policy.allows_attempt(attempt)) {
             if (!*alive || epoch != _epoch)
                 co_return false;
             ++attempt;
-            _state             = between;
-            const auto outcome = co_await attempt_(limit, alive, epoch);
+            _state  = between;
+            outcome = co_await attempt_(limit, alive, epoch);
             if (!*alive || epoch != _epoch || outcome == attempt_outcome::cancelled)
                 co_return false; // disconnect(), a new connect() or destruction owns the state now
             if (outcome == attempt_outcome::ready)
@@ -1143,7 +1145,10 @@ private:
         }
         if (!*alive || epoch != _epoch)
             co_return false;
-        enter_down_(mode == run_mode::single ? _loss_cause : qb::io::down_reason::retries_exhausted);
+        if (mode != run_mode::single)
+            enter_down_(qb::io::down_reason::retries_exhausted);
+        else
+            enter_down_(outcome == attempt_outcome::unreachable ? qb::io::down_reason::peer : _loss_cause);
         co_return false;
     }
 
@@ -1155,9 +1160,9 @@ private:
         if (!*alive || epoch != _epoch)
             co_return attempt_outcome::cancelled; // the socket closes with this frame
         if (!sock.is_open()) {
-            _loss_cause    = qb::io::down_reason::peer;
+            // _loss_cause is left alone: it may be the last link's, whose end a frame below has yet to tell.
             _attempt_error = "connection / TLS handshake failed";
-            co_return attempt_outcome::transport_failed;
+            co_return attempt_outcome::unreachable;
         }
         // Never over a link whose teardown is owed or running: a caller that ended its link from that link's own
         // reply handler and then ran the loop is still on the stack, and `on(disconnected)` has not run.
