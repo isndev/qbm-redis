@@ -433,6 +433,9 @@ your callback throws, the scanner catches `std::exception` and only logs a warni
 A failed automatic SCAN stops the walk and returns `ok() == false`, the failed page's `error()`, and any
 items already collected. Its aggregate `raw()` is empty because no single server response represents the walk.
 
+Started from a view, `redis.retrying().scan(callback, "user:*")`, it goes on through that view until the last page: the
+walk keeps the view, the client is yours to keep (3.4, Huly QB-1284; `hscan`, `sscan` and `zscan` alike).
+
 ## Renaming and copying
 
 ### `rename`

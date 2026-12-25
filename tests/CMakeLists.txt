@@ -173,6 +173,10 @@ qredis_test(system variadic-commands system/connection/variadic-commands.cpp EXT
 # SYSTEM -- what EXEC answers for a transaction of mixed replies: committed, aborted, refused (Huly QB-1284).
 qredis_test(system transaction-replies system/connection/transaction-replies.cpp EXTRA_LABELS commands coroutine)
 
+# SYSTEM -- a view and a handshake's handle that end before the commands given to them are answered: a scan of several pages,
+# a transaction (Huly QB-1284). A loopback peer, no daemon.
+qredis_test(system view-ends-first system/connection/view-ends-first.cpp EXTRA_LABELS commands coroutine)
+
 # SYSTEM -- who owns a callback: each way to one, with a callback gone before its reply, a temporary, std::ref and a type
 # that cannot be copied (Huly QB-1284). A loopback peer refuses every command, no daemon.
 qredis_test(system named-callbacks system/connection/named-callbacks.cpp EXTRA_LABELS commands)

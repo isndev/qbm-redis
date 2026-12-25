@@ -474,6 +474,13 @@ class RetryingClient;
 template <typename Client>
 class RedirectingClient;
 
+template <typename Owner>
+inline constexpr bool stands_for_client_v<HandshakeClient<Owner>> = true;
+template <typename Client>
+inline constexpr bool stands_for_client_v<RetryingClient<Client>> = true;
+template <typename Client>
+inline constexpr bool stands_for_client_v<RedirectingClient<Client>> = true;
+
 /// The write path every `HandshakeClient` shares (see it below).
 template <typename Owner, typename Self>
 class handshake_writer;
@@ -5251,6 +5258,17 @@ class RetryingClient<Redis<QB_IO_>>
         return _alive;
     }
 
+    friend class connection_commands<RetryingClient>;
+    /// `reset()` through the view closes the client's open transaction, as the client's own `reset()` records.
+    template <typename Func, typename Submit>
+    void
+    close_transaction_(Func &&func, Submit const &submit) {
+        if (*_alive) [[likely]]
+            _client->close_transaction_(std::forward<Func>(func), submit);
+        else // as every entry point of the view: never a client gone
+            submit(std::forward<Func>(func));
+    }
+
     /// One command being retried: the arguments it was serialized with, the attempts made, its callback.
     template <typename Ret, typename Func>
     struct attempt_state final
@@ -5407,13 +5425,6 @@ public:
     using publish_commands<RetryingClient<Redis<QB_IO_>>>::publish;
     using server_commands<RetryingClient<Redis<QB_IO_>>>::command;
 
-    /// `reset()` through the view discards the client's open transaction, as the client's own `reset()` records.
-    void
-    reset_transaction_state() noexcept {
-        if (*_alive) // as every entry point of the view: never a client gone
-            _client->reset_transaction_state();
-    }
-
 private:
     /// Retried when eligible, else passed to the client as it came (`verb`: the name, or the resolved verb).
     template <typename Ret, typename Func, typename Verb, typename... Args>
@@ -5528,6 +5539,17 @@ private:
     [[nodiscard]] std::shared_ptr<bool> const &
     life_() const noexcept {
         return _alive;
+    }
+
+    friend class connection_commands<RedirectingClient>;
+    /// `reset()` through the view closes the client's open transaction, as the client's own `reset()` records.
+    template <typename Func, typename Submit>
+    void
+    close_transaction_(Func &&func, Submit const &submit) {
+        if (*_alive) [[likely]]
+            _client->close_transaction_(std::forward<Func>(func), submit);
+        else // as every entry point of the view: never a client gone
+            submit(std::forward<Func>(func));
     }
 
     /// One command being followed: the arguments it was serialized with, where it was last sent, its callback.
@@ -5710,13 +5732,6 @@ public:
 
     using publish_commands<RedirectingClient<Redis<QB_IO_>>>::publish;
     using server_commands<RedirectingClient<Redis<QB_IO_>>>::command;
-
-    /// `reset()` through the view discards the client's open transaction, as the client's own `reset()` records.
-    void
-    reset_transaction_state() noexcept {
-        if (*_alive) // as every entry point of the view: never a client gone
-            _client->reset_transaction_state();
-    }
 
     /** @brief The policy this view follows redirections with. */
     [[nodiscard]] qb::redis::redirect_policy const &

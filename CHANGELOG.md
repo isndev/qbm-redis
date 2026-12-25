@@ -310,9 +310,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   threw `std::bad_alloc` and the command left all the same: its reply went to the command behind it, and so on, each
   command given the reply of another. 3.3.0 reads the same (not run there). A call that throws now leaves nothing of its
   command, whose callback is not called: a command, awaited or not, sent or held until the client is ready, a
-  subscription, a `monitor()`, a batch. A `multi()`, an `exec()`, a `discard()` or a `reset()` that throws leaves the
-  transaction as it was. `qbm-redis-test-system-refused-allocations` refuses each allocation in turn, here and in the
-  three entries below.
+  subscription, a `monitor()`, a batch. `qbm-redis-test-system-refused-allocations` refuses each allocation in turn, here
+  and in the four entries below.
+- **A `multi()`, an `exec()`, a `discard()` or a `reset()` that never left leaves the transaction as it was (Huly
+  QB-1284).** Refused within the call, by an exception or by its callback -- its memory refused, a `MONITOR` that owns the
+  connection --, it was recorded as sent all the same: `is_in_multi()` said `false` of a transaction the server still had
+  open, in 3.3.0 too, and what followed was not known to be queued in it. The callback told within the call already reads
+  the transaction as it is, and may close it, open another or destroy the client.
+  `qbm-redis-test-system-transaction-replies` holds it too.
 - **A reply there is no memory for ends the connection, not the program (Huly QB-1284).** Reading what arrived asked for
   memory in functions that throw nothing: refused, `std::terminate`, in 3.3.0 too. The link ends as on a frame that is not
   valid, and each command in flight is told `disconnected`. So does a command timeout whose watcher there is no memory for:
@@ -325,6 +330,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
 - **A retry or a redirection there is no memory for ends with the failure it has (Huly QB-1284).** The command of a
   `retrying()` or a `following_redirects()` view whose next try could not be made was never told. A consumer's message that
   cannot be kept is counted among the dropped ones and in the gap `on_gap` tells; it was lost unsaid.
+- **What a view or a handshake's handle starts may outlive it (Huly QB-1284).** `redis.retrying().scan(callback, "user:*")`
+  asked for its second page through the view, a temporary that had ended with the statement: a read of freed memory, in
+  3.3.0 too. The four scans that ask for every page by themselves -- `scan`, `hscan`, `sscan`, `zscan` -- keep the view, or
+  the handle, they were started from. A `multi()`, an `exec()` or a `discard()` that a handshake's hook does not wait for is
+  answered once the handle has ended, and wrote where it had been. `qbm-redis-test-system-view-ends-first` holds both.
 - **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
   consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
   every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler

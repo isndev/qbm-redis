@@ -379,10 +379,8 @@ private:
         }
         if (link.off)
             return "";
-        if (verb == "MULTI") {
-            link.in_multi = true;
-            return "+OK\r\n";
-        }
+        if (verb == "MULTI")
+            return std::exchange(link.in_multi, true) ? "-ERR MULTI calls can not be nested\r\n" : "+OK\r\n";
         if (verb == "RESET") {
             link.in_multi = false;
             link.queued.clear();
@@ -506,6 +504,19 @@ struct Scene {
             client.get([&](auto &&) { ++answered; }, "filler");
         EXPECT_TRUE(until([&] { return answered >= n; }));
         server.seen.clear();
+    }
+
+    /// A GET as long as the memory the client writes in, `spared` bytes but: past them, the next command asks for more.
+    void
+    fill_the_room(Told &told, std::size_t spared = 0) {
+        const Aside aside;
+        auto       &out    = client.out();
+        const auto  room   = out.capacity() - out.size();
+        const auto  around = std::string{"*2\r\n$3\r\nGET\r\n$0000\r\n\r\n"}.size();
+        ASSERT_TRUE(room > around + spared + 1000 && room < around + spared + 10000) << room;
+        std::string key(room - around - spared, 'k');
+        client.get([&told, key](auto &&reply) { tell(told, reply, [&](auto const &v) { return v == key; }); }, key);
+        ASSERT_EQ(out.capacity() - out.size(), spared);
     }
 
     /// The client goes on: connected again if it must be, it has every reply of its own.
@@ -744,38 +755,48 @@ class RefusedCommands
     , public ::testing::WithParamInterface<Ask> {};
 
 /// Where the client stands when the command is asked for.
-enum class When { ready, connecting, idle };
+enum class When { ready, full, connecting, idle };
 
 // A command is put on the link with its place among the replies, or neither is: refused, it is told so once, by what the call
 // throws or by its callback, and the replies of the others stay theirs (Huly QB-1284).
 TEST_P(RefusedCommands, IsToldOnceAndTheOthersKeepTheirReplies) {
     Ask const &ask = GetParam();
-    for (auto const when : {When::ready, When::connecting, When::idle})
+    for (auto const when : {When::ready, When::full, When::connecting, When::idle})
         for (bool const watched : {false, true}) {
-            if (ask.multi && when != When::ready)
+            const bool ready = when == When::ready || when == When::full;
+            if (ask.multi && !ready)
                 continue; // a transaction is opened on a link
-            const std::string what = when == When::ready ? "ready" : when == When::connecting ? "connecting" : "idle";
+            const std::string what = when == When::ready        ? "ready"
+                                     : when == When::full       ? "ready, no room left to write"
+                                     : when == When::connecting ? "connecting"
+                                                                : "idle";
             each_refused(what + (watched ? ", watched" : ""), [&](int nth) {
                 Scene s{watched};
                 Told  before, told, behind, connected;
-                if (when == When::ready) {
+                if (ready) {
                     ASSERT_TRUE(s.up());
                     s.fill_a_block(); // the command before is the first from here, or the MULTI
-                    if (ask.multi) {
+                    if (ask.multi && when == When::ready) {
                         Told multi;
                         s.client.multi([&](auto &&reply) { tell(multi, reply, [](auto const &) { return true; }); });
                         ASSERT_TRUE(s.until([&] { return multi.times != 0; }));
                     }
                 } else if (when == When::connecting)
                     s.client.connect([&](bool ok) { ++connected.times, connected.ok = ok; }, s.server.uri());
-                if (!ask.multi && when != When::idle)
+                if (when == When::full) { // what is written waits for the loop, and leaves with what is asked, or without it
+                    const std::string multi = "*1\r\n$5\r\nMULTI\r\n";
+                    ASSERT_NO_FATAL_FAILURE(s.fill_the_room(before, ask.multi ? multi.size() : 0));
+                    if (ask.multi)
+                        s.client.multi([](auto &&) {});
+                } else if (!ask.multi && when != When::idle)
                     s.client.get([&](auto &&reply) { tell(before, reply, [](auto const &v) { return v == "before"; }); }, "before");
                 else
                     before.times = 1;
                 if (ask.before)
                     ask.before(s);
-                s.settle();
-                const auto seen = s.server.seen.size();
+                if (when != When::full)
+                    s.settle();
+                const auto left = s.server.seen.size() + (when == When::connecting ? 1 : when != When::full ? 0 : ask.multi ? 2 : 1);
                 refuse(nth);
                 try {
                     ask.ask(s, told);
@@ -786,7 +807,7 @@ TEST_P(RefusedCommands, IsToldOnceAndTheOthersKeepTheirReplies) {
                 counting = false;
                 if (told.threw) {
                     s.settle();
-                    EXPECT_LE(s.server.seen.size(), seen + (when == When::connecting ? 1 : 0)) << "it left all the same";
+                    EXPECT_LE(s.server.seen.size(), left) << "it left all the same";
                 }
                 s.client.incr([&](auto &&reply) { ++behind.times, behind.error = reply.error(); }, "behind"); // answered +OK: no integer
                 (void) s.until([&] { return behind.times != 0 && before.times != 0; });
@@ -816,6 +837,85 @@ TEST_P(RefusedCommands, IsToldOnceAndTheOthersKeepTheirReplies) {
         }
 }
 INSTANTIATE_TEST_SUITE_P(Of, RefusedCommands, ::testing::ValuesIn(asks()), [](auto const &info) { return std::string{info.param.name}; });
+
+class RefusedBoundary : public RefusedLoop {};
+
+// A MULTI refused while a transaction is open leaves it open: the one-way batch the server would queue in it is refused still
+// (Huly QB-1284).
+TEST_F(RefusedBoundary, ANestedMultiLeavesTheTransactionOpen) {
+    each_refused("MULTI in MULTI", [&](int nth) {
+        Scene s;
+        ASSERT_TRUE(s.up());
+        Told before, nested;
+        ASSERT_NO_FATAL_FAILURE(s.fill_the_room(before, std::string{"*1\r\n$5\r\nMULTI\r\n"}.size()));
+        s.client.multi([](auto &&) {});
+        refuse(nth);
+        try {
+            s.client.multi([&](auto &&reply) { tell(nested, reply, [](auto const &) { return true; }); });
+        } catch (std::bad_alloc const &) {
+            ++nested.threw;
+        }
+        (void) s.until([&] { return nested.times + nested.threw != 0; });
+        counting = false;
+        EXPECT_EQ(nested.times + nested.threw, 1);
+        EXPECT_FALSE(nested.ok);
+        s.goes_on();
+        EXPECT_EQ(before.times, 1);
+    });
+}
+
+// The callback of an EXEC refused within its call, or the hook told of it just before, may end that transaction, and open
+// another there: the client knows of it, and not of the end of the EXEC that never left (Huly QB-1284).
+TEST_F(RefusedBoundary, WhatIsToldWithinTheCallMayEndTheTransactionAndOpenAnother) {
+    for (auto const &[by_hook, opens] : {std::pair{false, true}, {true, true}, {true, false}}) {
+        bool within = false; // the premise: one of the refusals is told within the call
+        each_refused(!by_hook ? "by the callback"
+                     : opens  ? "by the hook"
+                              : "by the hook, none opened",
+                     [&, by_hook, opens](int nth) {
+                         Scene s;
+                         ASSERT_TRUE(s.up());
+                         Told       before, exec, reset, multi;
+                         bool       in_the_call = false;
+                         const auto another     = [&] {
+                             if (!std::exchange(in_the_call, false))
+                                 return;
+                             const Aside aside;
+                             within = true;
+                             s.client.reset([&](auto &&r) { tell(reset, r, [](auto const &) { return true; }); });
+                             if (opens)
+                                 s.client.multi([&](auto &&r) { tell(multi, r, [](auto const &) { return true; }); });
+                         };
+                         if (by_hook)
+                             s.client.on_command_complete([&](qb::redis::command_info const &info) {
+                                 if (info.outcome == qb::redis::command_outcome::failed)
+                                     another();
+                             });
+                         ASSERT_NO_FATAL_FAILURE(s.fill_the_room(before, std::string{"*1\r\n$5\r\nMULTI\r\n"}.size()));
+                         s.client.multi([](auto &&) {});
+                         refuse(nth);
+                         in_the_call = true;
+                         try {
+                             s.client.exec<std::string>([&](auto &&reply) {
+                                 tell(exec, reply, [](auto const &v) { return v.empty(); });
+                                 if (!by_hook && !reply.ok())
+                                     another();
+                             });
+                         } catch (std::bad_alloc const &) {
+                             ++exec.threw;
+                         }
+                         in_the_call = false;
+                         (void) s.until([&] { return exec.times + exec.threw != 0; });
+                         counting = false;
+                         EXPECT_EQ(exec.times + exec.threw, 1);
+                         EXPECT_TRUE(s.until([&] { return multi.times == (opens ? reset.times : 0) && s.client.pending_reply_count() == 0; }));
+                         EXPECT_EQ(reset.ok, reset.times == 1);
+                         EXPECT_EQ(multi.ok, multi.times == 1);
+                         s.goes_on();
+                     });
+        EXPECT_TRUE(within);
+    }
+}
 
 class RefusedMonitor : public RefusedLoop {};
 
@@ -954,7 +1054,7 @@ class RefusedEnd : public RefusedLoop {};
 // A callback that a refused command gives up ends once nothing of the client is read after it (Huly QB-1284).
 TEST_F(RefusedEnd, OfACallbackMayDestroyTheClient) {
 #ifdef __GLIBC__
-    ASSERT_EQ(mallopt(M_PERTURB, 0xa5), 1); // what is freed is written over: a client read after its end shows
+    (void) mallopt(M_PERTURB, 0xa5); // what is freed is written over: a client read after its end shows, as under a sanitizer
 #endif
     for (bool const connected : {true, false})
         each_refused(connected ? "ready" : "connecting", [&](int nth) {

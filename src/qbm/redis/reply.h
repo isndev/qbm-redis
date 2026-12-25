@@ -1481,6 +1481,15 @@ public:
         return !_alive || *_alive;
     }
 };
+
+/// Whether `Client` is an object that stands for a client -- a view of it, a handshake's handle -- and may end before the
+/// commands given to it are answered.
+template <typename Client>
+inline constexpr bool stands_for_client_v = false;
+
+/// The client a command of several round trips goes on with: by value when it stands for another, its own by reference.
+template <typename Client>
+using kept_client_t = std::conditional_t<stands_for_client_v<Client>, Client, Client &>;
 } // namespace detail
 
 namespace detail {

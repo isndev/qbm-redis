@@ -27,9 +27,15 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
+#include <functional>
+#include <new>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include <qb/io/async.h>
 #include <qb/io/async/coroutine.h>
@@ -101,6 +107,16 @@ protected:
         return out;
     }
 
+    /// What the client answers a one-way batch: empty once the server has it.
+    std::string
+    batch() {
+        std::string             refused;
+        qb::redis::oneway_batch sets;
+        (void) sets.add("SET", "k", "v");
+        _client.send_oneway(std::move(sets), [&](auto &&reply) { refused = reply.error(); });
+        return refused;
+    }
+
     qb::io::tcp::listener _listener;
     qb::io::tcp::socket   _peer;
     Client                _client;
@@ -148,4 +164,112 @@ TEST_F(TransactionReplies, ATransactionTheServerRefusedIsNotOkAndSaysWhy) {
     ASSERT_TRUE(reply);
     EXPECT_FALSE(reply->ok());
     EXPECT_EQ(reply->error(), "EXECABORT Transaction discarded because of previous errors.");
+}
+
+/// EXEC, DISCARD, MULTI and RESET, by a callback that calls the test's, and owns nothing: its end does nothing.
+struct Boundary {
+    char const *name;
+    void (*submit)(Client &, std::function<void()> const &);
+};
+
+std::vector<Boundary> const &
+boundaries() {
+    static const std::vector<Boundary> all{
+        {"EXEC", [](Client &c, std::function<void()> const &f) { c.exec<std::string>([&f](auto &&) { f(); }); }},
+        {"DISCARD", [](Client &c, std::function<void()> const &f) { c.discard([&f](auto &&) { f(); }); }},
+        {"MULTI", [](Client &c, std::function<void()> const &f) { c.multi([&f](auto &&) { f(); }); }},
+        {"RESET", [](Client &c, std::function<void()> const &f) { c.reset([&f](auto &&) { f(); }); }},
+    };
+    return all;
+}
+
+// While a MONITOR waits for its admission, the client refuses every other command within the call. An EXEC refused so never
+// left: the transaction is still open on the server, and the client says so -- to the callback, and after (Huly QB-1284).
+TEST_F(TransactionReplies, ABoundaryRefusedWithinItsCallLeavesTheTransactionOpen) {
+    int ends = 0;
+    _client.monitor([&](auto &&reply) { ends += !reply.ok(); });
+    for (auto const &boundary : boundaries()) {
+        if (std::string{boundary.name} == "RESET")
+            continue; // the one that may leave, and end the MONITOR
+        SCOPED_TRACE(boundary.name);
+        int                         told     = 0;
+        bool                        open     = false;
+        const std::function<void()> callback = [&] {
+            ++told;
+            open = _client.is_in_multi();
+        };
+        boundary.submit(_client, callback);
+        EXPECT_EQ(told, 1) << "refused within the call";
+        EXPECT_TRUE(open);
+        EXPECT_TRUE(_client.is_in_multi());
+    }
+    answer("-ERR Command not allowed inside a transaction\r\n");
+    ASSERT_TRUE(run_until([&] { return ends == 1; }));
+
+    const auto refused = batch();
+    EXPECT_NE(refused.find("a MULTI is open"), std::string::npos) << "queued inside the transaction, its replies shift: " << refused;
+
+    const auto reply = exec("*0\r\n", false);
+    ASSERT_TRUE(reply);
+    EXPECT_TRUE(reply->ok()) << reply->error();
+}
+
+// The failure of a MULTI says nothing of the one submitted after it: the transaction that one opens is known from its
+// submission (Huly QB-1284).
+TEST_F(TransactionReplies, AMultiThatFailsLeavesTheOneAfterItOpen) {
+    ASSERT_TRUE(exec("*0\r\n", false));
+    int failed = 0, opened = 0;
+    _client.multi([&](auto &&reply) { failed += !reply.ok(); });
+    _client.multi([&](auto &&reply) { opened += reply.ok(); });
+    answer("-LOADING Redis is loading the dataset in memory\r\n");
+    ASSERT_TRUE(run_until([&] { return failed == 1; }));
+    EXPECT_NE(batch().find("a MULTI is open"), std::string::npos) << "the second one is on its way";
+    answer("+OK\r\n");
+    ASSERT_TRUE(run_until([&] { return opened == 1; }));
+    EXPECT_TRUE(_client.is_in_multi());
+}
+
+// Its callback may destroy the client: nothing of the client is read or written after it (Huly QB-1284).
+TEST_F(TransactionReplies, ABoundaryRefusedWithinItsCallMayDestroyTheClient) {
+    static constexpr auto over = std::byte{0xa5};
+    for (bool const nested : {false, true})
+        for (auto const &boundary : boundaries()) {
+            SCOPED_TRACE(std::string{boundary.name} + (nested ? ", others submitted by the hook told of it" : ""));
+            alignas(Client) std::array<std::byte, sizeof(Client)> room{};
+            auto                                                 *client = new (room.data()) Client;
+            bool                                                  up = false, accepted = false;
+            qb::io::tcp::socket                                   peer;
+            client->connect([&](bool ok) { up = ok; }, qb::io::uri{"tcp://127.0.0.1:" + std::to_string(_listener.local_endpoint().port())});
+            EXPECT_TRUE(run_until([&] {
+                accepted = accepted || _listener.accept(peer) == qb::io::SocketStatus::Done;
+                return accepted && up;
+            }));
+            client->monitor([](auto &&) {});
+            const auto way_out = [&] {
+                client->reset([](auto &&) {});
+            }; // it leaves: a second RESET is refused too
+            int told = 0;
+            if (nested) // the first refusal: a DISCARD, refused as well; the second: what leaves
+                client->on_command_complete([&](qb::redis::command_info const &) {
+                    if (++told == 1)
+                        client->discard([](auto &&) {});
+                    else if (told == 2)
+                        way_out();
+                });
+            else
+                way_out();
+            const auto destroy = [&] {
+                std::exchange(client, nullptr)->~Client();
+                room.fill(over);
+            };
+            const std::function<void()> callback = destroy;
+            if (!nested || std::string{boundary.name} != "RESET") { // that one would be the first to leave
+                boundary.submit(*client, callback);
+                EXPECT_EQ(client, nullptr) << "refused within the call";
+                EXPECT_EQ(told, nested ? 2 : 0);
+                EXPECT_TRUE(std::all_of(room.begin(), room.end(), [](std::byte b) { return b == over; })) << "written where the client was";
+            }
+            if (client)
+                destroy();
+        }
 }

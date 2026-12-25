@@ -77,7 +77,7 @@ private:
      */
     template <typename Func, typename Out>
     class scanner : public std::enable_shared_from_this<scanner<Func, Out>> {
-        Derived                               &_handler;
+        detail::kept_client_t<Derived>         _handler;
         std::string                            _key;
         std::string                            _pattern;
         Func                                   _func;
