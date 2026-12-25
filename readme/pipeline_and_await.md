@@ -22,13 +22,13 @@ code in `<qbm/redis/redis.h>`; link the target rather than adding the include di
 
 Pipelining is a property of the client, not a separate object. Every callback command — `redis.set(cb, …)`,
 `redis.get(cb, …)`, or the low-level `redis.command<Ret>(cb, "SET", …)` — pushes one reply handler onto a FIFO queue and
-writes one RESP request to the outbound pipe, in call order (`redis.h:3022-3048`). Redis answers in request order, so the
+writes one RESP request to the outbound pipe, in call order (`redis.h:3214-3236`). Redis answers in request order, so the
 queue stays positionally consistent. Issue several commands back-to-back without waiting, then call `await()` once to
 run the loop until every handler has fired.
 
 `await()` is a non-blocking drain: it spins `qb::io::async::listener::current.run(EVRUN_NOWAIT)` while the reply queue
 is non-empty -- or a command is held, or a failure is still due from the loop -- and returns the client by reference
-(`redis.h:3412-3416`, the pump `:1652-1667`). It does not block the thread in the kernel; each iteration is a single poll.
+(`redis.h:3599-3603`, the pump `:1768-1783`). It does not block the thread in the kernel; each iteration is a single poll.
 A `break_parent()` asked while it spins is not lost to those passes: `await()` relays it as it returns (since 3.4),
 so a main loop it was asked of ends once the handler that awaited has returned. The calling stack
 runs synchronously until every enqueued callback has been invoked — with a success, a Redis error, or a failure:
@@ -70,7 +70,7 @@ sequenceDiagram
 ```
 
 > The client is **not thread-safe.** Use one client from a single I/O thread / strand (one concurrent accessor at a
-> time). The reply queue and outbound pipe are unsynchronized (`redis.h:2255-2256`).
+> time). The reply queue and outbound pipe are unsynchronized (`redis.h:2418-2419`).
 
 ---
 
@@ -78,15 +78,15 @@ sequenceDiagram
 
 ### The reply queue
 
-The client holds an internal `std::queue<PendingReply>` (`redis.h:2325`). Each callback command serializes its request
+The client holds an internal `std::deque<PendingReply>` (`redis.h:2488`). Each callback command serializes its request
 into the outbound pipe, then registers its handler — still **before** a byte leaves, since writing to the pipe sends
 nothing, so no delivery can run ahead of the queued handler. A command that cannot be serialized leaves neither a
 handler nor a partial frame behind: the pipe is rolled back and the callback receives a failed `Reply` (Huly QB-255;
-`redis.h:3022-3048`). Because Redis preserves request order on a single connection, the head of the queue always
+`redis.h:3214-3236`). Because Redis preserves request order on a single connection, the head of the queue always
 matches the next reply on the wire.
 
 `pending_reply_count()` returns the current queue depth -- the commands awaiting their reply on the link plus those held
-while the client is not ready (`redis.h:3423-3426`) — useful for tests and for confirming a drain completed:
+while the client is not ready (`redis.h:3610-3613`) — useful for tests and for confirming a drain completed:
 
 ```cpp
 redis.set(cb, "k", "v");
@@ -101,7 +101,7 @@ redis.await();
 
 Awaiting each command in sequence pays one network round trip per command. Pipelining sends the whole batch first and
 reads the replies as a group, so the batch costs roughly one round trip regardless of size. Callbacks still fire in send
-order (`redis.h:2757-2758,2788`):
+order (`redis.h:2942-2943,2973`):
 
 ```cpp
 std::vector<int> order;
@@ -118,7 +118,7 @@ redis.await();
 ### What `await()` does and does not do
 
 - **Implements:** `while (!reply_queue.empty() || !held.empty() || failures_due) listener::current.run(EVRUN_NOWAIT);`
-  then `listener::current.relay_break()` -- the connector's `pump_while_()` (`redis.h:1652-1667`).
+  then `listener::current.relay_break()` -- the connector's `pump_while_()` (`redis.h:1768-1783`).
 - Called from a **reply handler that has just called `disconnect()`**, from a failure callback or from the
   `on_disconnected` hook, it first ends the old link -- what was in flight fails, the hook fires, each once -- then
   serves the next one: `disconnect(); connect(); get(k, f); await();` returns with the link's verdict and the command's
@@ -127,14 +127,14 @@ redis.await();
   socket.
 - It uses `listener::current.run(EVRUN_NOWAIT)`, **not** `qb::io::async::run()`. That distinction is deliberate:
   `async::run` rejects being called from inside a coroutine body, but a non-blocking drain is safe there, so a coroutine
-  may still call `await()` on a second client (`redis.h:3395-3401`). Safe since 3.3: that nested pass re-entered the
+  may still call `await()` on a second client (`redis.h:3582-3588`). Safe since 3.3: that nested pass re-entered the
   coroutine scheduler and aborted a debug build (Huly QB-253). Now the coroutines it makes ready wait for the calling
   coroutine to yield — the command deadline's watcher among them, so from a coroutine `await()` returns on the replies
   or a disconnect, never on `set_command_timeout()`. Nor does a command held there ever leave: the connection, its
   handshake and the reconnection run are coroutines too — from a coroutine, `co_await` the command instead.
 - On **disconnect**, the queue is failed: every pending handler runs with `ok() == false` and
-  `error() == "disconnected"` (`reply.h:1583-1586`). If an opt-in command deadline tripped first, the failure reason is
-  `"command timed out"` instead (`redis.h:2689-2706,2835-2836,2852-2853`). See [error_handling.md](./error_handling.md).
+  `error() == "disconnected"` (`reply.h:1601-1604`). If an opt-in command deadline tripped first, the failure reason is
+  `"command timed out"` instead (`redis.h:2874-2891,3019-3020,3037-3038`). See [error_handling.md](./error_handling.md).
 
 ```cpp
 redis.ping([](qb::redis::Reply<std::string> &&r) {
@@ -150,18 +150,18 @@ while (redis.pending_reply_count() > 0)
 
 ### `qb::redis::tcp::pipeline`
 
-`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5493`);
-the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5501-5504`). It is a thin, optional
+`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5782`);
+the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5790-5793`). It is a thin, optional
 wrapper that holds a reference to a `Redis` client and chains the low-level `command<Ret>(callback, name, args...)` (
-`redis.h:3230-3240`). The reply queue and ordering belong to the client; the wrapper only gives the call site a name.
+`redis.h:3425-3435`). The reply queue and ordering belong to the client; the wrapper only gives the call site a name.
 
-- Construct it with `pipeline pipe{redis}` over an existing client (`redis.h:3617-3618`).
-- `pipe.command<Ret>(cb, name, args...)` returns the pipeline for fluent chaining (`redis.h:3637-3640`).
-- For the typed mixin methods (`set`, `get`, …), reach the client with `pipe.client()` (`redis.h:3620-3627`); the wrapper
+- Construct it with `pipeline pipe{redis}` over an existing client (`redis.h:3810-3811`).
+- `pipe.command<Ret>(cb, name, args...)` returns the pipeline for fluent chaining (`redis.h:3830-3833`).
+- For the typed mixin methods (`set`, `get`, …), reach the client with `pipe.client()` (`redis.h:3813-3820`); the wrapper
   itself only exposes `command<Ret>`.
 - `pipe.flush()` drains by calling `client().await()` — it is **unrelated** to the Redis `FLUSHDB`/`FLUSHALL` commands (
-  `redis.h:3643-3647`).
-- `pipe.pending_reply_count()` forwards to the client's queue depth (`redis.h:3631-3632`).
+  `redis.h:3836-3840`).
+- `pipe.pending_reply_count()` forwards to the client's queue depth (`redis.h:3824-3825`).
 
 ```cpp
 #include <qbm/redis/redis.h>
@@ -248,7 +248,7 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(std:
   `SET`s through `redis-cli --pipe` on the same host (Redis 8.10.2, Apple M4, three runs each): 0.34--0.36 s with
   their replies, 0.30--0.31 s between OFF and ON, 0.55--0.56 s each behind its own SKIP (the host not quiet).
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:288-312 (oneway_refusal), 319-322 (oneway_result), 341-411 (oneway_batch), 3074-3118 (OnewayReply), 3122-3131 (write_oneway_), 3139-3167 (submit_oneway_), 3352-3373 (send_oneway) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:304-328 (oneway_refusal), 335-338 (oneway_result), 357-427 (oneway_batch), 3262-3309 (OnewayReply), 3313-3322 (write_oneway_), 3330-3359 (submit_oneway_), 3539-3560 (send_oneway) -->
 
 ---
 
@@ -259,13 +259,13 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(std:
   events, ticks no `ICallback` and reaps nothing until every pending reply has landed — with no diagnostic. An actor
   needs no drain at all: its own loop pass already turns the crank. See [actors.md](./actors.md#callbacks-inside-an-actor).
 - **Do not call `await()` from another thread.** Drain from the same thread / loop that drives the client's I/O. The
-  reply queue and outbound pipe are unsynchronized (`redis.h:2255-2256,2325`).
+  reply queue and outbound pipe are unsynchronized (`redis.h:2418-2419,2488`).
 - **`flush()` is not a Redis command.** It runs the event loop until pending replies land; it never sends `FLUSHDB` or
-  `FLUSHALL` (`redis.h:3608-3609,3643-3647`).
+  `FLUSHALL` (`redis.h:3801-3802,3836-3840`).
 - **A one-way batch hides its commands' errors.** Send through `send_oneway` only what may fail silently, and check
   the data afterwards if it matters; `ok()` says the batch ran, not that each command succeeded.
 - **`await()` on an empty queue returns immediately.** It is safe to call with nothing pending — the `while` loop body
-  never runs (`redis.h:1654`).
+  never runs (`redis.h:1770`).
 - **Coroutine commands do not need `await()`.** A `co_await redis.get(...)` suspends the coroutine until its reply
   arrives; calling `await()` for it is unnecessary. Use `await()` only for the callback form, or
   `qb::io::async::run_sync(...)` to drive a coroutine from synchronous code.

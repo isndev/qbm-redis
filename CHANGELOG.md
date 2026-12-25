@@ -198,6 +198,9 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `discard` and a command that `retrying()` may send again. A callback given as a temporary is never copied. Held by
   `qbm-redis-test-system-named-callbacks` and `qbm-redis-test-system-copied-callbacks`.
 
+- **`enable_auto_reconnect()` is not `noexcept` (Huly QB-1284).** It keeps the policy, which asks for memory: refused, the
+  program ended. It throws `std::bad_alloc`, and the policy before it stays.
+
 ### Removed
 
 - **`src/qbm/redis/parser/README.md` (Huly QB-1284).** It described a `RedisProtocolParser`, a `StreamingParser` and a
@@ -302,6 +305,26 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `await()` returns. One whose type is trivially destructible -- no capture, `this`, pointers -- and an awaited command
   end as before; no command allocates more. `qbm-redis-test-system-callback-ends-in-the-loop` holds each way for a
   callback to end.
+- **A command refused its memory is not sent, and the replies keep their commands (Huly QB-1284).** A command was written
+  in the connection's buffer, then a place taken for its reply. Where that place asked for memory and was refused, the call
+  threw `std::bad_alloc` and the command left all the same: its reply went to the command behind it, and so on, each
+  command given the reply of another. 3.3.0 reads the same (not run there). A call that throws now leaves nothing of its
+  command, whose callback is not called: a command, awaited or not, sent or held until the client is ready, a
+  subscription, a `monitor()`, a batch. A `multi()`, an `exec()`, a `discard()` or a `reset()` that throws leaves the
+  transaction as it was. `qbm-redis-test-system-refused-allocations` refuses each allocation in turn, here and in the
+  three entries below.
+- **A reply there is no memory for ends the connection, not the program (Huly QB-1284).** Reading what arrived asked for
+  memory in functions that throw nothing: refused, `std::terminate`, in 3.3.0 too. The link ends as on a frame that is not
+  valid, and each command in flight is told `disconnected`. So does a command timeout whose watcher there is no memory for:
+  the commands in flight stayed without a deadline. Telling a loss asks for no memory. An `await()` made in a callback of a
+  link that ended returns when a read of the next link is refused its memory: no later wait served that link.
+- **A connect refused its memory is told (Huly QB-1284).** An allocation refused in a connect, a handshake or a
+  reconnection left the client `connecting` for good: no verdict, no `on_down`, and what was held never told. It is now an
+  attempt that failed: a run makes its next one, and a client with none left is `down`. A `connect()`, a
+  `setup_connection()` that throws in the call leaves the client as it was, and the server without a link.
+- **A retry or a redirection there is no memory for ends with the failure it has (Huly QB-1284).** The command of a
+  `retrying()` or a `following_redirects()` view whose next try could not be made was never told. A consumer's message that
+  cannot be kept is counted among the dropped ones and in the gap `on_gap` tells; it was lost unsaid.
 - **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
   consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
   every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler

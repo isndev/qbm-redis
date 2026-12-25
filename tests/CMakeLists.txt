@@ -212,6 +212,10 @@ qredis_test(system callback-ends-in-the-call system/connection/callback-ends-in-
 # over (Huly QB-1284). A loopback peer that answers from the same loop, no daemon.
 qredis_test(system callback-ends-in-the-loop system/connection/callback-ends-in-the-loop.cpp EXTRA_LABELS commands)
 
+# SYSTEM -- each allocation of a call and of the reading of its reply refused in turn: every command, connect and subscription
+# is told once, and the replies keep their commands (Huly QB-1284). A loopback peer on the same thread, no daemon.
+qredis_test(system refused-allocations system/connection/refused-allocations.cpp EXTRA_LABELS commands coroutine)
+
 # UNIT, SYSTEM, INTEGRATION -- one-way batches: CLIENT REPLY OFF, the commands, ON, completed at the ON's +OK
 # (Huly QB-902). What a batch refuses; the client's side against a scripted loopback server; the real server.
 qredis_test(unit oneway-batch unit/commands/oneway-batch.cpp EXTRA_LABELS commands)

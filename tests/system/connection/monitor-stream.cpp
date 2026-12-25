@@ -286,6 +286,47 @@ TEST(RedisMonitorStream, DisconnectInsideLineCallbackEndsCurrentSession) {
     EXPECT_EQ(client.pending_reply_count(), 0u);
 }
 
+// The lines that come while the callback of one runs the loop wait for it to return: each is given whole,
+// in order, and never under the one before.
+TEST(RedisMonitorStream, LinesThatComeUnderACallbackWaitForIt) {
+    qb::io::async::init();
+    qb::io::tcp::listener listener;
+    ASSERT_EQ(listener.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+    qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:" + std::to_string(listener.local_endpoint().port())}};
+    ASSERT_TRUE(qb::io::async::run_sync(client.connect()));
+    qb::io::tcp::socket peer;
+    ASSERT_EQ(listener.accept(peer), qb::io::SocketStatus::Done);
+
+    constexpr std::size_t    count = 200;
+    std::vector<std::string> lines, sent{"OK", "first"};
+    int                      terminal = 0, depth = 0;
+    client.monitor([&](qb::redis::Reply<std::string> &&r) {
+        if (!r) {
+            ++terminal;
+            return;
+        }
+        EXPECT_EQ(++depth, 1) << "a line given under the one before";
+        lines.push_back(r.result());
+        if (r.result() == "first") {
+            std::string frames;
+            for (std::size_t i = 0; i < count; ++i) {
+                sent.push_back("line " + std::to_string(i));
+                frames += "+" + sent.back() + "\r\n";
+            }
+            EXPECT_EQ(peer.write(frames.data(), frames.size()), static_cast<int>(frames.size()));
+            qb::io::async::run_for(5ms);
+        }
+        --depth;
+    });
+    const std::string frames = "+OK\r\n+first\r\n";
+    ASSERT_EQ(peer.write(frames.data(), frames.size()), static_cast<int>(frames.size()));
+    ASSERT_TRUE(run_until([&] { return lines.size() == count + 2; })) << lines.size();
+    EXPECT_EQ(lines, sent);
+    EXPECT_EQ(terminal, 0);
+    client.disconnect();
+    EXPECT_EQ(terminal, 1);
+}
+
 TEST(RedisMonitorStream, DisconnectInsideLineDoesNotGiveStreamFrameToPendingExit) {
     for (bool quitting : {false, true}) {
         SCOPED_TRACE(quitting ? "QUIT" : "RESET");

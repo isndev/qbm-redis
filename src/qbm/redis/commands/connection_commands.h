@@ -315,12 +315,15 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
     reset(Func &&func) {
-        if constexpr (requires { derived().reset_transaction_state(); })
-            derived().reset_transaction_state(); // RESET discards an open MULTI: what follows it is no longer queued
+        const detail::client_life<Func> life{derived()};
         if constexpr (requires { derived().reset_session_command(std::forward<Func>(func)); })
-            return derived().reset_session_command(std::forward<Func>(func));
+            derived().reset_session_command(std::forward<Func>(func));
         else
-            return derived().template command<status>(std::forward<Func>(func), detail::verb<"RESET">);
+            derived().template command<status>(std::forward<Func>(func), detail::verb<"RESET">);
+        if constexpr (requires { derived().reset_transaction_state(); })
+            if (life) [[likely]]
+                derived().reset_transaction_state(); // RESET discards an open MULTI: what follows it is no longer queued
+        return derived();
     }
 };
 

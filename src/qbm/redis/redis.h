@@ -41,7 +41,6 @@
 #include <memory>
 #include <optional>
 #include <functional>
-#include <queue>
 #include <random>
 #include <string>
 #include <string_view>
@@ -56,6 +55,7 @@
 #include <qb/system/container/unordered_set.h>
 
 // Native Redis Protocol Parser (C++20/23)
+#include "chained_queue.h"
 #include "parser.h"
 #include "reply.h"
 #include "stats.h"
@@ -120,10 +120,19 @@ private:
     /// getMessageSize() calls that arrive before onMessage() is invoked.
     size_t _fed_bytes{0};
 
+    /// Something of the replies could not be kept: the ones behind it would answer other commands. The link ends, and what
+    /// waits on it is told.
+    std::size_t
+    lose_link_() noexcept {
+        this->not_ok();
+        reset();
+        return 0;
+    }
+
 public:
     redis() = delete;
 
-    explicit redis(IO_ &io) noexcept
+    explicit redis(IO_ &io)
         : qb::io::async::AProtocol<IO_>(io)
         , _parser(qb::redis::parser::ParserConfig{
               .protocol_version  = qb::redis::parser::ProtocolVersion::RESP3,
@@ -144,22 +153,22 @@ public:
             const auto new_data =
                 std::span<const char>(this->_io.in().begin() + static_cast<std::ptrdiff_t>(_fed_bytes), current_size - _fed_bytes);
 
-            if (qb__unlikely(!_parser.feed(new_data))) {
-                this->not_ok();
-                _parser.reset();
-                _pending_messages.clear();
-                _fed_bytes = 0;
-                return 0;
+            try {
+                if (qb__unlikely(!_parser.feed(new_data)))
+                    return lose_link_();
+
+                _fed_bytes = current_size;
+
+                // parse_all() continues the reply an earlier read left incomplete:
+                // what it decoded is kept and only the bytes that follow are
+                // decoded; the buffered bytes stay where they are.
+                auto parsed = _parser.parse_all();
+                for (auto &v : parsed)
+                    _pending_messages.push_back(std::move(v));
+            } catch (...) { // std::bad_alloc (Huly QB-1284)
+                QB_LOG_CRIT("[qbm][redis] no memory for the replies read; dropping connection");
+                return lose_link_();
             }
-
-            _fed_bytes = current_size;
-
-            // parse_all() continues the reply an earlier read left incomplete:
-            // what it decoded is kept and only the bytes that follow are
-            // decoded; the buffered bytes stay where they are.
-            auto parsed = _parser.parse_all();
-            for (auto &v : parsed)
-                _pending_messages.push_back(std::move(v));
 
             // A fatal protocol error faults the parser: tear the connection down
             // instead of looping forever on a corrupt byte the parser cannot
@@ -189,7 +198,14 @@ public:
 
         // Dispatch every pending parsed reply to the owning IO handler.
         while (!_pending_messages.empty()) {
-            auto reply_ptr = std::make_unique<qb::redis::parser::Value>(std::move(_pending_messages.front()));
+            std::unique_ptr<qb::redis::parser::Value> reply_ptr;
+            try {
+                reply_ptr = std::make_unique<qb::redis::parser::Value>(std::move(_pending_messages.front()));
+            } catch (...) { // std::bad_alloc (Huly QB-1284)
+                QB_LOG_CRIT("[qbm][redis] no memory for a reply read; dropping connection");
+                lose_link_();
+                return;
+            }
             _pending_messages.pop_front();
             // noexcept boundary: an exception escaping here would std::terminate. The
             // per-handler dispatch already catches std::exception gracefully; this is a
@@ -805,8 +821,13 @@ private:
         // held apart (the derived class's held queue), never written here (Huly QB-202).
         this->in().reset();
         this->out().reset();
-        this->template switch_protocol<redis_protocol>(*this);
-        this->start();
+        try {
+            this->template switch_protocol<redis_protocol>(*this);
+            this->start();
+        } catch (...) {
+            this->transport().close(); // no link was made of it: the server is not left with one
+            throw;
+        }
         ++_links;
         _link_open     = true;
         _cause_set     = false;
@@ -915,7 +936,8 @@ private:
         return write_queued_();
     }
 
-    /// One read, of at most the room left under the cap; false when the link ended on it.
+    /// One read, of at most the room left under the cap; false when the link ended on it, or there is no memory for it:
+    /// thrown out of the wait, the link was left as one being served, which no later wait serves (Huly QB-1284).
     [[nodiscard]] bool
     read_link_() {
         auto &in = this->in();
@@ -924,9 +946,15 @@ private:
             return false;
         }
         const std::size_t room = std::min(this->max_read_buffer_size() - in.size(), QB_DEFAULT_READ_BUFFER_SIZE);
-        const int         got  = this->transport().read(in.allocate_back(room), room);
-        const bool        gone = got < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno());
-        const auto        kept = static_cast<std::size_t>(std::max(got, 0));
+        char             *place;
+        try {
+            place = in.allocate_back(room);
+        } catch (...) {
+            return false;
+        }
+        const int  got  = this->transport().read(place, room);
+        const bool gone = got < 0 && !qb::io::socket::not_recv_error(qb::io::socket::get_last_errno());
+        const auto kept = static_cast<std::size_t>(std::max(got, 0));
         in.free_back(room - kept);
         _own_read += kept;
         return !gone;
@@ -965,6 +993,10 @@ private:
     /// The handshake succeeded: release what was held, then tell the user.
     void
     enter_ready_() {
+        const bool recovering       = _recovering;
+        const bool ever_ready       = _ever_ready;
+        const bool lost_since_ready = _lost_since_ready;
+
         _state          = qb::io::connection_state::ready;
         _session_ready  = true;
         _recovering     = false;
@@ -976,7 +1008,23 @@ private:
         }
         const auto epoch = _epoch;
         const auto alive = _alive;
-        derived().on_ready_(); // held work leaves in order; a consumer then queues its pending gap marker
+        try {
+            derived().on_ready_(); // held work leaves in order; a consumer then queues its pending gap marker
+        } catch (...) {
+            // No memory for what was held: not ready, and the attempt ends as one that failed. What had not left is held
+            // still (Huly QB-1284).
+            if (*alive && epoch == _epoch && _state == qb::io::connection_state::ready) {
+                _state         = qb::io::connection_state::handshaking;
+                _session_ready = false;
+                _recovering    = recovering;
+                _ever_ready    = ever_ready;
+                if (lost_since_ready) {
+                    _lost_since_ready = true;
+                    --_stats.reconnects;
+                }
+            }
+            throw;
+        }
         if (!*alive)
             return; // the callback given that marker destroyed the consumer
         if (epoch != _epoch || _state != qb::io::connection_state::ready)
@@ -992,19 +1040,21 @@ private:
     /// never there. A ready link's loss leaves no attempt's words (each attempt and each lifecycle begins with none, and
     /// a ready session wrote none): "disconnected" (Huly QB-1283).
     [[nodiscard]] std::string
-    down_text_(qb::io::down_reason reason) const {
-        switch (reason) {
-            case qb::io::down_reason::retries_exhausted:
-                return _attempt_error.empty() ? std::string{"reconnection attempts exhausted"}
-                                              : "reconnection attempts exhausted -- the last attempt: " + _attempt_error;
-            case qb::io::down_reason::handshake_refused:
-                return "handshake refused: " + _refusal;
-            case qb::io::down_reason::peer:
-            case qb::io::down_reason::protocol:
-                return _attempt_error.empty() ? std::string{"disconnected"} : "connect failed -- the attempt: " + _attempt_error;
-            default:
-                return "disconnected";
-        }
+    down_text_(qb::io::down_reason reason) const noexcept {
+        return detail::told_text([this, reason]() -> std::string {
+            switch (reason) {
+                case qb::io::down_reason::retries_exhausted:
+                    return _attempt_error.empty() ? std::string{"reconnection attempts exhausted"}
+                                                  : "reconnection attempts exhausted -- the last attempt: " + _attempt_error;
+                case qb::io::down_reason::handshake_refused:
+                    return "handshake refused: " + _refusal;
+                case qb::io::down_reason::peer:
+                case qb::io::down_reason::protocol:
+                    return _attempt_error.empty() ? std::string{"disconnected"} : "connect failed -- the attempt: " + _attempt_error;
+                default:
+                    return "disconnected";
+            }
+        });
     }
 
     /// Terminal: fail what was held, end a consumer's stream, tell the user. Supersedes the current owner.
@@ -1151,8 +1201,47 @@ private:
         }
         _state      = qb::io::connection_state::reconnecting;
         _recovering = true;
-        auto policy = _reconnect_policy->value;
-        ::qb::io::async::coro_scheduler().spawn(run_(std::move(policy), _alive, _epoch));
+        try {
+            ::qb::io::async::coro_scheduler().spawn(run_(_reconnect_policy->value, _alive, _epoch));
+        } catch (...) {
+            end_run_(run_mode::recovery, *_alive, _epoch);
+        }
+    }
+
+    /// Called from a catch: what was refused is how the attempt ended.
+    void
+    name_what_was_thrown_() noexcept {
+        try {
+            throw;
+        } catch (std::exception const &thrown) {
+            _attempt_error = detail::told_text(thrown.what());
+        } catch (...) {
+            _attempt_error = "refused";
+        }
+    }
+
+    /// Called from a catch: an attempt something was refused to -- memory -- is one that failed. Its link goes, and another
+    /// attempt may follow (Huly QB-1284).
+    [[nodiscard]] attempt_outcome
+    attempt_threw_(bool const &alive, std::uint64_t const epoch) {
+        if (!alive || epoch != _epoch)
+            return attempt_outcome::cancelled;
+        name_what_was_thrown_();
+        _live_handshake = 0;
+        if (!_link_open)
+            return attempt_outcome::unreachable;
+        drop_link_(qb::io::down_reason::peer);
+        return alive && epoch == _epoch ? attempt_outcome::transport_failed : attempt_outcome::cancelled;
+    }
+
+    /// Called from a catch: a run something was refused to between two attempts, or before the first, has none left. The
+    /// client goes down, and says so to whoever it owes it (Huly QB-1284).
+    void
+    end_run_(run_mode const mode, bool const &alive, std::uint64_t const epoch) {
+        if (!alive || epoch != _epoch)
+            return;
+        name_what_was_thrown_();
+        enter_down_(mode == run_mode::single ? qb::io::down_reason::peer : qb::io::down_reason::retries_exhausted);
     }
 
     /// The reconnection run: the policy's attempts, until ready, refused, spent or superseded.
@@ -1162,7 +1251,12 @@ private:
         if (!*alive || epoch != _epoch)
             co_return;
         QB_LOG_INFO("[qbm][redis] auto-reconnect starting...");
-        const bool ok = co_await establish_(std::move(policy), run_mode::recovery, alive, epoch);
+        bool ok = false;
+        try {
+            ok = co_await establish_(std::move(policy), run_mode::recovery, alive, epoch);
+        } catch (...) {
+            end_run_(run_mode::recovery, *alive, epoch);
+        }
         if (!*alive)
             co_return;
         if (ok) {
@@ -1217,8 +1311,12 @@ private:
             if (!*alive || epoch != _epoch)
                 co_return false;
             ++attempt;
-            _state  = between;
-            outcome = co_await attempt_(limit, alive, epoch);
+            _state = between;
+            try {
+                outcome = co_await attempt_(limit, alive, epoch);
+            } catch (...) {
+                outcome = attempt_threw_(*alive, epoch);
+            }
             if (!*alive || epoch != _epoch || outcome == attempt_outcome::cancelled)
                 co_return false; // disconnect(), a new connect() or destruction owns the state now
             if (outcome == attempt_outcome::ready)
@@ -1281,7 +1379,7 @@ private:
         if (!*alive || _live_handshake != id)
             co_return;
         QB_LOG_WARN("[qbm][redis] handshake did not complete within " << qb::detail::to_ev_seconds(limit) << "s; dropping the link");
-        _attempt_error = "handshake timed out";
+        _attempt_error = detail::told_text("handshake timed out");
         drop_link_(qb::io::down_reason::peer);
     }
 
@@ -1384,18 +1482,24 @@ private:
     begin_lifecycle_() {
         if (_state != qb::io::connection_state::idle && _state != qb::io::connection_state::down)
             return false; // a connection, a handshake or a run is in progress: it owns the state
+
+        derived().on_lifecycle_start_(); // first: refused its memory, no lifecycle has begun
         ++_epoch;
         _refusal.clear();
         _attempt_error.clear();
         _stay_down = false;
         _state     = qb::io::connection_state::connecting;
-        derived().on_lifecycle_start_();
         return true;
     }
 
     qb::io::async::task<void>
     connect_flow_(RetryPolicy policy, std::shared_ptr<connect_completion> done, std::shared_ptr<bool> alive, std::uint64_t epoch) {
-        const bool ok = co_await establish_(std::move(policy), run_mode::single, alive, epoch);
+        bool ok = false;
+        try {
+            ok = co_await establish_(std::move(policy), run_mode::single, alive, epoch);
+        } catch (...) {
+            end_run_(run_mode::single, *alive, epoch);
+        }
         settle_(done, ok && *alive);
     }
 
@@ -1409,16 +1513,28 @@ private:
         if (!begin_lifecycle_())
             co_return false;
         const auto epoch = _epoch;
-        co_return co_await establish_(std::move(policy), run_mode::run, alive, epoch);
+        bool       ok    = false;
+        try {
+            ok = co_await establish_(std::move(policy), run_mode::run, alive, epoch);
+        } catch (...) {
+            end_run_(run_mode::run, *alive, epoch);
+        }
+        co_return ok;
     }
 
     /// Start one connect() attempt for `done`; false when the client was busy (nothing started).
     bool
     begin_connect_(qb::duration timeout, std::shared_ptr<connect_completion> done) {
+        const auto before = _state;
         if (!begin_lifecycle_())
             return false;
-        auto policy = RetryPolicy{}.with_max_attempts(1).with_connect_timeout(timeout);
-        ::qb::io::async::coro_scheduler().spawn(connect_flow_(std::move(policy), std::move(done), _alive, _epoch));
+        try {
+            auto policy = RetryPolicy{}.with_max_attempts(1).with_connect_timeout(timeout);
+            ::qb::io::async::coro_scheduler().spawn(connect_flow_(std::move(policy), std::move(done), _alive, _epoch));
+        } catch (...) {
+            _state = before; // the caller is told by what is thrown: nothing was started
+            throw;
+        }
         return true;
     }
 
@@ -1595,7 +1711,7 @@ protected:
     void
     name_attempt_timeout_() {
         if (_live_handshake != 0)
-            _attempt_error = "command timed out";
+            _attempt_error = detail::told_text("command timed out");
     }
 
     /// Drop the link as the client's own decision (the command watchdog): recoverable, cause `peer`.
@@ -1613,7 +1729,6 @@ protected:
      */
     void
     fail_soon_(std::unique_ptr<IReply> handler, std::string reason) {
-        ++_failing_soon;
         auto shared = std::make_shared<std::unique_ptr<IReply>>(std::move(handler));
         qb::io::async::defer([alive = _alive, shared, reason = std::move(reason), this]() {
             if (!*alive)
@@ -1628,6 +1743,7 @@ protected:
                 QB_LOG_WARN("[qbm][redis] callback threw a non-std exception");
             }
         });
+        ++_failing_soon; // once the loop has it: await() waits for this count
     }
 
     /// Failures fail_soon_() scheduled and the loop has not run yet (await() drains them too).
@@ -1699,22 +1815,58 @@ protected:
         return std::nullopt;
     }
 
-    /// serialize_into_(out()), then arm the writer: the command leaves with the next write.
-    template <typename... Args>
+    /**
+     * @brief serialize_into_(), then `keep(bytes)`, which records who the command's reply is for: both, or neither.
+     * @details What `keep` throws leaves here, the bytes taken back. Left in the pipe, a command nobody waits for would
+     *          have given its reply to the one behind it (Huly QB-1284). `keep` leaves the handler to its caller when it
+     *          throws: the end of a callback may destroy the client, whose pipe this is.
+     */
+    template <typename Keep, typename... Args>
+    [[nodiscard]] static std::optional<std::string>
+    serialize_kept_(qb::allocator::pipe<char> &pipe, Keep &&keep, Args &&...args) {
+        const std::size_t before = pipe.size();
+        auto              error  = serialize_into_(pipe, std::forward<Args>(args)...);
+        if (!error) [[likely]]
+            keep_or_take_back_(pipe, before, keep);
+        return error;
+    }
+
+    /// `keep(bytes)`, for what was written in `pipe` past `before`: thrown, what was written is taken back.
+    template <typename Keep>
+    static void
+    keep_or_take_back_(qb::allocator::pipe<char> &pipe, std::size_t const before, Keep &keep) {
+        try {
+            keep(pipe.size() - before);
+        } catch (...) {
+            pipe.free_back(pipe.size() - before);
+            throw;
+        }
+    }
+
+    /// serialize_kept_(out()), then arm the writer: the command leaves with the next write.
+    template <typename Keep, typename... Args>
     [[nodiscard]] std::optional<std::string>
-    try_put_command(Args &&...args) {
-        auto error = serialize_into_(this->out(), std::forward<Args>(args)...);
+    try_put_command(Keep &&keep, Args &&...args) {
+        auto error = serialize_kept_(this->out(), std::forward<Keep>(keep), std::forward<Args>(args)...);
         if (!error)
             this->ready_to_write();
         return error;
     }
 
-    /// Move the first `bytes` of `held` (a held command, serialized when it was submitted) onto the link.
+    /// Move the first `bytes` of `held` (a held command, serialized when it was submitted) onto the link, then `keep()`:
+    /// both, or neither.
+    template <typename Keep>
     void
-    put_held_bytes_(qb::allocator::pipe<char> &held, std::size_t bytes) {
-        if (bytes == 0)
-            return;
-        std::memcpy(this->out().allocate_back(bytes), held.begin(), bytes);
+    put_held_bytes_(qb::allocator::pipe<char> &held, std::size_t bytes, Keep &&keep) {
+        auto &out = this->out();
+        if (bytes != 0)
+            std::memcpy(out.allocate_back(bytes), held.begin(), bytes);
+        try {
+            keep();
+        } catch (...) {
+            out.free_back(bytes);
+            throw;
+        }
         held.free_front(bytes);
     }
 
@@ -1951,14 +2103,21 @@ public:
      */
     bool
     setup_connection(qb::io::uri uri, typename QB_IO_::transport_io_type &&raw_io) {
+        const auto before = _state;
         if (!begin_lifecycle_())
             return false;
         _uri = std::move(uri);
-        if (_link_ending || ended_socket_(raw_io)) {
-            ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::move(raw_io), _alive, _epoch));
-        } else {
-            install_link_(std::move(raw_io));
-            ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::nullopt, _alive, _epoch));
+        try {
+            if (_link_ending || ended_socket_(raw_io)) {
+                ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::move(raw_io), _alive, _epoch));
+            } else {
+                ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::nullopt, _alive, _epoch)); // runs from the loop
+                install_link_(std::move(raw_io));
+            }
+        } catch (...) {
+            ++_epoch; // the caller is told by what is thrown: a flow already spawned steps aside
+            _state = before;
+            throw;
         }
         return true;
     }
@@ -1971,7 +2130,7 @@ public:
      * @param policy Retry/backoff policy of the run.
      */
     void
-    enable_auto_reconnect(RetryPolicy policy = RetryPolicy{}) noexcept {
+    enable_auto_reconnect(RetryPolicy policy = RetryPolicy{}) {
         set_hook_(_reconnect_policy, std::move(policy));
     }
 
@@ -2143,26 +2302,30 @@ private:
     adopted_flow_(std::optional<typename QB_IO_::transport_io_type> owed, std::shared_ptr<bool> alive, std::uint64_t epoch) {
         if (!*alive || epoch != _epoch)
             co_return; // superseded, or the client is gone: a socket still held closes with this frame
-        if (owed) {
-            // The socket of an adoption made while the last link's teardown was owed or running: installed once
-            // that teardown is over -- which it is by now, unless the caller ran the loop under it.
-            co_await link_ended_awaiter{*this};
-            if (!*alive || epoch != _epoch)
-                co_return;
-            if (char const *const ended = ended_socket_(*owed)) {
-                _attempt_error = ended;
-                enter_down_(qb::io::down_reason::peer);
-                co_return;
+        auto outcome = attempt_outcome::unreachable;
+        try {
+            if (owed) {
+                // The socket of an adoption made while the last link's teardown was owed or running: installed once
+                // that teardown is over -- which it is by now, unless the caller ran the loop under it.
+                co_await link_ended_awaiter{*this};
+                if (!*alive || epoch != _epoch)
+                    co_return;
+                if (char const *const ended = ended_socket_(*owed))
+                    _attempt_error = ended;
+                else
+                    install_link_(std::move(*owed));
             }
-            install_link_(std::move(*owed));
+            if (!owed || _link_open)
+                outcome = co_await handshake_(qb::duration{std::chrono::seconds(3)}, alive, epoch);
+        } catch (...) {
+            outcome = attempt_threw_(*alive, epoch);
         }
-        const auto outcome = co_await handshake_(qb::duration{std::chrono::seconds(3)}, alive, epoch);
         if (!*alive || epoch != _epoch)
             co_return;
         if (outcome == attempt_outcome::refused)
             enter_down_(qb::io::down_reason::handshake_refused);
-        else if (outcome == attempt_outcome::transport_failed)
-            enter_down_(_loss_cause);
+        else if (outcome != attempt_outcome::ready && outcome != attempt_outcome::cancelled)
+            enter_down_(outcome == attempt_outcome::unreachable ? qb::io::down_reason::peer : _loss_cause);
     }
 };
 
@@ -2322,7 +2485,7 @@ private:
     };
     static_assert(sizeof(PendingReply) <= 2 * sizeof(void *), "PendingReply is the reply FIFO's element: keep it 16 bytes");
 
-    std::queue<PendingReply> _replies;
+    std::deque<PendingReply> _replies;
 
     /**
      * @struct HeldReply
@@ -2340,10 +2503,10 @@ private:
         std::uint16_t               verb;  ///< the verb's id (verb_id_)
     };
 
-    std::deque<HeldReply>     _held;
-    qb::allocator::pipe<char> _held_out;
-    std::size_t               _held_gen{0};       ///< bumped to retire a held-deadline watcher
-    bool                      _held_armed{false}; ///< a held-deadline watcher is live
+    detail::chained_queue<HeldReply> _held;
+    qb::allocator::pipe<char>        _held_out;
+    std::size_t                      _held_gen{0};       ///< bumped to retire a held-deadline watcher
+    bool                             _held_armed{false}; ///< a held-deadline watcher is live
 
     /**
      * @brief When each command of a reply FIFO left, in the FIFO's order: the leading `untimed` ones left before
@@ -2431,17 +2594,32 @@ private:
         return other < _other_verbs.size() ? std::string_view{_other_verbs[other]} : std::string_view{};
     }
 
-    /// One sent command joins `_replies`; its send time joins the side ring while latency stats are on.
+    /// One command put on the link joins `_replies`, its send time the side ring while latency stats are on, a deadline
+    /// armed. What is thrown leaves nothing of it, and `handler` the caller's (`serialize_kept_()`).
     void
-    queue_reply_(std::unique_ptr<IReply> handler, std::uint16_t const verb, bool const blocking, typename PendingReply::Kind const kind) {
-        _replies.push(PendingReply{std::move(handler), verb, blocking, kind, verb_family_(verb)});
-        if (_latency) [[unlikely]]
-            stamp_sent_();
+    queue_reply_(std::unique_ptr<IReply> &handler, std::uint16_t const verb, bool const blocking, typename PendingReply::Kind const kind) {
+        if (_latency || (_command_timeout > qb::duration::zero() && !_deadline_armed)) [[unlikely]]
+            time_next_reply_(blocking);
+        PendingReply entry{std::move(handler), verb, blocking, kind, verb_family_(verb)};
+        try {
+            _replies.push_back(std::move(entry));
+        } catch (...) {
+            handler = std::move(entry.handler);
+            if (_latency)
+                _latency->sent.at.pop_back();
+            throw;
+        }
+        if (blocking)
+            ++_inflight_blocking;
     }
 
+    /// The part of queue_reply_() that is about time. The watcher first: one that finds nothing in flight only ends.
     QB_NOINLINE void
-    stamp_sent_() {
-        _latency->sent.at.push_back(qb::mono_now());
+    time_next_reply_(bool const blocking) {
+        if (!blocking && _inflight_blocking == 0)
+            watch_deadline_();
+        if (_latency)
+            _latency->sent.at.push_back(qb::mono_now());
     }
 
     /**
@@ -2524,13 +2702,12 @@ private:
         explicit MonitorSession(std::unique_ptr<IReply> callback)
             : handler(std::move(callback)) {}
 
-        std::unique_ptr<IReply>                 handler;
-        std::deque<std::unique_ptr<ReplyValue>> queued;
-        std::optional<std::string>              terminal;
-        bool                                    admitted{false};
-        bool                                    stopping{false};
-        bool                                    delivering{false};
-        bool                                    ended{false};
+        std::unique_ptr<IReply>    handler;
+        std::optional<std::string> terminal;
+        bool                       admitted{false};
+        bool                       stopping{false};
+        bool                       delivering{false};
+        bool                       ended{false};
     };
 
     std::shared_ptr<MonitorSession> _monitor;
@@ -2558,21 +2735,13 @@ private:
         }
     }
 
+    /// One line, or the reply to MONITOR. The next waits in the read buffer until the callback has returned, were it to run
+    /// the loop: neither the io nor `await()` hands out a message of a link one of whose handlers is on the stack.
     void
     deliver_monitor(std::shared_ptr<MonitorSession> session, std::unique_ptr<ReplyValue> reply) {
-        session->queued.push_back(std::move(reply));
-        if (session->delivering)
-            return;
+        assert(!session->delivering && "a line handed out under the callback of the one before");
         session->delivering = true;
-        while (!session->queued.empty()) {
-            auto next = std::move(session->queued.front());
-            session->queued.pop_front();
-            invoke_monitor(*session->handler, std::move(next));
-            if (session->ended) {
-                session->queued.clear();
-                break;
-            }
-        }
+        invoke_monitor(*session->handler, std::move(reply));
         session->delivering = false;
         if (session->terminal) {
             auto reason = std::move(*session->terminal);
@@ -2586,9 +2755,8 @@ private:
         if (!session || session->ended)
             return;
         session->ended = true;
-        session->queued.clear();
         if (session->delivering)
-            session->terminal = reason;
+            session->terminal = detail::told_text(reason);
         else
             fail_monitor(*session, reason);
     }
@@ -2643,12 +2811,29 @@ private:
     /** @brief Arm the deadline watcher if one is warranted and not already live. */
     void
     arm_deadline() {
-        if (_deadline_armed)
+        if (!_replies.empty() && _inflight_blocking == 0)
+            watch_deadline_();
+    }
+
+    void
+    watch_deadline_() {
+        if (_deadline_armed || _command_timeout <= qb::duration::zero())
             return;
-        if (_command_timeout <= qb::duration::zero() || _replies.empty() || _inflight_blocking > 0)
-            return;
-        _deadline_armed = true;
         qb::io::async::coro_scheduler().spawn(deadline_watch(++_deadline_gen, this->connector_alive()));
+        _deadline_armed = true; // a watcher there is no memory for is not armed: the next call tries again
+    }
+
+    /// arm_deadline() where nobody is there to be told what it throws -- a reply off the queue and not told yet, a watcher,
+    /// a setter. No memory for the watcher: the commands in flight are not left without a deadline, their link ends (Huly
+    /// QB-1284).
+    void
+    arm_deadline_or_end_link_() noexcept {
+        try {
+            arm_deadline();
+        } catch (...) {
+            QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the commands in flight; dropping connection");
+            this->drop_unresponsive_link_();
+        }
     }
 
     /**
@@ -2673,7 +2858,7 @@ private:
         if (_command_timeout <= qb::duration::zero() || _replies.empty() || _inflight_blocking > 0)
             co_return; // nothing in flight to time out
         if (_reply_progress != snapshot) {
-            arm_deadline(); // replies are flowing — re-arm rather than trip
+            arm_deadline_or_end_link_(); // replies are flowing — re-arm rather than trip
             co_return;
         }
         on_command_deadline();
@@ -2726,9 +2911,9 @@ private:
                     && _replies.front().kind != PendingReply::Kind::monitor_admission && msg.reply
                     && is_monitor_exit_reply(*msg.reply, _replies.front().kind)) {
                     auto entry = std::move(_replies.front());
-                    _replies.pop();
+                    _replies.pop_front();
                     ++_reply_progress;
-                    arm_deadline();
+                    arm_deadline_or_end_link_();
                     complete_reply_(entry, msg.reply.get());
                     auto session = std::move(_monitor);
                     if (msg.reply->is_error()) {
@@ -2755,11 +2940,11 @@ private:
             return;
         }
         auto entry = std::move(_replies.front());
-        _replies.pop();
+        _replies.pop_front();
         if (entry.kind == PendingReply::Kind::monitor_admission) {
             auto session = _monitor;
             ++_reply_progress;
-            arm_deadline();
+            arm_deadline_or_end_link_();
             complete_reply_(entry, msg.reply.get()); // MONITOR completes at its admission
             if (!session)
                 return;
@@ -2779,7 +2964,7 @@ private:
         // Record forward progress so a pending deadline watcher re-arms instead
         // of tripping, and arm a fresh one if more commands are still in flight.
         ++_reply_progress;
-        arm_deadline();
+        arm_deadline_or_end_link_();
         complete_reply_(entry, msg.reply.get());
         // Transfer ownership of reply to handler. Guard against a throwing
         // transform/user callback: this runs inside the libev read dispatch, so
@@ -2793,13 +2978,14 @@ private:
 
     /// What was in flight on a lost link, held apart until the last of it has failed. Out of `_replies`: a failure
     /// callback may legitimately re-issue a command (e.g. trigger a reconnect + retry), which is another link's work.
+    /// Made with the client: a loss asks for no memory, for nobody would tell what it left untold (Huly QB-1284).
     struct lost_work {
-        std::queue<PendingReply>        replies;
+        std::deque<PendingReply>        replies;
         sent_times                      sent;
         std::shared_ptr<MonitorSession> monitor;
         bool                            timed_out = false;
     };
-    std::unique_ptr<lost_work> _lost;
+    lost_work _lost;
 
     /// The link is gone (the connector's on(disconnected)): what was in flight on it is set apart. Runs nothing of the
     /// application's: fail_next_in_flight_() does.
@@ -2809,15 +2995,15 @@ private:
         transaction_commands<Redis<QB_IO_>>::transaction_link_lost_(transaction_boundary_held_());
         _inflight_blocking = 0;
         cancel_deadline();
-        auto lost = std::make_unique<lost_work>();
         // If the command deadline tripped, report it as a timeout rather than a
         // plain disconnect so callers can distinguish a slow/dead peer.
-        lost->timed_out = std::exchange(_deadline_tripped, false);
-        std::swap(lost->replies, _replies);
-        if (_latency)
-            std::swap(lost->sent, _latency->sent);
-        lost->monitor = std::move(_monitor);
-        _lost         = std::move(lost);
+        _lost.timed_out = std::exchange(_deadline_tripped, false);
+        _lost.replies.swap(_replies); // empty since the last loss was told, which this link waited for
+        if (_latency) {
+            _lost.sent.at.swap(_latency->sent.at);
+            std::swap(_lost.sent.untimed, _latency->sent.untimed);
+        }
+        _lost.monitor = std::move(_monitor);
     }
 
     /// Whether a command sent on the link waits for its reply.
@@ -2830,21 +3016,20 @@ private:
     /// left. The callback runs last: it may wait for the next link, which fails the rest from inside it, or destroy the client.
     bool
     fail_next_in_flight_() {
-        if (!_lost)
-            return false;
-        const bool        timed_out = _lost->timed_out;
-        const std::string lost      = timed_out ? "command timed out" : "disconnected";
-        if (auto session = std::move(_lost->monitor)) {
+        const bool        timed_out = _lost.timed_out;
+        const std::string lost      = detail::told_text(timed_out ? "command timed out" : "disconnected");
+        if (auto session = std::move(_lost.monitor)) {
             end_monitor(session, lost);
             return true;
         }
-        if (_lost->replies.empty()) {
-            _lost.reset();
+        if (_lost.replies.empty()) {
+            _lost.sent.at.clear();
+            _lost.sent.untimed = 0;
             return false;
         }
-        auto entry = std::move(_lost->replies.front());
-        _lost->replies.pop();
-        complete_failed_(entry.verb, entry.family, _lost->sent.take(), lost);
+        auto entry = std::move(_lost.replies.front());
+        _lost.replies.pop_front();
+        complete_failed_(entry.verb, entry.family, _lost.sent.take(), lost);
         if (entry.kind == PendingReply::Kind::monitor_admission)
             return true; // the session was failed exactly once above
         const last_call last{*this, entry.handler};
@@ -2866,10 +3051,10 @@ private:
     /// Whether a MULTI, an EXEC or a DISCARD is held for the next link: the last boundary submitted then is one.
     [[nodiscard]] bool
     transaction_boundary_held_() const noexcept {
-        for (auto const &entry : _held)
-            if (entry.verb == detail::verb<"MULTI">.row || entry.verb == detail::verb<"EXEC">.row || entry.verb == detail::verb<"DISCARD">.row)
-                return true;
-        return false;
+        return _held.any_of([](HeldReply const &entry) {
+            return entry.verb == detail::verb<"MULTI">.row || entry.verb == detail::verb<"EXEC">.row
+                   || entry.verb == detail::verb<"DISCARD">.row;
+        });
     }
 
     /// Ready: the held work leaves, in submission order, behind the handshake's.
@@ -2877,19 +3062,16 @@ private:
     on_ready_() {
         if (_held.empty())
             return;
+        while (!_held.empty()) {
+            auto &entry = _held.front(); // held until it is on the link, its place in the replies taken
+            this->put_held_bytes_(_held_out, entry.bytes,
+                                  [this, &entry] { queue_reply_(entry.handler, entry.verb, entry.blocking, entry.kind); });
+            _held.pop_front();
+        }
         ++_held_gen;
         _held_armed = false;
-        while (!_held.empty()) {
-            auto entry = std::move(_held.front());
-            _held.pop_front();
-            this->put_held_bytes_(_held_out, entry.bytes);
-            if (entry.blocking)
-                ++_inflight_blocking;
-            queue_reply_(std::move(entry.handler), entry.verb, entry.blocking, entry.kind);
-        }
         _held_out.reset();
         this->arm_write_();
-        arm_deadline();
     }
 
     /// Fail one held entry: a held MONITOR ends its session, every other entry its handler.
@@ -2919,22 +3101,39 @@ private:
         ++_held_gen;
         _held_armed = false;
         auto held   = std::move(_held);
-        _held.clear();
         _held_out.reset();
-        for (auto &entry : held) {
-            fail_held_entry_(entry, reason);
+        for (; !held.empty(); held.pop_front()) {
+            fail_held_entry_(held.front(), reason);
             if (!*alive)
                 return;
         }
     }
 
+    /**
+     * @brief The entry of a command whose `bytes` have just been put in `_held_out`, and its watcher.
+     * @details What is thrown leaves nothing of it, and `handler` the caller's (`serialize_kept_()`).
+     */
+    void
+    hold_(std::unique_ptr<IReply> &handler, std::uint16_t const verb, bool const blocking, typename PendingReply::Kind const kind,
+          std::size_t const bytes) {
+        arm_held_deadline_(); // first: a watcher that finds nothing held only ends
+        auto &entry    = _held.emplace_back();
+        entry.handler  = std::move(handler);
+        entry.verb     = verb;
+        entry.blocking = blocking;
+        entry.kind     = kind;
+        entry.bytes    = bytes;
+        entry.since    = qb::mono_now();
+        ++this->stats_mut_().held;
+    }
+
     /// Arm the held-deadline watcher if a held command can time out and none is live.
     void
     arm_held_deadline_() {
-        if (_held_armed || _held.empty() || _command_timeout <= qb::duration::zero())
+        if (_held_armed || _command_timeout <= qb::duration::zero())
             return;
-        _held_armed = true;
         qb::io::async::coro_scheduler().spawn(held_watch_(++_held_gen, this->connector_alive()));
+        _held_armed = true;
     }
 
     /**
@@ -2958,7 +3157,7 @@ private:
             auto entry = std::move(_held.front());
             _held.pop_front();
             _held_out.free_front(entry.bytes);
-            fail_held_entry_(entry, "command timed out");
+            fail_held_entry_(entry, detail::told_text("command timed out"));
         }
     }
 
@@ -2971,21 +3170,19 @@ private:
     submit_unready_(std::unique_ptr<IReply> handler, typename PendingReply::Kind kind, std::uint16_t const verb, std::string_view const name,
                     Args &&...args) {
         if (!this->holding_()) {
-            auto reason = this->refusal_text_();
+            const auto reason = this->refusal_text_();
+            this->fail_soon_(std::move(handler), reason);
             complete_failed_(verb, verb_family_(verb), qb::mono_time{}, reason);
-            this->fail_soon_(std::move(handler), std::move(reason));
             return;
         }
-        const std::size_t before = _held_out.size();
-        if (auto error = this->serialize_into_(_held_out, name, std::forward<Args>(args)...)) {
+        if (auto error = this->serialize_kept_(
+                _held_out, [&](std::size_t const bytes) { hold_(handler, verb, verb_blocks_(verb), kind, bytes); }, name,
+                std::forward<Args>(args)...)) {
             refuse_(std::move(handler), verb, *error); // nothing held, nothing written (Huly QB-255)
             return;
         }
-        ++this->stats_mut_().held;
-        _held.push_back(HeldReply{std::move(handler), verb_blocks_(verb), kind, _held_out.size() - before, qb::mono_now(), verb});
         if (_monitor)
             _monitor->stopping = true;
-        arm_held_deadline_();
     }
 
     /**
@@ -2995,7 +3192,7 @@ private:
     template <typename Ret, typename Func, typename... Args>
     void
     direct_command_(Func &&func, std::string_view const name, Args &&...args) {
-        auto handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
+        std::unique_ptr<IReply> handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
         if (!handler) [[unlikely]]
             return;
         const std::uint16_t verb = verb_id_(name);
@@ -3003,15 +3200,10 @@ private:
             refuse_(std::move(handler), verb, "MONITOR cannot run in the handshake");
             return;
         }
-        if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) {
+        if (auto error =
+                this->try_put_command([&](std::size_t) { queue_reply_(handler, verb, verb_blocks_(verb), PendingReply::Kind::command); }, name,
+                                      std::forward<Args>(args)...))
             refuse_(std::move(handler), verb, *error);
-            return;
-        }
-        const bool blocking = verb_blocks_(verb);
-        queue_reply_(std::move(handler), verb, blocking, PendingReply::Kind::command);
-        if (blocking)
-            ++_inflight_blocking;
-        arm_deadline();
     }
 
     /**
@@ -3034,17 +3226,13 @@ private:
             submit_unready_(std::move(handler), kind, verb, name, std::forward<Args>(args)...);
             return;
         }
-        if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) [[unlikely]] {
+        if (auto error = this->try_put_command([&](std::size_t) { queue_reply_(handler, verb, verb_blocks_(verb), kind); }, name,
+                                               std::forward<Args>(args)...)) [[unlikely]] {
             refuse_(std::move(handler), verb, *error); // the client is consistent again: a callback may issue its next command
             return;
         }
-        const bool blocking = verb_blocks_(verb);
-        queue_reply_(std::move(handler), verb, blocking, kind);
         if (kind != PendingReply::Kind::command) [[unlikely]]
             _monitor->stopping = true;
-        if (blocking)
-            ++_inflight_blocking;
-        arm_deadline();
     }
 
     /**
@@ -3092,7 +3280,7 @@ private:
 
         void
         fail(const std::string &reason) final {
-            _func(Reply<oneway_result>{false, oneway_result{_commands}, nullptr, reason});
+            _func(Reply<oneway_result>{false, oneway_result{_commands}, nullptr, detail::told_text(reason)});
         }
 
         void
@@ -3110,11 +3298,14 @@ private:
                 _func(Reply<oneway_result>{true, oneway_result{_commands}, std::move(raw), {}});
                 return;
             }
-            std::string reason{"the server did not honour CLIENT REPLY OFF: "};
-            if (value->is_error())
-                reason += value->get_error_message();
-            else
-                reason += "it answered the batch's CLIENT REPLY ON with something else than +OK";
+            auto reason = detail::told_text([value] {
+                std::string text{"the server did not honour CLIENT REPLY OFF: "};
+                if (value->is_error())
+                    text += value->get_error_message();
+                else
+                    text += "it answered the batch's CLIENT REPLY ON with something else than +OK";
+                return text;
+            });
             QB_LOG_WARN("[qbm][redis] " << reason << "; dropping connection");
             if (*_alive)
                 _client->drop_unresponsive_link_();
@@ -3153,22 +3344,26 @@ private:
         }
         if (!this->ready_()) {
             if (!this->holding_()) {
-                auto reason = this->refusal_text_();
+                const auto reason = this->refusal_text_();
+                this->fail_soon_(std::move(handler), reason);
                 complete_failed_(verb, verb_family_(verb), qb::mono_time{}, reason);
-                this->fail_soon_(std::move(handler), std::move(reason));
                 return;
             }
             const std::size_t before = _held_out.size();
             write_oneway_(_held_out, batch);
-            ++this->stats_mut_().held;
-            _held.push_back(HeldReply{std::move(handler), false, PendingReply::Kind::command, _held_out.size() - before, qb::mono_now(), verb});
-            arm_held_deadline_();
+            const auto keep = [&](std::size_t const bytes) {
+                hold_(handler, verb, false, PendingReply::Kind::command, bytes);
+            };
+            this->keep_or_take_back_(_held_out, before, keep);
             return;
         }
+        const std::size_t before = this->out().size();
         write_oneway_(this->out(), batch);
+        const auto keep = [&](std::size_t) {
+            queue_reply_(handler, verb, false, PendingReply::Kind::command);
+        };
+        this->keep_or_take_back_(this->out(), before, keep);
         this->arm_write_();
-        queue_reply_(std::move(handler), verb, false, PendingReply::Kind::command);
-        arm_deadline();
     }
 
     Redis &
@@ -3274,31 +3469,23 @@ public:
             refuse_(std::move(handler), verb, "MONITOR already active");
             return *this;
         }
-        if (!this->ready_()) [[unlikely]] {
-            if (!this->holding_()) {
-                auto reason = this->refusal_text_();
-                complete_failed_(verb, verb_family_(verb), qb::mono_time{}, reason);
-                this->fail_soon_(std::move(handler), std::move(reason));
-                return *this;
-            }
-            const std::size_t before = _held_out.size();
-            if (auto error = this->serialize_into_(_held_out, "MONITOR")) {
-                refuse_(std::move(handler), verb, *error);
-                return *this;
-            }
-            _monitor = std::make_shared<MonitorSession>(std::move(handler));
-            ++this->stats_mut_().held;
-            _held.push_back(HeldReply{nullptr, false, PendingReply::Kind::monitor_admission, _held_out.size() - before, qb::mono_now(), verb});
-            arm_held_deadline_();
+        if (!this->ready_() && !this->holding_()) {
+            const auto reason = this->refusal_text_();
+            this->fail_soon_(std::move(handler), reason);
+            complete_failed_(verb, verb_family_(verb), qb::mono_time{}, reason);
             return *this;
         }
-        if (auto error = this->try_put_command("MONITOR")) {
-            refuse_(std::move(handler), verb, *error);
+        // The session has the handler: the entry of MONITOR itself has none.
+        auto                    session = std::make_shared<MonitorSession>(std::move(handler));
+        std::unique_ptr<IReply> none;
+        const auto              kind = PendingReply::Kind::monitor_admission;
+        if (auto error = this->ready_() ? this->try_put_command([&](std::size_t) { queue_reply_(none, verb, false, kind); }, "MONITOR")
+                                        : this->serialize_kept_(
+                                              _held_out, [&](std::size_t const bytes) { hold_(none, verb, false, kind, bytes); }, "MONITOR")) {
+            refuse_(std::move(session->handler), verb, *error);
             return *this;
         }
-        _monitor = std::make_shared<MonitorSession>(std::move(handler));
-        queue_reply_(nullptr, verb, false, PendingReply::Kind::monitor_admission);
-        arm_deadline();
+        _monitor = std::move(session);
         return *this;
     }
 
@@ -3444,10 +3631,16 @@ public:
         if (_command_timeout <= qb::duration::zero()) {
             cancel_deadline();
         } else {
-            arm_deadline();
+            arm_deadline_or_end_link_();
             ++_held_gen; // a held command's deadline counts from its submission, against the new timeout
             _held_armed = false;
-            arm_held_deadline_();
+            if (_held.empty())
+                return;
+            try {
+                arm_held_deadline_();
+            } catch (...) { // told all the same, when the client is ready or down
+                QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the commands held");
+            }
         }
     }
 
@@ -3721,7 +3914,7 @@ private:
         bool is_subscription = false;
     };
 
-    std::queue<PendingReply> _replies;
+    std::deque<PendingReply> _replies;
 
     /**
      * @struct HeldCommand
@@ -3740,8 +3933,20 @@ private:
         std::vector<std::string> names;
     };
 
-    std::deque<HeldCommand>   _held;
-    qb::allocator::pipe<char> _held_out;
+    detail::chained_queue<HeldCommand> _held;
+    qb::allocator::pipe<char>          _held_out;
+
+    /// One command put on the link joins `_replies`. What is thrown leaves `handler` the caller's (`serialize_kept_()`).
+    void
+    queue_reply_(std::unique_ptr<IReply> &handler, int const remaining, bool const is_subscription) {
+        PendingReply entry{std::move(handler), remaining, is_subscription};
+        try {
+            _replies.push_back(std::move(entry));
+        } catch (...) {
+            handler = std::move(entry.handler);
+            throw;
+        }
+    }
 
     /// Predicted active subscriptions, advanced synchronously at send time so the
     /// expected confirmation count of "unsubscribe-all" (UNSUBSCRIBE/PUNSUBSCRIBE
@@ -3775,6 +3980,13 @@ protected:
         if (reason == qb::io::gap_reason::reconnect)
             _gap.reason = qb::io::gap_reason::reconnect;
         _gap.lost += lost;
+    }
+
+    /// A message received that nobody is given: counted, and in the pending gap (R7).
+    void
+    lose_message_() noexcept {
+        mark_gap_(qb::io::gap_reason::overflow, 1);
+        ++this->stats_mut_().messages_dropped;
     }
 
     /// The marker of the pending gap: an empty channel, which a published message never has, and `kind` gap.
@@ -3819,18 +4031,15 @@ private:
     requires std::invocable<Func, Reply<Ret> &&>
     Derived &
     command(Func &&func, std::string_view const name, Args &&...args) {
-        auto handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
+        std::unique_ptr<IReply> handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
         if (!handler) [[unlikely]]
             return derived();
         if (!this->ready_()) [[unlikely]] {
             hold_command_(std::move(handler), name, std::forward<Args>(args)...);
             return derived();
         }
-        if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) {
+        if (auto error = this->try_put_command([&](std::size_t) { queue_reply_(handler, 1, false); }, name, std::forward<Args>(args)...))
             refuse_(std::move(handler), *error); // nothing queued, nothing written (Huly QB-255)
-            return derived();
-        }
-        _replies.push(PendingReply{std::move(handler), 1});
         return derived();
     }
 
@@ -3846,14 +4055,11 @@ private:
     template <typename Ret, typename Func, typename... Args>
     void
     direct_command_(Func &&func, std::string_view const name, Args &&...args) {
-        auto handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
+        std::unique_ptr<IReply> handler = this->template handler_of_<TReply<Func, Ret>>(std::forward<Func>(func));
         if (!handler) [[unlikely]]
             return;
-        if (auto error = this->try_put_command(name, std::forward<Args>(args)...)) {
+        if (auto error = this->try_put_command([&](std::size_t) { queue_reply_(handler, 1, false); }, name, std::forward<Args>(args)...))
             refuse_(std::move(handler), *error);
-            return;
-        }
-        _replies.push(PendingReply{std::move(handler), 1});
     }
 
     /// A plain command submitted while not ready: held, or failed on the next loop pass when idle or down.
@@ -3864,15 +4070,15 @@ private:
             this->fail_soon_(std::move(handler), this->refusal_text_());
             return;
         }
-        const std::size_t before = _held_out.size();
-        if (auto error = this->serialize_into_(_held_out, name, std::forward<Args>(args)...)) {
+        if (auto error = this->serialize_kept_(
+                _held_out,
+                [&](std::size_t const bytes) {
+                    auto &entry   = _held.emplace_back();
+                    entry.handler = std::move(handler);
+                    entry.bytes   = bytes;
+                },
+                name, std::forward<Args>(args)...))
             refuse_(std::move(handler), *error);
-            return;
-        }
-        HeldCommand entry;
-        entry.handler = std::move(handler);
-        entry.bytes   = _held_out.size() - before;
-        _held.push_back(std::move(entry));
     }
 
     // RESET is a reply-ordered barrier for Pub/Sub state. Do not infer its
@@ -3937,8 +4143,19 @@ private:
     predict_confirmations(bool is_unsub, subscription_kind kind, const std::vector<std::string> &names) {
         auto &set = kind == subscription_kind::pattern ? _pred_patterns : kind == subscription_kind::shard ? _pred_shards : _pred_channels;
         if (!is_unsub) {
+            std::vector<std::string const *> added;
             for (auto const &n : names)
-                set.insert(n);
+                if (!set.contains(n))
+                    added.push_back(&n);
+            std::size_t done = 0;
+            try {
+                for (; done < added.size(); ++done)
+                    set.insert(*added[done]);
+            } catch (...) { // the command does not leave: none of its names is predicted
+                while (done > 0)
+                    set.erase(*added[--done]);
+                throw;
+            }
             return static_cast<int>(names.size());
         }
         if (names.empty()) {
@@ -3993,11 +4210,17 @@ private:
     write_pubsub_(std::unique_ptr<IReply> &handler, const char *cmd, bool is_unsub, subscription_kind kind,
                   const std::vector<std::string> &names) {
         // Serialized first, the prediction advanced only for a command that will reach the server (Huly QB-255).
-        if (auto error = names.empty() ? this->try_put_command(cmd) : this->try_put_command(cmd, names))
-            return error;
-        const int expected = predict_confirmations(is_unsub, kind, names);
-        _replies.push(PendingReply{std::move(handler), expected, /*is_subscription=*/true});
-        return std::nullopt;
+        const auto keep = [&](std::size_t) {
+            queue_reply_(handler, 1, true);
+            try {
+                _replies.back().remaining = predict_confirmations(is_unsub, kind, names);
+            } catch (...) {
+                handler = std::move(_replies.back().handler);
+                _replies.pop_back();
+                throw;
+            }
+        };
+        return names.empty() ? this->try_put_command(keep, cmd) : this->try_put_command(keep, cmd, names);
     }
 
     /// The handshake's write path for a (P|S)(UN)SUBSCRIBE: straight to the link.
@@ -4016,13 +4239,13 @@ private:
             this->fail_soon_(std::move(handler), this->refusal_text_());
             return;
         }
-        HeldCommand entry;
-        entry.handler  = std::move(handler);
-        entry.pubsub   = cmd;
-        entry.is_unsub = is_unsub;
-        entry.kind     = kind;
-        entry.names    = names;
-        _held.push_back(std::move(entry));
+        auto  kept_names = names;
+        auto &entry      = _held.emplace_back();
+        entry.handler    = std::move(handler);
+        entry.pubsub     = cmd;
+        entry.is_unsub   = is_unsub;
+        entry.kind       = kind;
+        entry.names      = std::move(kept_names);
     }
 
     /// Ready: the held work leaves in submission order; a held (P|S)(UN)SUBSCRIBE is predicted now.
@@ -4031,17 +4254,20 @@ private:
         if (!_held.empty()) {
             const auto link = this->told_link_();
             while (!_held.empty()) {
-                auto entry = std::move(_held.front());
+                auto                      &entry = _held.front(); // held until it is on the link, its place in the replies taken
+                std::optional<std::string> error;
+                if (entry.pubsub)
+                    error = write_pubsub_(entry.handler, entry.pubsub, entry.is_unsub, entry.kind, entry.names);
+                else
+                    this->put_held_bytes_(_held_out, entry.bytes, [this, &entry] { queue_reply_(entry.handler, 1, false); });
+                HeldCommand refused;
+                if (error)
+                    refused.handler = std::move(entry.handler);
                 _held.pop_front();
-                if (entry.pubsub) {
-                    if (auto error = write_pubsub_(entry.handler, entry.pubsub, entry.is_unsub, entry.kind, entry.names)) {
-                        fail_held_entry_(entry, *error);
-                        if (!link.holds())
-                            return; // that callback ended the link: what is held now is the next one's
-                    }
-                } else {
-                    this->put_held_bytes_(_held_out, entry.bytes);
-                    _replies.push(PendingReply{std::move(entry.handler), 1});
+                if (error) {
+                    fail_held_entry_(refused, *error);
+                    if (!link.holds())
+                        return; // that callback ended the link: what is held now is the next one's
                 }
             }
             _held_out.reset();
@@ -4067,10 +4293,9 @@ private:
     on_down_(const std::string &reason) {
         const auto alive = this->connector_alive();
         auto       held  = std::move(_held);
-        _held.clear();
         _held_out.reset();
-        for (auto &entry : held) {
-            fail_held_entry_(entry, reason);
+        for (; !held.empty(); held.pop_front()) {
+            fail_held_entry_(held.front(), reason);
             if (!*alive)
                 return;
         }
@@ -4119,7 +4344,7 @@ private:
             if (!reply::is_array_or_push(raw)) {
                 if (!_replies.empty()) {
                     auto handler = std::move(_replies.front().handler);
-                    _replies.pop();
+                    _replies.pop_front();
                     try {
                         this->complete_(handler, msg.reply);
                     } catch (const std::exception &e) {
@@ -4141,34 +4366,11 @@ private:
 
             switch (type) {
                 case MsgType::MESSAGE:
-                    // Deliver out-of-band, contained in its own try/catch like every
-                    // other handler dispatch below. A throwing user message callback (or
-                    // a malformed MESSAGE frame) must NOT propagate to the outer catch,
-                    // which would fail an unrelated pending command and desync the FIFO —
-                    // a pub/sub message has no pending reply of its own.
-                    ++this->stats_mut_().messages_received;
-                    try {
-                        derived().on(parse<qb::redis::message>(raw));
-                    } catch (const std::exception &e) {
-                        QB_LOG_WARN("[qbm][redis] message handler error: " << e.what());
-                    }
-                    return;
-                case MsgType::SMESSAGE:
-                    // Sharded pub/sub (Redis 7+, Huly QB-127): the shape of a message, delivered as one.
-                    ++this->stats_mut_().messages_received;
-                    try {
-                        derived().on(parse<qb::redis::message>(raw));
-                    } catch (const std::exception &e) {
-                        QB_LOG_WARN("[qbm][redis] message handler error: " << e.what());
-                    }
+                case MsgType::SMESSAGE: // sharded pub/sub (Redis 7+, Huly QB-127): the shape of a message, delivered as one
+                    take_message_<qb::redis::message>(raw);
                     return;
                 case MsgType::PMESSAGE:
-                    ++this->stats_mut_().messages_received;
-                    try {
-                        derived().on(parse<qb::redis::pmessage>(raw));
-                    } catch (const std::exception &e) {
-                        QB_LOG_WARN("[qbm][redis] message handler error: " << e.what());
-                    }
+                    take_message_<qb::redis::pmessage>(raw);
                     return;
                 case MsgType::SUBSCRIBE:
                 case MsgType::UNSUBSCRIBE:
@@ -4199,7 +4401,7 @@ private:
                         return; // keep the handler for the remaining confirmations
                     }
                     auto handler = std::move(front.handler);
-                    _replies.pop();
+                    _replies.pop_front();
                     try {
                         this->complete_(handler, msg.reply);
                     } catch (const std::exception &e) {
@@ -4230,7 +4432,7 @@ private:
 
             if (!_replies.empty()) {
                 auto handler = std::move(_replies.front().handler);
-                _replies.pop();
+                _replies.pop_front();
                 try {
                     this->complete_(handler, msg.reply);
                 } catch (const std::exception &e) {
@@ -4239,11 +4441,16 @@ private:
             } else {
                 throw ProtoError("Unknown message type");
             }
+        } catch (std::bad_alloc const &) {
+            // Something of this frame could not be kept, a confirmed name or a line of a log: what follows it would be
+            // counted against another command. The link ends, and tells the commands in flight (Huly QB-1284).
+            QB_LOG_CRIT("[qbm][redis] no memory for a frame read; dropping connection");
+            this->drop_unresponsive_link_();
         } catch (std::exception &e) {
             if (!_replies.empty()) {
                 const auto link    = this->told_link_();
                 auto       handler = std::move(_replies.front().handler);
-                _replies.pop();
+                _replies.pop_front();
                 try {
                     const last_call last{*this, handler};
                     (*handler)(nullptr); // Completes awaitable with error
@@ -4255,7 +4462,33 @@ private:
                 if (!link.holds())
                     return; // that callback ended the link: on_error is told nothing more of it
             }
-            on(qb::redis::error{e.what(), nullptr});
+            on(qb::redis::error{detail::told_text(e.what()), nullptr});
+        }
+    }
+
+    /**
+     * @brief Hand a published message out, contained in its own try/catch like every other handler dispatch.
+     * @details A throwing user message callback (or a malformed MESSAGE frame) must NOT propagate to `on()`'s own catch,
+     *          which would fail an unrelated pending command and desync the FIFO: a pub/sub message has no pending reply
+     *          of its own. One there is no memory for is one more lost, and the stream says so (Huly QB-1284).
+     */
+    template <typename Message>
+    void
+    take_message_(ReplyValue const &raw) {
+        ++this->stats_mut_().messages_received;
+        bool kept = false;
+        try {
+            derived().on([&raw, &kept] {
+                auto message = parse<Message>(raw);
+                kept         = true;
+                return message;
+            }());
+        } catch (std::bad_alloc const &e) {
+            if (!kept)
+                lose_message_();
+            QB_LOG_WARN("[qbm][redis] message handler error: " << e.what());
+        } catch (const std::exception &e) {
+            QB_LOG_WARN("[qbm][redis] message handler error: " << e.what());
         }
     }
 
@@ -4355,7 +4588,7 @@ private:
         if (_replies.empty())
             return false;
         auto handler = std::move(_replies.front().handler);
-        _replies.pop();
+        _replies.pop_front();
         const last_call last{*this, handler};
         try {
             (*handler)(nullptr);
@@ -4587,17 +4820,26 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
             return false;
         if (channel.capacity() >= 2 && channel.size() + 2 > channel.capacity())
             return false; // no room for the marker AND what follows it: keep coalescing
-        if (!channel.try_send(this->gap_marker_()))
+        if (!queued_(this->gap_marker_()))
             return false;
         this->gap_flushed_();
         return true;
     }
 
+    /// Whether `item` joined the queue. A place there is no memory for is a place there is not (Huly QB-1284).
+    [[nodiscard]] bool
+    queued_(qb::redis::message &&item) noexcept {
+        try {
+            return _msg_channel->try_send(std::move(item));
+        } catch (std::bad_alloc const &) {
+            return false;
+        }
+    }
+
     /// The queue was full: one more message lost, counted in the pending gap (R7).
     QB_NOINLINE void
     drop_message_(qb::redis::message &&msg) {
-        this->mark_gap_(qb::io::gap_reason::overflow, 1);
-        ++this->stats_mut_().messages_dropped;
+        this->lose_message_();
         if (const auto hook = _on_message_dropped) { // shared with this call, as on_gap is
             try {
                 hook->value(std::move(msg));
@@ -4622,7 +4864,7 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
             if (!link.holds())
                 return; // on_gap ended the link: neither queued nor told dropped, as the frames behind it
         }
-        if (_msg_channel->try_send(std::move(msg))) [[likely]]
+        if (queued_(std::move(msg))) [[likely]]
             return;
         drop_message_(std::move(msg));
     }
@@ -4652,9 +4894,10 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
         if (!_msg_channel->is_closed())
             return;
         auto fresh = std::make_unique<message_channel>(_msg_capacity);
-        while (auto unread = _msg_channel->try_recv())
-            (void) fresh->try_send(std::move(*unread)); // never full: same capacity, at most as many
-        _msg_channel = std::move(fresh);
+        _msg_channel.swap(fresh);
+        while (auto unread = fresh->try_recv())
+            if (!queued_(std::move(*unread))) // never full, same capacity and at most as many: no memory
+                this->lose_message_();
     }
 
     void
@@ -5022,6 +5265,7 @@ class RetryingClient<Redis<QB_IO_>>
         std::optional<Reply<Ret>> last; ///< the failure a retry waits behind: the outcome if it is not issued again
         int                       attempts = 0;
         bool                      held     = false; ///< counted in the client's view-held commands
+        bool                      told     = false; ///< the callback had its outcome
 
         attempt_state(Client *c, std::shared_ptr<bool> a, qb::redis::command_retry r, std::string n, std::vector<std::string> p, Func f)
             : client(c)
@@ -5070,12 +5314,19 @@ class RetryingClient<Redis<QB_IO_>>
             return retry_detail::transient_server_error(reply.error());
         }
 
+        /// The last outcome reaches the caller, once.
+        void
+        deliver(Reply<Ret> &&reply) {
+            told = true;
+            callback(std::move(reply));
+        }
+
         void
         settle(Reply<Ret> &&reply) {
             if (!ends_quietly_v<Func> || retry.backoff.on_retry)
                 client->let_go_(this->shared_from_this());
             if (reply.ok() || !retry.backoff.allows_attempt(attempts) || !retryable(reply)) {
-                callback(std::move(reply)); // the last outcome, once
+                deliver(std::move(reply));
                 return;
             }
             static thread_local std::mt19937 rng{std::random_device{}()};
@@ -5097,18 +5348,34 @@ class RetryingClient<Redis<QB_IO_>>
                 self->release();
                 // A multi() submitted during the backoff: issued now, the command would be queued inside that
                 // transaction. Its last failure is the outcome.
-                if (self->client->multi_submitted_()) {
-                    self->client->let_go_(self);
-                    self->callback(std::move(*self->last));
+                bool issued = false;
+                if (!self->client->multi_submitted_()) {
+                    try {
+                        self->issue();
+                        issued = true;
+                    } catch (...) {
+                        if (self->told || !*self->alive)
+                            throw; // the callback's own
+                    }
+                }
+                if (issued) {
+                    if (*self->alive)
+                        self->client->count_retry_(); // stats().retries counts what is issued again
                     return;
                 }
-                self->client->count_retry_(); // stats().retries counts what is issued again
-                self->issue();
+                self->client->let_go_(self);
+                self->deliver(std::move(*self->last));
             };
-            if (wait > qb::duration::zero())
-                qb::io::async::callback(std::move(again), wait);
-            else
-                qb::io::async::defer(std::move(again)); // never inside the failing callback
+            try {
+                if (wait > qb::duration::zero())
+                    qb::io::async::callback(std::move(again), wait);
+                else
+                    qb::io::async::defer(std::move(again)); // never inside the failing callback
+            } catch (...) {
+                // No memory for the retry: this failure is the outcome (Huly QB-1284).
+                release();
+                deliver(std::move(*last));
+            }
         }
     };
 
@@ -5280,6 +5547,7 @@ private:
         std::optional<Reply<Ret>>  last; ///< the redirection being followed: the outcome if it is not sent on
         int                        redirects = 0;
         bool                       held      = false; ///< counted in the origin's view-held commands
+        bool                       told      = false; ///< the callback had its outcome
 
         hop_state(Client *c, std::shared_ptr<bool> a, resolver r, qb::redis::redirect_policy p, std::string n, std::vector<std::string> args,
                   Func f)
@@ -5322,10 +5590,29 @@ private:
         /// The outcome reaches the caller, once: the origin's hold on the command ends with it.
         void
         deliver(Reply<Ret> &&reply) {
+            told = true;
             if (std::exchange(held, false))
                 origin->view_release_();
             origin->let_go_(this->shared_from_this());
             callback(std::move(reply));
+        }
+
+        /// The client a server's refusal names, nullptr when it names none: the refusal is then the caller's.
+        [[nodiscard]] Client *
+        next_node(Reply<Ret> const &reply, bool &asking) const {
+            try {
+                const auto to = parse_redirection(reply.error());
+                if (!to || to->host == "?")
+                    return nullptr;
+                asking                 = to->kind == ReplyErrorType::ASK;
+                const std::string host = to->host.empty() && *current_alive ? std::string{current->uri().host()} : to->host;
+                return host.empty() || !resolve ? nullptr : resolve(host, to->port);
+            } catch (std::exception const &ex) {
+                QB_LOG_WARN("[qbm][redis] redirect resolver threw: " << ex.what());
+            } catch (...) {
+                QB_LOG_WARN("[qbm][redis] redirect resolver threw a non-std exception");
+            }
+            return nullptr;
         }
 
         void
@@ -5337,45 +5624,47 @@ private:
                 deliver(std::move(reply));
                 return;
             }
-            const auto to = parse_redirection(reply.error());
-            if (!to || to->host == "?") {
-                deliver(std::move(reply));
-                return;
-            }
-            const std::string host = to->host.empty() && *current_alive ? std::string{current->uri().host()} : to->host;
-            Client           *next = nullptr;
-            if (!host.empty() && resolve) {
-                try {
-                    next = resolve(host, to->port);
-                } catch (std::exception const &ex) { // a resolver that throws: the redirection is the caller's
-                    QB_LOG_WARN("[qbm][redis] redirect resolver threw: " << ex.what());
-                } catch (...) {
-                    QB_LOG_WARN("[qbm][redis] redirect resolver threw a non-std exception");
-                }
-                if (!*origin_alive)
-                    return; // it destroyed the client: dropped, never called
-            }
+            bool          asking = false;
+            Client *const next   = next_node(reply, asking);
+            if (!*origin_alive)
+                return; // the resolver destroyed the client: dropped, never called
             if (next == nullptr) {
                 deliver(std::move(reply));
                 return;
             }
-            ++redirects;
-            origin->count_redirect_();
             current       = next;
             current_alive = next->connector_alive();
             last          = std::move(reply);
             hold_while_elsewhere(); // the origin's await() waits for a command on another node's queue
-            // Never inside the reply callback that redirected: the next node may be the client dispatching it.
-            qb::io::async::defer([self = this->shared_from_this(), asking = to->kind == ReplyErrorType::ASK] {
-                if (!*self->origin_alive)
+            try {
+                // Never inside the reply callback that redirected: the next node may be the client dispatching it.
+                qb::io::async::defer([self = this->shared_from_this(), asking] { self->follow(asking); });
+            } catch (...) { // no memory to follow it: the redirection is the outcome (Huly QB-1284)
+                deliver(std::move(*last));
+                return;
+            }
+            ++redirects;
+            origin->count_redirect_();
+        }
+
+        void
+        follow(bool const asking) {
+            if (!*origin_alive)
+                return;
+            if (!*current_alive) {
+                deliver(Reply<Ret>{false, {}, nullptr, told_text("the redirection's node is gone")});
+                return;
+            }
+            if (!current->multi_submitted_()) { // else, sent on, it would be queued inside that transaction
+                try {
+                    issue(asking);
                     return;
-                if (!*self->current_alive)
-                    self->deliver(Reply<Ret>{false, {}, nullptr, "the redirection's node is gone"});
-                else if (self->current->multi_submitted_()) // sent on, it would be queued inside that transaction
-                    self->deliver(std::move(*self->last));
-                else
-                    self->issue(asking);
-            });
+                } catch (...) {
+                    if (told || !*origin_alive)
+                        throw; // the callback's own
+                }
+            }
+            deliver(std::move(*last));
         }
     };
 
@@ -5589,7 +5878,8 @@ public:
                 _configure(*client);
             it = _nodes.emplace(key, std::move(client)).first;
             it->second->connect([](bool) {}, _connect_timeout);
-        } else if (it->second->state() == qb::io::connection_state::down)
+        } else if (const auto state = it->second->state();
+                   state == qb::io::connection_state::down || state == qb::io::connection_state::idle) // idle: that connect threw
             it->second->connect([](bool) {}, _connect_timeout);
         return it->second.get();
     }

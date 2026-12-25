@@ -387,6 +387,12 @@ if (!r.ok()) {
 - **Blocking commands** (`BLPOP`/`BRPOP`/`BLMOVE`/`BLMPOP`/`BRPOPLPUSH`/
   `BZPOPMIN`/`BZPOPMAX`/`BZMPOP`/`WAIT`/`WAITAOF`/`XREAD`/`XREADGROUP`) **suspend
   the command deadline** while in flight; their server-side timeout governs.
+- **Memory refused** (3.4): a call that throws `std::bad_alloc` has done nothing -- no
+  command sent or held, no callback called, `multi()` / `exec()` state unchanged --, so
+  the FIFO never shifts. Refused later it is told as a failure: a reply's read ends the
+  link (`"disconnected"`), a connect or a reconnection has one attempt less, a retry or a
+  redirection ends with the failure it followed, a consumer's message is dropped and in
+  the gap.
 - **The reconnect contract** (`<qb/io/reconnect.h>`): `state()` walks `idle`,
   `connecting`, `handshaking`, `ready`, `reconnecting`, `down`. A loss fails every
   in-flight reply once, with `"disconnected"`; the unsent bytes go with them. Work
@@ -493,7 +499,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1582-1608,1611-1616,1620-1653; src/qbm/redis/reply.cpp:67-76)_
+  _(src/qbm/redis/reply.h:1600-1625,1628-1633,1637-1670; src/qbm/redis/reply.cpp:67-76)_
 
 ---
 

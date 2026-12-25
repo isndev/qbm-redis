@@ -1557,6 +1557,24 @@ template <typename F>
 using reply_of_t = std::conditional_t<ends_quietly_v<F>, IReply, ending_reply>;
 } // namespace detail
 
+namespace detail {
+/// The text of a failure -- a text, or what makes one --, for whoever is told of it, and by nobody else: its command is off
+/// the queue, its link is gone. Were the memory of the text refused, it says so, in words a string holds in place (Huly
+/// QB-1284).
+template <typename Source>
+[[nodiscard]] std::string
+told_text(Source const &source) noexcept {
+    try {
+        if constexpr (std::is_invocable_v<Source const &>)
+            return source();
+        else
+            return std::string{source};
+    } catch (std::bad_alloc const &refused) {
+        return refused.what();
+    }
+}
+} // namespace detail
+
 /**
  * @class TReply
  * @brief Concrete reply handler that invokes a callback with Reply<T>
@@ -1575,7 +1593,7 @@ public:
 
     void
     fail(const std::string &reason) final {
-        func(Reply<T>{false, {}, nullptr, reason});
+        func(Reply<T>{false, {}, nullptr, detail::told_text(reason)});
     }
 
     void
@@ -1595,9 +1613,8 @@ public:
         }
 
         if (raw->is_error()) {
-            // Copy the error message before moving raw, since get_error_message()
-            // returns a string_view into raw's internal storage.
-            std::string err_msg{raw->get_error_message()};
+            // Read before raw is moved: the arguments below are.
+            auto err_msg = detail::told_text([&raw] { return raw->get_error_message(); });
             func(Reply<T>{false, {}, std::move(raw), std::move(err_msg)});
             return;
         }
@@ -1624,7 +1641,7 @@ private:
             if constexpr (Attributed) {
                 const auto &value = reply::unwrap_attributes(*raw);
                 if (value.is_error()) {
-                    std::string message{value.get_error_message()};
+                    auto message = detail::told_text([&value] { return value.get_error_message(); });
                     return Reply<T>{false, {}, std::move(raw), std::move(message)};
                 }
                 return Reply<T>{true, parse<T>(value), std::move(raw), {}};
@@ -1638,7 +1655,7 @@ private:
         } catch (const Error &e) {
             // Catch all qb::redis::Error subclasses (ProtoError, CommandError, etc.)
             // e.what() is valid only for the lifetime of e, so copy it now.
-            return Reply<T>{false, {}, std::move(raw), std::string(e.what())};
+            return Reply<T>{false, {}, std::move(raw), detail::told_text(e.what())};
         } catch (const std::exception &e) {
             // A non-redis exception from decoding — e.g. std::bad_alloc / std::length_error while
             // materializing a large (but within-limit) reply under memory pressure — is NOT a
@@ -1646,7 +1663,7 @@ private:
             // already popped from the reply FIFO before being invoked, so letting the exception
             // escape (it is only logged at the libev dispatch boundary) means func() never runs and
             // the caller's callback / awaiting coroutine is NEVER resolved — a silent hang.
-            return Reply<T>{false, {}, std::move(raw), std::string(e.what())};
+            return Reply<T>{false, {}, std::move(raw), detail::told_text(e.what())};
         } catch (...) {
             return Reply<T>{false, {}, std::move(raw), "unknown reply-decode error"};
         }

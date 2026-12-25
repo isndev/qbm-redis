@@ -62,6 +62,15 @@ private:
         return error.find("MULTI calls can not be nested") != std::string_view::npos;
     }
 
+    /// An EXEC or a DISCARD joined the client's commands: what comes next is no longer queued by the server.
+    void
+    transaction_closed_() noexcept {
+        in_multi_   = false;
+        multi_sent_ = false;
+        ++multi_epoch_;
+        ++close_epoch_;
+    }
+
 protected:
     /// Whether a MULTI this client submitted may still be open on the server (`multi_sent_`).
     [[nodiscard]] bool
@@ -105,8 +114,7 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
     multi(Func &&func) {
-        multi_sent_                            = true;
-        const auto                      epoch  = ++multi_epoch_;
+        const auto                      epoch  = multi_epoch_ + 1;
         const auto                      closes = close_epoch_;
         const detail::client_life<Func> life{derived()};
         auto                            answer = [this, epoch, closes, func = std::forward<Func>(func)](auto &&reply) mutable {
@@ -125,7 +133,18 @@ public:
         };
         if (!life) [[unlikely]]
             return derived();
-        return derived().template command<status>(std::move(answer), detail::verb<"MULTI">);
+        const bool sent = std::exchange(multi_sent_, true); // first: a MULTI refused at once says so within the call
+        multi_epoch_    = epoch;
+        try {
+            derived().template command<status>(std::move(answer), detail::verb<"MULTI">);
+        } catch (...) { // it did not leave, and this tells its caller
+            if (life && epoch == multi_epoch_) {
+                multi_sent_ = sent;
+                --multi_epoch_;
+            }
+            throw;
+        }
+        return derived();
     }
 
     /**
@@ -156,10 +175,6 @@ public:
     template <typename Result, typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<Result>> &&>, Derived &>
     exec(Func &&func) {
-        in_multi_   = false;
-        multi_sent_ = false;
-        ++multi_epoch_;
-        ++close_epoch_;
         const detail::client_life<Func> life{derived()};
         auto                            answer = [this, func = std::forward<Func>(func)](auto &&reply) mutable {
             in_multi_ = false;
@@ -167,7 +182,10 @@ public:
         };
         if (!life) [[unlikely]]
             return derived();
-        return derived().template command<std::vector<Result>>(std::move(answer), detail::verb<"EXEC">);
+        derived().template command<std::vector<Result>>(std::move(answer), detail::verb<"EXEC">);
+        if (life) [[likely]]
+            transaction_closed_();
+        return derived();
     }
 
     /**
@@ -195,9 +213,6 @@ public:
     template <typename Func>
     std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
     discard(Func &&func) {
-        multi_sent_ = false;
-        ++multi_epoch_;
-        ++close_epoch_;
         const detail::client_life<Func> life{derived()};
         auto                            answer = [this, func = std::forward<Func>(func)](auto &&reply) mutable {
             in_multi_ = false;
@@ -205,7 +220,10 @@ public:
         };
         if (!life) [[unlikely]]
             return derived();
-        return derived().template command<status>(std::move(answer), detail::verb<"DISCARD">);
+        derived().template command<status>(std::move(answer), detail::verb<"DISCARD">);
+        if (life) [[likely]]
+            transaction_closed_();
+        return derived();
     }
 
     /**
