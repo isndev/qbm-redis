@@ -145,7 +145,7 @@ public:
     auto
     bzpopmax(const std::vector<std::string> &keys, long long timeout) {
         return derived().template make_coro_command<std::optional<std::tuple<std::string, std::string, double>>>(
-            [this, keys, timeout](auto &&callback) { this->bzpopmax(std::move(callback), keys, timeout); });
+            [this, keys = keys, timeout](auto &&callback) { this->bzpopmax(std::move(callback), keys, timeout); });
     }
 
     /**
@@ -202,7 +202,7 @@ public:
     auto
     bzpopmin(const std::vector<std::string> &keys, long long timeout) {
         return derived().template make_coro_command<std::optional<std::tuple<std::string, std::string, double>>>(
-            [this, keys, timeout](auto &&callback) { this->bzpopmin(std::move(callback), keys, timeout); });
+            [this, keys = keys, timeout](auto &&callback) { this->bzpopmin(std::move(callback), keys, timeout); });
     }
 
     /**
@@ -259,8 +259,9 @@ public:
      */
     auto
     zadd(const std::string &key, const std::vector<score_member> &members, UpdateType type = UpdateType::ALWAYS, bool changed = false) {
-        return derived().template make_coro_command<long long>(
-            [this, key, members, type, changed](auto &&callback) { this->zadd(std::move(callback), key, members, type, changed); });
+        return derived().template make_coro_command<long long>([this, key = key, members = members, type, changed](auto &&callback) {
+            this->zadd(std::move(callback), key, members, type, changed);
+        });
     }
 
     /**
@@ -296,7 +297,7 @@ public:
      */
     auto
     zcard(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key](auto &&callback) { this->zcard(std::move(callback), key); });
+        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->zcard(std::move(callback), key); });
     }
 
     /**
@@ -326,7 +327,7 @@ public:
     auto
     zcount(const std::string &key, const Interval &interval) {
         return derived().template make_coro_command<long long>(
-            [this, key, interval](auto &&callback) { this->zcount(std::move(callback), key, interval); });
+            [this, key = key, interval = interval](auto &&callback) { this->zcount(std::move(callback), key, interval); });
     }
 
     /**
@@ -356,7 +357,7 @@ public:
     auto
     zincrby(const std::string &key, double increment, const std::string &member) {
         return derived().template make_coro_command<double>(
-            [this, key, increment, member](auto &&callback) { this->zincrby(std::move(callback), key, increment, member); });
+            [this, key = key, increment, member = member](auto &&callback) { this->zincrby(std::move(callback), key, increment, member); });
     }
 
     /**
@@ -387,9 +388,10 @@ public:
     auto
     zunionstore(const std::string &destination, const std::vector<std::string> &keys, const std::vector<double> &weights = {},
                 Aggregation type = Aggregation::SUM) {
-        return derived().template make_coro_command<long long>([this, destination, keys, weights, type](auto &&callback) {
-            this->zunionstore(std::move(callback), destination, keys, weights, type);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, destination = destination, keys = keys, weights = weights, type](auto &&callback) {
+                this->zunionstore(std::move(callback), destination, keys, weights, type);
+            });
     }
 
     /**
@@ -426,9 +428,10 @@ public:
     auto
     zinterstore(const std::string &destination, const std::vector<std::string> &keys, const std::vector<double> &weights = {},
                 Aggregation type = Aggregation::SUM) {
-        return derived().template make_coro_command<long long>([this, destination, keys, weights, type](auto &&callback) {
-            this->zinterstore(std::move(callback), destination, keys, weights, type);
-        });
+        return derived().template make_coro_command<long long>(
+            [this, destination = destination, keys = keys, weights = weights, type](auto &&callback) {
+                this->zinterstore(std::move(callback), destination, keys, weights, type);
+            });
     }
 
     /**
@@ -465,7 +468,7 @@ public:
     auto
     zlexcount(const std::string &key, const Interval &interval) {
         return derived().template make_coro_command<long long>(
-            [this, key, interval](auto &&callback) { this->zlexcount(std::move(callback), key, interval); });
+            [this, key = key, interval = interval](auto &&callback) { this->zlexcount(std::move(callback), key, interval); });
     }
 
     /**
@@ -495,7 +498,7 @@ public:
     auto
     zpopmax(const std::string &key, long long count = 1) {
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, key, count](auto &&callback) { this->zpopmax(std::move(callback), key, count); });
+            [this, key = key, count](auto &&callback) { this->zpopmax(std::move(callback), key, count); });
     }
 
     /**
@@ -523,7 +526,7 @@ public:
     auto
     zpopmin(const std::string &key, long long count = 1) {
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, key, count](auto &&callback) { this->zpopmin(std::move(callback), key, count); });
+            [this, key = key, count](auto &&callback) { this->zpopmin(std::move(callback), key, count); });
     }
 
     /**
@@ -552,7 +555,7 @@ public:
     auto
     zrange(const std::string &key, long long start, long long stop) {
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, key, start, stop](auto &&callback) { this->zrange(std::move(callback), key, start, stop); });
+            [this, key = key, start, stop](auto &&callback) { this->zrange(std::move(callback), key, start, stop); });
     }
 
     /**
@@ -585,7 +588,9 @@ public:
     auto
     zrangebylex(const std::string &key, Interval const &interval, const LimitOptions &opts = {}) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key, interval, opts](auto &&callback) { this->zrangebylex(std::move(callback), key, interval, opts); });
+            [this, key = key, interval = interval, opts = opts](auto &&callback) {
+                this->zrangebylex(std::move(callback), key, interval, opts);
+            });
     }
 
     /**
@@ -633,7 +638,9 @@ public:
         // These two were the only wrappers taking `&interval` / `&opts`, which read freed stack as
         // soon as the awaiter was held past the caller's temporaries (ASan: stack-use-after-scope).
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, key, interval, opts](auto &&callback) { this->zrangebyscore(std::move(callback), key, interval, opts); });
+            [this, key = key, interval = interval, opts = opts](auto &&callback) {
+                this->zrangebyscore(std::move(callback), key, interval, opts);
+            });
     }
 
     /**
@@ -671,7 +678,7 @@ public:
     auto
     zrank(const std::string &key, const std::string &member) {
         return derived().template make_coro_command<std::optional<long long>>(
-            [this, key, member](auto &&callback) { this->zrank(std::move(callback), key, member); });
+            [this, key = key, member = member](auto &&callback) { this->zrank(std::move(callback), key, member); });
     }
 
     /**
@@ -699,7 +706,7 @@ public:
     auto
     zrem(const std::string &key, const std::vector<std::string> &members) {
         return derived().template make_coro_command<long long>(
-            [this, key, members](auto &&callback) { this->zrem(std::move(callback), key, members); });
+            [this, key = key, members = members](auto &&callback) { this->zrem(std::move(callback), key, members); });
     }
 
     /**
@@ -729,7 +736,7 @@ public:
     auto
     zremrangebylex(const std::string &key, Interval const &interval) {
         return derived().template make_coro_command<long long>(
-            [this, key, interval](auto &&callback) { this->zremrangebylex(std::move(callback), key, interval); });
+            [this, key = key, interval = interval](auto &&callback) { this->zremrangebylex(std::move(callback), key, interval); });
     }
 
     /**
@@ -760,7 +767,7 @@ public:
     auto
     zremrangebyrank(const std::string &key, long long start, long long stop) {
         return derived().template make_coro_command<long long>(
-            [this, key, start, stop](auto &&callback) { this->zremrangebyrank(std::move(callback), key, start, stop); });
+            [this, key = key, start, stop](auto &&callback) { this->zremrangebyrank(std::move(callback), key, start, stop); });
     }
 
     /**
@@ -791,7 +798,7 @@ public:
     auto
     zremrangebyscore(const std::string &key, Interval const &interval) {
         return derived().template make_coro_command<long long>(
-            [this, key, interval](auto &&callback) { this->zremrangebyscore(std::move(callback), key, interval); });
+            [this, key = key, interval = interval](auto &&callback) { this->zremrangebyscore(std::move(callback), key, interval); });
     }
 
     /**
@@ -822,7 +829,7 @@ public:
     auto
     zrevrange(const std::string &key, long long start, long long stop) {
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, key, start, stop](auto &&callback) { this->zrevrange(std::move(callback), key, start, stop); });
+            [this, key = key, start, stop](auto &&callback) { this->zrevrange(std::move(callback), key, start, stop); });
     }
 
     /**
@@ -856,7 +863,9 @@ public:
     auto
     zrevrangebylex(const std::string &key, Interval const &interval, const LimitOptions &opt = {}) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key, interval, opt](auto &&callback) { this->zrevrangebylex(std::move(callback), key, interval, opt); });
+            [this, key = key, interval = interval, opt = opt](auto &&callback) {
+                this->zrevrangebylex(std::move(callback), key, interval, opt);
+            });
     }
 
     /**
@@ -896,7 +905,9 @@ public:
     auto
     zrevrangebyscore(const std::string &key, Interval const &interval, const LimitOptions &opt = {}) {
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, key, interval, opt](auto &&callback) { this->zrevrangebyscore(std::move(callback), key, interval, opt); });
+            [this, key = key, interval = interval, opt = opt](auto &&callback) {
+                this->zrevrangebyscore(std::move(callback), key, interval, opt);
+            });
     }
 
     /**
@@ -933,7 +944,7 @@ public:
     auto
     zrevrank(const std::string &key, const std::string &member) {
         return derived().template make_coro_command<std::optional<long long>>(
-            [this, key, member](auto &&callback) { this->zrevrank(std::move(callback), key, member); });
+            [this, key = key, member = member](auto &&callback) { this->zrevrank(std::move(callback), key, member); });
     }
 
     /**
@@ -963,7 +974,9 @@ public:
     auto
     zscan(const std::string &key, long long cursor, const std::string &pattern = "*", long long count = 10) {
         return derived().template make_coro_command<qb::redis::scan<qb::unordered_map<std::string, double>>>(
-            [this, key, cursor, pattern, count](auto &&callback) { this->zscan(std::move(callback), key, cursor, pattern, count); });
+            [this, key = key, cursor, pattern = pattern, count](auto &&callback) {
+                this->zscan(std::move(callback), key, cursor, pattern, count);
+            });
     }
 
     /**
@@ -1024,7 +1037,7 @@ public:
     auto
     zscore(const std::string &key, const std::string &member) {
         return derived().template make_coro_command<std::optional<double>>(
-            [this, key, member](auto &&callback) { this->zscore(std::move(callback), key, member); });
+            [this, key = key, member = member](auto &&callback) { this->zscore(std::move(callback), key, member); });
     }
 
     /**
@@ -1054,7 +1067,7 @@ public:
     auto
     zdiff(const std::vector<std::string> &keys) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, keys](auto &&callback) { this->zdiff(std::move(callback), keys); });
+            [this, keys = keys](auto &&callback) { this->zdiff(std::move(callback), keys); });
     }
     /**
      * @brief Return the difference between sorted sets with scores (coroutine awaitable)
@@ -1066,7 +1079,7 @@ public:
     auto
     zdiffWithScores(const std::vector<std::string> &keys) {
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, keys](auto &&callback) { this->zdiffWithScores(std::move(callback), keys); });
+            [this, keys = keys](auto &&callback) { this->zdiffWithScores(std::move(callback), keys); });
     }
     /**
      * @brief Asynchronous version of zdiff
@@ -1109,7 +1122,7 @@ public:
     auto
     zdiffstore(const std::string &destination, const std::vector<std::string> &keys) {
         return derived().template make_coro_command<long long>(
-            [this, destination, keys](auto &&callback) { this->zdiffstore(std::move(callback), destination, keys); });
+            [this, destination = destination, keys = keys](auto &&callback) { this->zdiffstore(std::move(callback), destination, keys); });
     }
     /**
      * @brief Asynchronous version of zdiffstore
@@ -1139,7 +1152,7 @@ public:
     auto
     zinter(const std::vector<std::string> &keys, const std::vector<double> &weights = {}, Aggregation type = Aggregation::SUM) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, keys, weights, type](auto &&callback) { this->zinter(std::move(callback), keys, weights, type); });
+            [this, keys = keys, weights = weights, type](auto &&callback) { this->zinter(std::move(callback), keys, weights, type); });
     }
     /**
      * @brief Intersect multiple sorted sets with scores (coroutine awaitable)
@@ -1152,8 +1165,9 @@ public:
      */
     auto
     zinterWithScores(const std::vector<std::string> &keys, const std::vector<double> &weights = {}, Aggregation type = Aggregation::SUM) {
-        return derived().template make_coro_command<std::vector<score_member>>(
-            [this, keys, weights, type](auto &&callback) { this->zinterWithScores(std::move(callback), keys, weights, type); });
+        return derived().template make_coro_command<std::vector<score_member>>([this, keys = keys, weights = weights, type](auto &&callback) {
+            this->zinterWithScores(std::move(callback), keys, weights, type);
+        });
     }
 
     /**
@@ -1219,7 +1233,7 @@ public:
     auto
     zintercard(const std::vector<std::string> &keys, std::optional<long long> limit = std::nullopt) {
         return derived().template make_coro_command<long long>(
-            [this, keys, limit](auto &&callback) { this->zintercard(std::move(callback), keys, limit); });
+            [this, keys = keys, limit](auto &&callback) { this->zintercard(std::move(callback), keys, limit); });
     }
     /**
      * @brief Asynchronous version of zintercard.
@@ -1255,7 +1269,9 @@ public:
     auto
     zmpop(const std::vector<std::string> &keys, const std::string &min_or_max, long long count = 1) {
         return derived().template make_coro_command<std::optional<std::pair<std::string, std::vector<score_member>>>>(
-            [this, keys, min_or_max, count](auto &&callback) { this->zmpop(std::move(callback), keys, min_or_max, count); });
+            [this, keys = keys, min_or_max = min_or_max, count](auto &&callback) {
+                this->zmpop(std::move(callback), keys, min_or_max, count);
+            });
     }
     /**
      * @brief Asynchronous version of zmpop.
@@ -1296,7 +1312,7 @@ public:
     auto
     zmscore(const std::string &key, const std::vector<std::string> &members) {
         return derived().template make_coro_command<std::vector<std::optional<double>>>(
-            [this, key, members](auto &&callback) { this->zmscore(std::move(callback), key, members); });
+            [this, key = key, members = members](auto &&callback) { this->zmscore(std::move(callback), key, members); });
     }
     /**
      * @brief Asynchronous version of zmscore.
@@ -1324,7 +1340,7 @@ public:
     auto
     zrandmember(const std::string &key) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key](auto &&callback) { this->zrandmember(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->zrandmember(std::move(callback), key); });
     }
     /**
      * @brief Asynchronous version of zrandmember.
@@ -1352,7 +1368,7 @@ public:
     auto
     zrandmemberCount(const std::string &key, long long count) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key, count](auto &&callback) { this->zrandmemberCount(std::move(callback), key, count); });
+            [this, key = key, count](auto &&callback) { this->zrandmemberCount(std::move(callback), key, count); });
     }
     /**
      * @brief Get random members with scores from a sorted set (coroutine awaitable)
@@ -1365,7 +1381,7 @@ public:
     auto
     zrandmemberWithScores(const std::string &key, long long count) {
         return derived().template make_coro_command<std::vector<score_member>>(
-            [this, key, count](auto &&callback) { this->zrandmemberWithScores(std::move(callback), key, count); });
+            [this, key = key, count](auto &&callback) { this->zrandmemberWithScores(std::move(callback), key, count); });
     }
 
     /**
@@ -1405,7 +1421,9 @@ public:
     zrangestore(const std::string &dst, const std::string &src, const std::string &min, const std::string &max,
                 const std::vector<std::string> &options = {}) {
         return derived().template make_coro_command<long long>(
-            [this, dst, src, min, max, options](auto &&callback) { this->zrangestore(std::move(callback), dst, src, min, max, options); });
+            [this, dst = dst, src = src, min = min, max = max, options = options](auto &&callback) {
+                this->zrangestore(std::move(callback), dst, src, min, max, options);
+            });
     }
     /**
      * @brief Asynchronous version of zrangestore.
@@ -1442,7 +1460,9 @@ public:
     auto
     bzmpop(const std::vector<std::string> &keys, long long timeout, const std::string &min_or_max, long long count = 1) {
         return derived().template make_coro_command<std::optional<std::pair<std::string, std::vector<score_member>>>>(
-            [this, keys, timeout, min_or_max, count](auto &&callback) { this->bzmpop(std::move(callback), keys, timeout, min_or_max, count); });
+            [this, keys = keys, timeout, min_or_max = min_or_max, count](auto &&callback) {
+                this->bzmpop(std::move(callback), keys, timeout, min_or_max, count);
+            });
     }
     /**
      * @brief Asynchronous version of bzmpop.

@@ -365,7 +365,7 @@ public:
      */
     auto
     watch(const std::string &key) {
-        return derived().template make_coro_command<status>([this, key](auto &&callback) { this->watch(std::move(callback), key); });
+        return derived().template make_coro_command<status>([this, key = key](auto &&callback) { this->watch(std::move(callback), key); });
     }
 
     /**
@@ -400,7 +400,7 @@ public:
      */
     auto
     watch(const std::vector<std::string> &keys) {
-        return derived().template make_coro_command<status>([this, keys](auto &&callback) { this->watch(std::move(callback), keys); });
+        return derived().template make_coro_command<status>([this, keys = keys](auto &&callback) { this->watch(std::move(callback), keys); });
     }
 
     /**

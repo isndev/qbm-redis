@@ -58,7 +58,7 @@ public:
     auto
     pfadd(const std::string &key, Elements &&...elements) {
         return derived().template make_coro_command<bool>(
-            [this, key, ... elements = detail::kept_argument(std::forward<Elements>(elements))](auto &&callback) mutable {
+            [this, key = key, ... elements = detail::kept_argument(std::forward<Elements>(elements))](auto &&callback) mutable {
                 this->pfadd(std::move(callback), key, std::forward<decltype(elements)>(elements)...);
             });
     }
@@ -130,7 +130,7 @@ public:
     auto
     pfmerge(const std::string &destination, Keys &&...keys) {
         return derived().template make_coro_command<status>(
-            [this, destination, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+            [this, destination = destination, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
                 this->pfmerge(std::move(callback), destination, std::forward<decltype(keys)>(keys)...);
             });
     }

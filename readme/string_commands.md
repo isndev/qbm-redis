@@ -198,7 +198,7 @@ auto taken = co_await redis.getdel("one_shot_token");
 if (taken.ok() && taken.result().has_value()) { /* consume token */ }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:797-828; tests/integration/string/string-commands.cpp:547-562 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:798-829; tests/integration/string/string-commands.cpp:547-562 -->
 
 ### `getex`
 
@@ -216,7 +216,7 @@ auto a = co_await redis.getex("k", 5000LL);                       // 5000 SECOND
 auto b = co_await redis.getex("k", std::chrono::milliseconds{10000}); // 10000 ms = 10 s
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:830-898; tests/integration/string/string-commands.cpp:570-628 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:831-899; tests/integration/string/string-commands.cpp:570-628 -->
 
 ---
 
@@ -269,7 +269,7 @@ auto got = co_await redis.setnx("lock:report", "worker-7");
 if (got.ok() && got.result()) { /* lock acquired */ }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:697-727; tests/integration/string/string-commands.cpp:473-487 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:697-728; tests/integration/string/string-commands.cpp:473-487 -->
 
 ---
 
@@ -425,7 +425,7 @@ auto len = co_await redis.setrange("greeting", 6, "Redis");
 // "greeting" is now "Hello Redis"; len.result() == 11
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:729-765; tests/integration/string/string-commands.cpp:502-512 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:730-766; tests/integration/string/string-commands.cpp:502-512 -->
 
 ### `strlen`
 
@@ -439,7 +439,7 @@ auto strlen(const std::string &key);                                   // -> Rep
 auto n = co_await redis.strlen("greeting");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:767-795; tests/integration/string/string-commands.cpp:527-533 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:768-796; tests/integration/string/string-commands.cpp:527-533 -->
 
 ---
 
@@ -460,7 +460,7 @@ auto r = co_await redis.lcs("a", "b");
 // r.result() == "mytext"
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:900-934; tests/integration/string/string-commands.cpp:636-641 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/string_commands.h:901-935; tests/integration/string/string-commands.cpp:636-641 -->
 
 > The `LEN`, `IDX`, `MINMATCHLEN`, and `WITHMATCHLEN` options of `LCS` are **not** exposed by this method — only the
 > plain two-key subsequence form is available. A prior version of this page described those options; they are not in

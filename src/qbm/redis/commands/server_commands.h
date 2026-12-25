@@ -161,7 +161,7 @@ public:
     auto
     client_kill(const std::string &addr = "", long long id = 0, const std::string &type = "", bool skipme = true) {
         return derived().template make_coro_command<long long>(
-            [this, addr, id, type, skipme](auto &&callback) { this->client_kill(std::move(callback), addr, id, type, skipme); });
+            [this, addr = addr, id, type = type, skipme](auto &&callback) { this->client_kill(std::move(callback), addr, id, type, skipme); });
     }
 
     /**
@@ -249,7 +249,8 @@ public:
      */
     auto
     client_setname(const std::string &name) {
-        return derived().template make_coro_command<status>([this, name](auto &&callback) { this->client_setname(std::move(callback), name); });
+        return derived().template make_coro_command<status>(
+            [this, name = name](auto &&callback) { this->client_setname(std::move(callback), name); });
     }
 
     /**
@@ -273,7 +274,7 @@ public:
     auto
     client_pause(long long timeout, const std::string &mode = "ALL") {
         return derived().template make_coro_command<status>(
-            [this, timeout, mode](auto &&callback) { this->client_pause(std::move(callback), timeout, mode); });
+            [this, timeout, mode = mode](auto &&callback) { this->client_pause(std::move(callback), timeout, mode); });
     }
 
     /**
@@ -361,7 +362,7 @@ public:
     auto
     config_get(const std::string &parameter) {
         return derived().template make_coro_command<std::vector<std::pair<std::string, std::string>>>(
-            [this, parameter](auto &&callback) { this->config_get(std::move(callback), parameter); });
+            [this, parameter = parameter](auto &&callback) { this->config_get(std::move(callback), parameter); });
     }
 
     /**
@@ -403,7 +404,7 @@ public:
     auto
     config_set(const std::string &parameter, const std::string &value) {
         return derived().template make_coro_command<status>(
-            [this, parameter, value](auto &&callback) { this->config_set(std::move(callback), parameter, value); });
+            [this, parameter = parameter, value = value](auto &&callback) { this->config_set(std::move(callback), parameter, value); });
     }
 
     /**
@@ -480,7 +481,7 @@ public:
     auto
     command_info(const std::vector<std::string> &command_names = {}) {
         return derived().template make_coro_command<qb::json>(
-            [this, command_names](auto &&callback) { this->command_info(std::move(callback), command_names); });
+            [this, command_names = command_names](auto &&callback) { this->command_info(std::move(callback), command_names); });
     }
 
     /**
@@ -540,7 +541,7 @@ public:
     auto
     command_getkeys(const std::string &command, const std::vector<std::string> &args) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, command, args](auto &&callback) { this->command_getkeys(std::move(callback), command, args); });
+            [this, command = command, args = args](auto &&callback) { this->command_getkeys(std::move(callback), command, args); });
     }
 
     /**
@@ -581,7 +582,7 @@ public:
     auto
     command(const std::vector<std::string> &command_names) {
         return derived().template make_coro_command<qb::json>(
-            [this, command_names](auto &&callback) { this->command(std::move(callback), command_names); });
+            [this, command_names = command_names](auto &&callback) { this->command(std::move(callback), command_names); });
     }
 
     /**
@@ -657,7 +658,7 @@ public:
     auto
     debug_object(const std::string &key) {
         return derived().template make_coro_command<std::string>(
-            [this, key](auto &&callback) { this->debug_object(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->debug_object(std::move(callback), key); });
     }
 
     /**
@@ -818,7 +819,7 @@ public:
     auto
     memory_usage(const std::string &key, long long samples = 0) {
         return derived().template make_coro_command<long long>(
-            [this, key, samples](auto &&callback) { this->memory_usage(std::move(callback), key, samples); });
+            [this, key = key, samples](auto &&callback) { this->memory_usage(std::move(callback), key, samples); });
     }
 
     /**
@@ -893,7 +894,7 @@ public:
     auto
     shutdown(const std::string &save_option = "") {
         return derived().template make_coro_command<status>(
-            [this, save_option](auto &&callback) { this->shutdown(std::move(callback), save_option); });
+            [this, save_option = save_option](auto &&callback) { this->shutdown(std::move(callback), save_option); });
     }
 
     /**
@@ -927,7 +928,7 @@ public:
     auto
     slaveof(const std::string &host, long long port) {
         return derived().template make_coro_command<status>(
-            [this, host, port](auto &&callback) { this->slaveof(std::move(callback), host, port); });
+            [this, host = host, port](auto &&callback) { this->slaveof(std::move(callback), host, port); });
     }
 
     /**
@@ -1026,7 +1027,7 @@ public:
     auto
     psync(const std::string &replication_id, long long offset) {
         return derived().template make_coro_command<status>(
-            [this, replication_id, offset](auto &&callback) { this->psync(std::move(callback), replication_id, offset); });
+            [this, replication_id = replication_id, offset](auto &&callback) { this->psync(std::move(callback), replication_id, offset); });
     }
 
     /**
@@ -1263,7 +1264,8 @@ public:
      */
     auto
     info(const std::string &section = "") {
-        return derived().template make_coro_command<qb::json>([this, section](auto &&callback) { this->info(std::move(callback), section); });
+        return derived().template make_coro_command<qb::json>(
+            [this, section = section](auto &&callback) { this->info(std::move(callback), section); });
     }
 
     /**
@@ -1402,7 +1404,7 @@ public:
     auto
     latency_history(const std::string &event) {
         return derived().template make_coro_command<qb::json>(
-            [this, event](auto &&callback) { this->latency_history(std::move(callback), event); });
+            [this, event = event](auto &&callback) { this->latency_history(std::move(callback), event); });
     }
 
     /**
@@ -1429,7 +1431,7 @@ public:
     auto
     latency_reset(const std::string &event_name = "") {
         return derived().template make_coro_command<long long>(
-            [this, event_name](auto &&callback) { this->latency_reset(std::move(callback), event_name); });
+            [this, event_name = event_name](auto &&callback) { this->latency_reset(std::move(callback), event_name); });
     }
 
     /**
@@ -1546,7 +1548,7 @@ public:
     auto
     command_docs(const std::vector<std::string> &command_names = {}) {
         return derived().template make_coro_command<qb::json>(
-            [this, command_names](auto &&callback) { this->command_docs(std::move(callback), command_names); });
+            [this, command_names = command_names](auto &&callback) { this->command_docs(std::move(callback), command_names); });
     }
     /**
      * @brief Asynchronous version of command_docs
@@ -1568,8 +1570,9 @@ public:
      */
     auto
     command_getkeysandflags(const std::string &command_name, const std::vector<std::string> &args) {
-        return derived().template make_coro_command<qb::json>(
-            [this, command_name, args](auto &&callback) { this->command_getkeysandflags(std::move(callback), command_name, args); });
+        return derived().template make_coro_command<qb::json>([this, command_name = command_name, args = args](auto &&callback) {
+            this->command_getkeysandflags(std::move(callback), command_name, args);
+        });
     }
     /**
      * @brief Asynchronous version of command_getkeysandflags
@@ -1591,7 +1594,7 @@ public:
     auto
     command_list(const std::vector<std::string> &filter = {}) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, filter](auto &&callback) { this->command_list(std::move(callback), filter); });
+            [this, filter = filter](auto &&callback) { this->command_list(std::move(callback), filter); });
     }
     /**
      * @brief Asynchronous version of command_list
@@ -1612,7 +1615,8 @@ public:
      */
     auto
     failover(const std::vector<std::string> &options = {}) {
-        return derived().template make_coro_command<status>([this, options](auto &&callback) { this->failover(std::move(callback), options); });
+        return derived().template make_coro_command<status>(
+            [this, options = options](auto &&callback) { this->failover(std::move(callback), options); });
     }
     /**
      * @brief Asynchronous version of failover
@@ -1654,7 +1658,7 @@ public:
     auto
     latency_graph(const std::string &event) {
         return derived().template make_coro_command<std::string>(
-            [this, event](auto &&callback) { this->latency_graph(std::move(callback), event); });
+            [this, event = event](auto &&callback) { this->latency_graph(std::move(callback), event); });
     }
     /**
      * @brief Asynchronous version of latency_graph
@@ -1676,7 +1680,7 @@ public:
     auto
     latency_histogram(const std::vector<std::string> &commands = {}) {
         return derived().template make_coro_command<qb::json>(
-            [this, commands](auto &&callback) { this->latency_histogram(std::move(callback), commands); });
+            [this, commands = commands](auto &&callback) { this->latency_histogram(std::move(callback), commands); });
     }
     /**
      * @brief Asynchronous version of latency_histogram
@@ -1801,7 +1805,8 @@ public:
      */
     auto
     client_reply(const std::string &mode) {
-        return derived().template make_coro_command<status>([this, mode](auto &&callback) { this->client_reply(std::move(callback), mode); });
+        return derived().template make_coro_command<status>(
+            [this, mode = mode](auto &&callback) { this->client_reply(std::move(callback), mode); });
     }
     /**
      * @brief Asynchronous version of client_reply
@@ -1842,7 +1847,7 @@ public:
     auto
     client_setinfo(const std::string &attr, const std::string &value) {
         return derived().template make_coro_command<status>(
-            [this, attr, value](auto &&callback) { this->client_setinfo(std::move(callback), attr, value); });
+            [this, attr = attr, value = value](auto &&callback) { this->client_setinfo(std::move(callback), attr, value); });
     }
     /**
      * @brief Asynchronous version of client_setinfo

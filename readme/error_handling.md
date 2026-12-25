@@ -265,7 +265,7 @@ The protocol's `onMessage(std::size_t)` runs under the libev C callback and is d
    callback may legitimately re-issue a command and that nested call could throw (`redis.h:3025-3056`).
 4. The consumer's protocol-error fallback also catches and logs both exception kinds when completing
    its failed head callback. It then reports the original protocol error; later queued replies remain
-   deliverable. This logging is compiled out when logging support is disabled (`redis.h:4456-4500`).
+   deliverable. This logging is compiled out when logging support is disabled (`redis.h:4459-4503`).
 
 The contract for *your* callbacks: a throw will not crash the process, but it will cause that reply to be dropped with
 only a log line. Handle your own errors inside the callback; do not rely on the backstop as control flow.

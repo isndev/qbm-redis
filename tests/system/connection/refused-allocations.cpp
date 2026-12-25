@@ -76,7 +76,13 @@ inline thread_local bool refused  = false;
 } // namespace refused_allocations_test
 
 bool
-qb::test::global_allocation::admit(std::size_t) noexcept {
+qb::test::global_allocation::admit([[maybe_unused]] std::size_t bytes) noexcept {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    // MSVC's debug library asks for a proxy in moves that are noexcept: granted, and any other request of its size with
+    // it -- in that library's build alone; every other build refuses each request, that host's release one included.
+    if (bytes == sizeof(std::_Container_proxy))
+        return true;
+#endif
     using namespace refused_allocations_test;
     if (!counting || refused || spare-- > 0)
         return true;
@@ -255,6 +261,16 @@ struct Echo {
         bool                     open = true, in_multi = false, off = false;
         std::vector<std::string> queued;
         std::set<std::string>    channels;
+
+        /// Ended with a reset: the cases open some thousands of links, and each one ended in order keeps its port a minute
+        /// or two -- a host whose ports are all kept refuses the next connection, of this program and of any other.
+        ~Link() {
+            struct linger hard{};
+            hard.l_onoff  = 1;
+            hard.l_linger = 0;
+            (void) sock.set_optval(SOL_SOCKET, SO_LINGER, hard);
+            sock.close(QB_SD_NONE);
+        }
     };
 
     qb::io::tcp::listener              listener;
@@ -419,6 +435,8 @@ private:
         }
         if (verb == "BLPOP")
             return "*2\r\n" + bulk(command[1]) + bulk("popped");
+        if (verb == "DEL")
+            return ":" + std::to_string(command.size() - 1) + "\r\n";
         if (verb == "UNSUBSCRIBE" && command.size() == 1) { // of everything: one confirmation each, or one that names none
             std::string replies;
             while (!link.channels.empty()) {
@@ -664,6 +682,13 @@ asks() {
             "Reset", [](Client &c, auto f) { c.reset(std::move(f)); }, any, true),
         awaited(
             "AwaitedGet", [](Client &c) { return c.get("key"); }, key),
+        awaited(
+            "AwaitedSetOfALongValue", [](Client &c) { return c.set("key", large); }, any),
+        awaited(
+            "AwaitedSetOfALongName", [](Client &c) { return c.set(large, "value"); }, any),
+        awaited(
+            "AwaitedDelOfTwoNames", [](Client &c) { return c.del(std::vector<std::string>{"key", large}); },
+            [](auto const &v) { return v == 2; }),
         awaited(
             "AwaitedExec", [](Client &c) { return c.exec<std::string>(); }, [](auto const &v) { return v.empty(); }, true),
         called(

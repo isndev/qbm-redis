@@ -226,7 +226,7 @@ auto r2 = co_await redis.module_load(
 // Coroutine — module_commands.h:120
 auto module_unload(const std::string &name);       // -> redis_awaiter yielding Reply<status>
 
-// Callback — module_commands.h:134
+// Callback — module_commands.h:135
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 module_unload(Func &&func, const std::string &name);
@@ -254,15 +254,15 @@ if (r.ok() && r.result().ok())
     qb::io::cout() << "ReJSON unloaded" << std::endl;
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:119-122 (derived) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:119-123 (derived) -->
 
 ### `module_help` — fetch help text
 
 ```cpp
-// Coroutine — module_commands.h:147
+// Coroutine — module_commands.h:148
 auto module_help();                                // -> redis_awaiter yielding Reply<std::vector<std::string>>
 
-// Callback — module_commands.h:161
+// Callback — module_commands.h:162
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::string>> &&>, Derived &>
 module_help(Func &&func);

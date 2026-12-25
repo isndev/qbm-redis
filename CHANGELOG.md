@@ -311,13 +311,17 @@ All notable changes to the qbm-redis module are documented here. The format is b
   command given the reply of another. 3.3.0 reads the same (not run there). A call that throws now leaves nothing of its
   command, whose callback is not called: a command, awaited or not, sent or held until the client is ready, a
   subscription, a `monitor()`, a batch. `qbm-redis-test-system-refused-allocations` refuses each allocation in turn, here
-  and in the four entries below.
+  and in the five entries below.
 - **A `multi()`, an `exec()`, a `discard()` or a `reset()` that never left leaves the transaction as it was (Huly
   QB-1284).** Refused within the call, by an exception or by its callback -- its memory refused, a `MONITOR` that owns the
   connection --, it was recorded as sent all the same: `is_in_multi()` said `false` of a transaction the server still had
   open, in 3.3.0 too, and what followed was not known to be queued in it. The callback told within the call already reads
   the transaction as it is, and may close it, open another or destroy the client.
   `qbm-redis-test-system-transaction-replies` holds it too.
+- **An awaited command whose argument there is no memory to copy throws (Huly QB-1284).** A command keeps its arguments --
+  a key, a value, a list -- until it is awaited. Built by cl as C++20, that copy was made where no exception may leave:
+  refused, the program ended, in 3.3.0 too. The call throws `std::bad_alloc` and nothing was sent, as with every other
+  compiler. And a command that is moved moves what it keeps, where it copied it again.
 - **A reply there is no memory for ends the connection, not the program (Huly QB-1284).** Reading what arrived asked for
   memory in functions that throw nothing: refused, `std::terminate`, in 3.3.0 too. The link ends as on a frame that is not
   valid, and each command in flight is told `disconnected`. So does a command timeout whose watcher there is no memory for:

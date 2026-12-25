@@ -271,7 +271,7 @@ redis.await();   // drains all three on the current loop
 
 See [readme/pipeline_and_await.md](./readme/pipeline_and_await.md). `RedisPipeline::flush()` is unrelated to the
 `FLUSHDB`/`FLUSHALL` commands.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3432-3457 (command, by name or resolved), qbm/redis/src/qbm/redis/redis.h:3221-3243 (submit_: serialized, then the handler queued -- before any byte leaves), qbm/redis/src/qbm/redis/redis.h:3507-3516 (coroutine command), qbm/redis/src/qbm/redis/redis.h:3843-3847 (RedisPipeline::flush calls await, not FLUSHDB), tests/integration/connection/pipeline.cpp:454 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3432-3457 (command, by name or resolved), qbm/redis/src/qbm/redis/redis.h:3221-3243 (submit_: serialized, then the handler queued -- before any byte leaves), qbm/redis/src/qbm/redis/redis.h:3507-3516 (coroutine command), qbm/redis/src/qbm/redis/redis.h:3846-3850 (RedisPipeline::flush calls await, not FLUSHDB), tests/integration/connection/pipeline.cpp:454 -->
 
 ---
 
@@ -335,7 +335,7 @@ qb::io::async::task<void> chat() {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3869-3872 (consumer base), qbm/redis/src/qbm/redis/redis.h:4742-4753 (cb_consumer constructor), subscription_commands.h:63/207, publish_commands.h:58 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3872-3875 (consumer base), qbm/redis/src/qbm/redis/redis.h:4745-4756 (cb_consumer constructor), subscription_commands.h:63/210, publish_commands.h:58 -->
 
 Prefer to receive sequentially? Use `co_consumer` and `co_await receive()`, which yields `std::nullopt` once the
 consumer is down (`down_reason()` says why) and, across a reconnection, one gap marker (`msg->is_gap()`) where the stream
@@ -358,7 +358,7 @@ qb::io::async::task<void> notifications() {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4964-4966 (RedisCoroConsumer::receive), qbm/redis/src/qbm/redis/redis.h:4888-4890 (going down closes the channel), qbm/redis/src/qbm/redis/redis.h:4900-4908 (the next lifecycle's queue) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4967-4969 (RedisCoroConsumer::receive), qbm/redis/src/qbm/redis/redis.h:4891-4893 (going down closes the channel), qbm/redis/src/qbm/redis/redis.h:4903-4911 (the next lifecycle's queue) -->
 
 ---
 
@@ -481,7 +481,7 @@ Two build-time conditions are worth knowing:
   TCP-only — the `#ifdef QB_HAS_SSL` block in `redis.h` is excluded, and CMake prints an informational message rather
   than failing.
 
-<!-- src: qbm/redis/CMakeLists.txt:50-53 (the NOT QB_FOUND early return), :56-58 (the TCP-only status message), qbm/redis/src/qbm/redis/redis.h:5805-5816 (the #ifdef QB_HAS_SSL ssl:: alias block) -->
+<!-- src: qbm/redis/CMakeLists.txt:50-53 (the NOT QB_FOUND early return), :56-58 (the TCP-only status message), qbm/redis/src/qbm/redis/redis.h:5808-5819 (the #ifdef QB_HAS_SSL ssl:: alias block) -->
 
 A module **cannot be configured standalone**: it calls `qb_register_module()` and `qb_add_test()`, development-time
 helpers an installed qb does not ship. The repository's own CI configures `.github/ci/superbuild/CMakeLists.txt`, a
@@ -555,7 +555,7 @@ arguments keep native units by design** and are exposed through `std::chrono`-un
 The consumers carry the connection and subscription commands (`connect`, `hello`, `subscribe`, `psubscribe`,
 `unsubscribe`), but not the data or `publish` commands — publish from a `tcp::client`. The full `tcp::client` does not
 subscribe; that surface belongs to the consumers.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:5788-5817 (aliases), qbm/redis/src/qbm/redis/redis.h:3869-3872 (consumer mixins), qbm/redis/src/qbm/redis/redis.h:2441-2461 (client mixins) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:5791-5820 (aliases), qbm/redis/src/qbm/redis/redis.h:3872-3875 (consumer mixins), qbm/redis/src/qbm/redis/redis.h:2441-2461 (client mixins) -->
 
 ---
 

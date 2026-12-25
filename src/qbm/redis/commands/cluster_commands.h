@@ -137,7 +137,7 @@ public:
     auto
     cluster_meet(const std::string &ip, int port) {
         return derived().template make_coro_command<status>(
-            [this, ip, port](auto &&callback) { this->cluster_meet(std::move(callback), ip, port); });
+            [this, ip = ip, port](auto &&callback) { this->cluster_meet(std::move(callback), ip, port); });
     }
 
     /**
@@ -167,7 +167,7 @@ public:
     auto
     cluster_forget(const std::string &node_id) {
         return derived().template make_coro_command<status>(
-            [this, node_id](auto &&callback) { this->cluster_forget(std::move(callback), node_id); });
+            [this, node_id = node_id](auto &&callback) { this->cluster_forget(std::move(callback), node_id); });
     }
 
     /**
@@ -196,7 +196,8 @@ public:
      */
     auto
     cluster_reset(const std::string &mode = "SOFT") {
-        return derived().template make_coro_command<status>([this, mode](auto &&callback) { this->cluster_reset(std::move(callback), mode); });
+        return derived().template make_coro_command<status>(
+            [this, mode = mode](auto &&callback) { this->cluster_reset(std::move(callback), mode); });
     }
 
     /**
@@ -226,7 +227,7 @@ public:
     auto
     cluster_failover(const std::string &option = "") {
         return derived().template make_coro_command<status>(
-            [this, option](auto &&callback) { this->cluster_failover(std::move(callback), option); });
+            [this, option = option](auto &&callback) { this->cluster_failover(std::move(callback), option); });
     }
 
     /**
@@ -258,7 +259,7 @@ public:
     auto
     cluster_replicate(const std::string &node_id) {
         return derived().template make_coro_command<status>(
-            [this, node_id](auto &&callback) { this->cluster_replicate(std::move(callback), node_id); });
+            [this, node_id = node_id](auto &&callback) { this->cluster_replicate(std::move(callback), node_id); });
     }
 
     /**
@@ -394,7 +395,7 @@ public:
     auto
     cluster_keyslot(const std::string &key) {
         return derived().template make_coro_command<long long>(
-            [this, key](auto &&callback) { this->cluster_keyslot(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->cluster_keyslot(std::move(callback), key); });
     }
 
     /**
@@ -596,7 +597,7 @@ public:
     auto
     cluster_addslotsrange(const std::vector<std::pair<int, int>> &ranges) {
         return derived().template make_coro_command<status>(
-            [this, ranges](auto &&callback) { this->cluster_addslotsrange(std::move(callback), ranges); });
+            [this, ranges = ranges](auto &&callback) { this->cluster_addslotsrange(std::move(callback), ranges); });
     }
 
     /**
@@ -629,7 +630,7 @@ public:
     auto
     cluster_count_failure_reports(const std::string &node_id) {
         return derived().template make_coro_command<long long>(
-            [this, node_id](auto &&callback) { this->cluster_count_failure_reports(std::move(callback), node_id); });
+            [this, node_id = node_id](auto &&callback) { this->cluster_count_failure_reports(std::move(callback), node_id); });
     }
 
     /**
@@ -694,7 +695,7 @@ public:
     auto
     cluster_delslotsrange(const std::vector<std::pair<int, int>> &ranges) {
         return derived().template make_coro_command<status>(
-            [this, ranges](auto &&callback) { this->cluster_delslotsrange(std::move(callback), ranges); });
+            [this, ranges = ranges](auto &&callback) { this->cluster_delslotsrange(std::move(callback), ranges); });
     }
 
     /**
@@ -802,7 +803,7 @@ public:
     auto
     cluster_replicas(const std::string &node_id) {
         return derived().template make_coro_command<qb::json>(
-            [this, node_id](auto &&callback) { this->cluster_replicas(std::move(callback), node_id); });
+            [this, node_id = node_id](auto &&callback) { this->cluster_replicas(std::move(callback), node_id); });
     }
 
     /**
@@ -831,8 +832,9 @@ public:
      */
     auto
     cluster_setslot(int slot, const std::string &subcommand, const std::string &node_id = "") {
-        return derived().template make_coro_command<status>(
-            [this, slot, subcommand, node_id](auto &&callback) { this->cluster_setslot(std::move(callback), slot, subcommand, node_id); });
+        return derived().template make_coro_command<status>([this, slot, subcommand = subcommand, node_id = node_id](auto &&callback) {
+            this->cluster_setslot(std::move(callback), slot, subcommand, node_id);
+        });
     }
 
     /**
@@ -890,7 +892,7 @@ public:
     auto
     cluster_slaves(const std::string &node_id) {
         return derived().template make_coro_command<qb::json>(
-            [this, node_id](auto &&callback) { this->cluster_slaves(std::move(callback), node_id); });
+            [this, node_id = node_id](auto &&callback) { this->cluster_slaves(std::move(callback), node_id); });
     }
 
     /**

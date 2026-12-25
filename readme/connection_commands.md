@@ -151,7 +151,7 @@ template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 auth(Func &&func, const std::string &password);
 
-// ACL user + password (Redis 6+) — connection_commands.h:108 / :125
+// ACL user + password (Redis 6+) — connection_commands.h:109 / :125
 auto auth(const std::string &user, const std::string &password);   // -> Reply<status>
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
@@ -180,10 +180,10 @@ if (!a)
 ### `echo` — round-trip check
 
 ```cpp
-// Coroutine — connection_commands.h:137
+// Coroutine — connection_commands.h:138
 auto echo(const std::string &message);             // -> Reply<std::string>
 
-// Callback — connection_commands.h:153
+// Callback — connection_commands.h:154
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::string> &&>, Derived &>
 echo(Func &&func, const std::string &message);
@@ -202,13 +202,13 @@ if (r.ok())
 ### `ping` — liveness probe
 
 ```cpp
-// No payload — connection_commands.h:164 / :178
+// No payload — connection_commands.h:165 / :178
 auto ping();                                       // -> Reply<std::string> ("PONG")
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::string> &&>, Derived &>
 ping(Func &&func);
 
-// Custom payload — connection_commands.h:190 / :206
+// Custom payload — connection_commands.h:191 / :206
 auto ping(const std::string &message);             // -> Reply<std::string> (echoes message)
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::string> &&>, Derived &>
@@ -236,15 +236,15 @@ redis.ping([](qb::redis::Reply<std::string> &&reply) {
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:176-180 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:177-181 -->
 
 ### `quit` — close the connection
 
 ```cpp
-// Coroutine — connection_commands.h:217
+// Coroutine — connection_commands.h:218
 auto quit();                                       // -> Reply<status>
 
-// Callback — connection_commands.h:231
+// Callback — connection_commands.h:232
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 quit(Func &&func);
@@ -259,15 +259,15 @@ auto r = co_await redis.quit();
 // r.ok() && r.result().ok(); the server closes the link afterward.
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:216-233 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:217-234 -->
 
 ### `select` — switch logical database
 
 ```cpp
-// Coroutine — connection_commands.h:243
+// Coroutine — connection_commands.h:244
 auto select(long long index);                      // -> Reply<status>
 
-// Callback — connection_commands.h:258
+// Callback — connection_commands.h:259
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 select(Func &&func, long long index);
@@ -287,10 +287,10 @@ assert(r.ok() && r.result().ok());
 ### `swapdb` — swap two databases
 
 ```cpp
-// Coroutine — connection_commands.h:271
+// Coroutine — connection_commands.h:272
 auto swapdb(long long index1, long long index2);   // -> Reply<status>
 
-// Callback — connection_commands.h:288
+// Callback — connection_commands.h:289
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 swapdb(Func &&func, long long index1, long long index2);
@@ -309,10 +309,10 @@ assert(r.ok() && r.result().ok());
 ### `reset` — reset connection state
 
 ```cpp
-// Coroutine — connection_commands.h:303
+// Coroutine — connection_commands.h:304
 auto reset();                                      // -> Reply<status>
 
-// Callback — connection_commands.h:317
+// Callback — connection_commands.h:318
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 reset(Func &&func);
@@ -339,7 +339,7 @@ instead of guessing how many confirmations the server will send. Await `reset()`
 After success, an unsubscribe-all from the empty state resolves on Redis's single empty-state confirmation; re-authenticate
 if the server requires it, and call `hello(3)` again to regain RESP3. The connection itself remains open. The live
 RESP2/RESP3 tests cover channels, patterns, a pipelined command after the barrier and a command rejected during it.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4091-4137,4191-4204; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4094-4140,4194-4207; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
 
 
 
@@ -396,7 +396,7 @@ redis.connect([&redis](bool connected) {
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:176-180 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:177-181 -->
 
 ---
 

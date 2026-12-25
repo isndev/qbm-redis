@@ -81,7 +81,7 @@ resolves qb itself. Do not hand-add the include directory; the `redis/` headers 
 ## TLS and time
 
 - **TLS** — there is no redis-specific SSL option. Transport security follows the framework-wide `QB_HAS_SSL` (derived
-  from OpenSSL detection). With SSL on, the `qb::redis::tcp::ssl::client` alias exists (`redis.h:5805-5811`); with it
+  from OpenSSL detection). With SSL on, the `qb::redis::tcp::ssl::client` alias exists (`redis.h:5808-5814`); with it
   off, the build emits a status note and only cleartext TCP is available. For `rediss://`, certificate and hostname
   verification is on by default; `set_verify_peer(false)` disables it and must be set before `connect()`.
 - **Time — framework side.** Connect and command timeouts and the `RetryPolicy` delays are `qb::duration`. Defaults:
@@ -105,9 +105,9 @@ resolves qb itself. Do not hand-add the include directory; the `redis/` headers 
   So `expire(key, 60s)` sets 60 seconds, while `expireat` needs an absolute time point, not `60s`.
   `restore(key, dump, 60000)` uses a raw integer in milliseconds. Reply TTL values (`ttl`, `pttl`, `expiretime`,
   `pexpiretime`) are plain integers —
-  the unit lives in the method name, not a wrapped type (`key_commands.h:665,467,823,844`). Stream blocking and
+  the unit lives in the method name, not a wrapped type (`key_commands.h:665,467,823,845`). Stream blocking and
   idle-time arguments (`XREAD`/`XREADGROUP` `block`, `XCLAIM`/`XAUTOCLAIM` `min_idle_time`) are raw `long long`
-  milliseconds with no chrono overload (`stream_commands.h:439,526,814,902`). Blocking-list timeouts (`BLPOP`,
+  milliseconds with no chrono overload (`stream_commands.h:443,530,822,910`). Blocking-list timeouts (`BLPOP`,
   `BLMOVE`, ...) are seconds.
 
 ## API at a glance
@@ -125,7 +125,7 @@ resolves qb itself. Do not hand-add the include directory; the `redis/` headers 
   command errors are reported as `ok() == false`; they are not thrown.
 - **Pipeline.** Issue several callback-form commands without awaiting between them; each enqueues one handler and
   replies return in FIFO order. Drain with the client's `await()` (`redis.h:3606-3610`) or the pipeline wrapper's
-  `flush()`, which calls `await()` (`redis.h:3843-3847`). The wrapper's `pending_reply_count()` reports the queue depth (`redis.h:3829-3833`).
+  `flush()`, which calls `await()` (`redis.h:3846-3850`). The wrapper's `pending_reply_count()` reports the queue depth (`redis.h:3832-3836`).
 - **Generic escape hatch.** For a command without a typed wrapper, call `command<T>` with the verb and arguments:
 
   ```cpp
@@ -192,7 +192,7 @@ renames to avoid C++ standard-library and keyword collisions: `COPY` → `copyKe
 
 - **Auto-reconnect does not replay work.** On disconnect, all pending replies fail and predicted subscription state is
   cleared. After a reconnect you must re-issue any in-flight commands yourself; the configured handshake and a consumer's
-  confirmed subscriptions are what is replayed (`redis.h:2999-3056,4575-4576,4594-4610`).
+  confirmed subscriptions are what is replayed (`redis.h:2999-3056,4578-4579,4597-4613`).
 - **`set_command_timeout` drops the connection.** It is a health watchdog, not a per-command deadline: because FIFO
   pipelining cannot fail one mid-queue command without desyncing later replies, tripping the deadline disconnects and
   fails every pending command (`redis.h:2881-2898,2815-2866`).
@@ -213,10 +213,10 @@ renames to avoid C++ standard-library and keyword collisions: `COPY` → `copyKe
   left the callback unfired and parked the coroutine form forever; they now behave like the rest.
 - **Multi-stream `xread` / `xreadgroup` throw synchronously.** They throw `std::invalid_argument` from the callback body
   when `keys` is empty or `keys.size() != ids.size()` — catch it; it is not delivered as a `Reply` error (
-  `stream_commands.h:527-528,440-441`).
+  `stream_commands.h:531-532,444-445`).
 - **`GETEX` unit asymmetry.** The integer overload uses `EX` (seconds) while the `std::chrono::milliseconds` overload
   uses `PX` (milliseconds) — unlike `SET`, whose integer and chrono overloads both use milliseconds (
-  `string_commands.h:587,881,897`).
+  `string_commands.h:587,882,898`).
 
 ## Examples as specification
 

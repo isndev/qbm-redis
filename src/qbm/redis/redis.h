@@ -3508,7 +3508,7 @@ public:
     auto
     command(std::string const &name, Args &&...args) {
         return make_coro_command<Ret>(
-            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+            [this, name = name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
                 std::apply(
                     [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
                     std::move(args_tuple));
@@ -3761,6 +3761,9 @@ public:
         return RedirectingClient<Redis<QB_IO_>>{*this, std::move(alive), std::move(resolve), std::move(policy)};
     }
 
+    /// What a command keeps of a reference until it is awaited, its closure captures as `[key = key]`: its own copy, which
+    /// moves with it. By its name alone, `[key]`, that copy is const, and each move copies it again; and a cl of C++20 gives
+    /// such a closure a constructor no exception leaves: a copy refused its memory ended the process (Huly QB-1284).
     template <typename T, typename Func>
     [[nodiscard]] auto
     make_coro_command(Func &&operation) {
@@ -5046,7 +5049,7 @@ public:
     auto
     command(std::string const &name, Args &&...args) {
         return make_redis_awaiter<Ret>(
-            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+            [this, name = name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
                 std::apply([this, &callback,
                             &name](auto &&...a) { this->template command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
                            std::move(args_tuple));
@@ -5479,7 +5482,7 @@ public:
     auto
     command(std::string const &name, Args &&...args) {
         return make_coro_command<Ret>(
-            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+            [this, name = name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
                 std::apply(
                     [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
                     std::move(args_tuple));
@@ -5763,7 +5766,7 @@ public:
     auto
     command(std::string const &name, Args &&...args) {
         return make_coro_command<Ret>(
-            [this, name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+            [this, name = name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
                 std::apply(
                     [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
                     std::move(args_tuple));

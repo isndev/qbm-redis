@@ -64,7 +64,7 @@ than assuming either family.
 | `spop(key, count)`, `srandmember(key, count)`                                     | `std::vector<std::string>`                                           |
 | `sscan` (cursor form)                                                             | `qb::redis::scan<Out>`, `Out` defaults to `std::vector<std::string>` |
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:143, 179, 215, 249, 285, 319, 359, 394, 433, 470, 506, 542, 577, 613, 649, 687, 728, 799, 836; qbm/redis/src/qbm/redis/types.h:622 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:143, 179, 215, 249, 285, 319, 359, 394, 433, 470, 506, 543, 578, 614, 650, 688, 729, 801, 838; qbm/redis/src/qbm/redis/types.h:622 -->
 
 > **`smembers` yields a set, not a vector.** The reply payload is `qb::unordered_set<std::string>` (
 `set_commands.h:485`), iterable but unordered with no index access. The `sdiff` / `sinter` / `sunion` family return
@@ -153,7 +153,7 @@ auto removed = co_await redis.srem("tags:42", "red", "blue");
 if (removed.ok()) std::cout << removed.result() << " removed\n";
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:685-687,705-707 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:686-688,706-708 -->
 
 ### `SISMEMBER key member` — `sismember`
 
@@ -232,7 +232,7 @@ auto moved = co_await redis.smove("inbox", "archive", "msg:7");
 if (moved.ok() && moved.result()) { /* relocated */ }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:505-506,522-524 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:505-506,523-525 -->
 
 ### `SPOP key` / `SPOP key count` — `spop`
 
@@ -250,8 +250,8 @@ Derived &spop(Func &&func, const std::string &key, long long count);            
 
 Both callback overloads reject bad arguments before anything is sent, and they say different things. The no-count
 `spop(func, key)` rejects only an empty `key`, through `fail_client` with `"SPOP requires a non-empty key"`
-(`set_commands.h:561-563`). The count form `spop(func, key, count)` rejects an empty `key` **or** a `count < 1`, with
-`"SPOP requires a non-empty key and a count >= 1"` (`set_commands.h:597-599`). Either way your handler *does* run — with
+(`set_commands.h:562-564`). The count form `spop(func, key, count)` rejects an empty `key` **or** a `count < 1`, with
+`"SPOP requires a non-empty key and a count >= 1"` (`set_commands.h:598-600`). Either way your handler *does* run — with
 `ok() == false` — and the awaiter resumes rather than parking. See [Pitfalls](#pitfalls).
 
 ```cpp
@@ -263,7 +263,7 @@ auto hand = co_await redis.spop("deck", 2);
 if (hand.ok()) std::cout << hand.result().size() << " cards\n";  // up to 2
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:541-542,556-558,576-577,592-594; qbm/redis/tests/integration/set/set-commands.cpp:151-183 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:542-543,557-559,577-578,593-595; qbm/redis/tests/integration/set/set-commands.cpp:151-183 -->
 
 ### `SRANDMEMBER key` / `SRANDMEMBER key count` — `srandmember`
 
@@ -289,7 +289,7 @@ auto sample = co_await redis.srandmember("deck", 3);
 if (sample.ok()) { /* sample.result() — up to 3, set unchanged */ }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:612-613,627-629,648-649,664-666; qbm/redis/tests/integration/set/set-commands.cpp:202-234 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:613-614,628-630,649-650,665-667; qbm/redis/tests/integration/set/set-commands.cpp:202-234 -->
 
 ### `SDIFF key [key ...]` — `sdiff`
 
@@ -397,7 +397,7 @@ auto all = co_await redis.sunion({"a", "b"});
 if (all.ok()) { /* all.result() */ }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:798-799,813-815 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:800-801,815-817 -->
 
 ### `SUNIONSTORE destination key [key ...]` — `sunionstore`
 
@@ -410,7 +410,7 @@ Derived &sunionstore(Func &&func, const std::string &destination,
                      const std::vector<std::string> &keys);                    // callback
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:835-836,851-853 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:837-838,853-855 -->
 
 ### `SSCAN key cursor [MATCH pattern] [COUNT count]` — `sscan`
 
@@ -438,7 +438,7 @@ do {
 } while (cursor != 0);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:727-728,745-747; qbm/redis/tests/integration/set/set-commands.cpp:384-388 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:728-729,747-749; qbm/redis/tests/integration/set/set-commands.cpp:384-388 -->
 
 ### `SSCAN` (auto-iterating, callback-only) — `sscan(func, key, pattern)`
 
@@ -462,7 +462,7 @@ redis.sscan([](qb::redis::Reply<qb::redis::scan<>> &&all) {
 }, "tags:42", "tag:*");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:771-773; qbm/redis/src/qbm/redis/commands/set_commands.h:56-57,74-78,88,98-114,119-126 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:773-775; qbm/redis/src/qbm/redis/commands/set_commands.h:56-57,74-78,88,98-114,119-126 -->
 
 ---
 
@@ -475,19 +475,19 @@ redis.sscan([](qb::redis::Reply<qb::redis::scan<>> &&all) {
   variants with an empty key list (and the `*store` ones with an empty `destination`); `spop(key, count)` with
   `count < 1` — but they still resolve the callback (and the awaiter) with `ok() == false` and a reason in `error()`.
   Branch on `ok()`; do not treat "my callback did not run" as the
-  signal. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:163, 194, 231, 266, 301, 336, 376, 411, 453, 486, 524, 558, 594, 629, 666, 707, 747, 773, 815, 853 -->
+  signal. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:163, 194, 231, 266, 301, 336, 376, 411, 453, 486, 525, 559, 595, 630, 667, 708, 749, 775, 817, 855 -->
 
 - **`smembers` returns a set, the algebra returns vectors.** `smembers` yields `qb::unordered_set<std::string>` (no
   index access, unordered); `sdiff` / `sinter` / `sunion` yield `std::vector<std::string>`. Pick the right container in
-  your callback signature or the overload will not match. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:470, 215, 285, 799 -->
+  your callback signature or the overload will not match. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:470, 215, 285, 801 -->
 
 - **`spop`/`srandmember` count forms return `std::vector<std::string>`, not optionals.** Only the single-member forms
   return `std::optional<std::string>`. Reaching for `std::vector<std::optional<std::string>>` (as older docs showed)
-  will fail to compile. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:577, 649, 542, 613 -->
+  will fail to compile. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:578, 650, 543, 614 -->
 
 - **The auto-iterating `sscan` is callback-only and fixes `COUNT` at 100.** There is no `co_await` form of the no-cursor
   `sscan`, and its page size is not user-tunable. For a tunable page size or a coroutine flow, drive the cursor-form
-  `sscan` yourself. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:771-773,784, 88 -->
+  `sscan` yourself. <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:773-775,786, 88 -->
 
 - **`smembers` materializes the whole set.** On a large set this builds one bulk reply server-side; iterate with `sscan`
   instead to bound memory and avoid stalling the server.

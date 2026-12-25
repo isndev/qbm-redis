@@ -119,7 +119,7 @@ public:
     auto
     acl_cat(const std::string &category = "") {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, category](auto &&callback) { this->acl_cat(std::move(callback), category); });
+            [this, category = category](auto &&callback) { this->acl_cat(std::move(callback), category); });
     }
 
     /**
@@ -153,7 +153,7 @@ public:
     auto
     acl_getuser(const std::string &username) {
         return derived().template make_coro_command<qb::json>(
-            [this, username](auto &&callback) { this->acl_getuser(std::move(callback), username); });
+            [this, username = username](auto &&callback) { this->acl_getuser(std::move(callback), username); });
     }
 
     /**
@@ -261,7 +261,7 @@ public:
     auto
     acl_deluser(const std::string &username) {
         return derived().template make_coro_command<long long>(
-            [this, username](auto &&callback) { this->acl_deluser(std::move(callback), username); });
+            [this, username = username](auto &&callback) { this->acl_deluser(std::move(callback), username); });
     }
 
     /**
@@ -377,7 +377,7 @@ public:
     auto
     acl_setuser(const std::string &username, Args &&...rules) {
         return derived().template make_coro_command<status>(
-            [this, username, ... rules = detail::kept_argument(std::forward<Args>(rules))](auto &&callback) mutable {
+            [this, username = username, ... rules = detail::kept_argument(std::forward<Args>(rules))](auto &&callback) mutable {
                 this->acl_setuser(std::move(callback), username, std::forward<decltype(rules)>(rules)...);
             });
     }
@@ -411,8 +411,9 @@ public:
      */
     auto
     acl_dryrun(const std::string &username, const std::string &command, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<qb::json>(
-            [this, username, command, args](auto &&callback) { this->acl_dryrun(std::move(callback), username, command, args); });
+        return derived().template make_coro_command<qb::json>([this, username = username, command = command, args = args](auto &&callback) {
+            this->acl_dryrun(std::move(callback), username, command, args);
+        });
     }
 
     /**

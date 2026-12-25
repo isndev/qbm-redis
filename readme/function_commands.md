@@ -72,12 +72,12 @@ Function commands decode into three reply shapes:
 - **`qb::json`** (`= nlohmann::json`, defined in `qb/json.h`) — the structured introspection commands: `function_list`,
   `function_stats`, and `function_dump`. `FUNCTION LIST` decodes to a JSON array of library objects; `FUNCTION STATS` to
   a JSON object; `FUNCTION DUMP` to a JSON value wrapping the serialized payload (a string or binary
-  blob). <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:59,213,240 -->
+  blob). <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:59,214,241 -->
 - **`qb::redis::status`** — the mutating/administrative commands that reply with a simple line: `function_load` (returns
   the library name), `function_delete`, `function_flush`, `function_kill`, and `function_restore`. `status` is
   contextually `bool` (`true` iff the reply text is exactly `"OK"`) and converts to
   `std::string`. <!-- src: qbm/redis/src/qbm/redis/types.h:564-615 -->
-- **`std::vector<std::string>`** — `function_help` only. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:312 -->
+- **`std::vector<std::string>`** — `function_help` only. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:313 -->
 - **`Ret` (caller-chosen)** — `fcall<Ret>` / `fcallRo<Ret>` decode the function's return value into whatever type you
   name, exactly like `eval<Ret>` in [scripting_commands.md](./scripting_commands.md).
 
@@ -97,7 +97,7 @@ appends flags after the body would build a malformed command here. <!-- src: qbm
 The wire form of `FCALL` is `FCALL <name> <numkeys> <key...> <arg...>`. This module fills in `<numkeys>` automatically
 from `keys.size()`. You pass the `keys` and `args` vectors separately and the library emits the count between them. If
 you migrate code from a raw client and *also* pass a `numkeys` argument, the command is malformed. The same rule applies
-to `fcallRo`. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:350,387 -->
+to `fcallRo`. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:352,390 -->
 
 ### `function_list` filters by library, not by `WITHCODE`
 
@@ -120,8 +120,8 @@ auto scoped = co_await redis.template command<qb::json>(
 `function_flush` (`mode`), `function_restore` (`policy`), and the `function_load` options are forwarded to the server
 verbatim with no client-side validation. A typo such as `function_flush("ASYNCH")` or
 `function_restore(payload, "MERGE")` is not caught at the call site — it reaches Redis and fails there. Valid values:
-flush mode `"SYNC"` (default) or `"ASYNC"` <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:159,173 -->;
-restore policy `"APPEND"` (default), `"FLUSH"`, or `"REPLACE"`. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:269,285 -->
+flush mode `"SYNC"` (default) or `"ASYNC"` <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:159,174 -->;
+restore policy `"APPEND"` (default), `"FLUSH"`, or `"REPLACE"`. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:270,286 -->
 
 ### This is server-side code execution
 
@@ -251,7 +251,7 @@ template <typename Func>
 Derived &function_flush(Func &&func, const std::string &mode = "SYNC");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:158-175 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:158-176 -->
 
 Deletes **every** library. `mode` is `"SYNC"` (default, reclaim memory before replying) or `"ASYNC"` (reclaim in the
 background); the string is not validated client-side.
@@ -274,7 +274,7 @@ template <typename Func>
 Derived &function_kill(Func &&func);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:186-202 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:187-203 -->
 
 Kills the function currently executing — **provided it has not yet performed a write**. With nothing running, the call
 returns a `NOTBUSY` / `No scripts in execution` error reply, exactly like `script_kill` (
@@ -297,7 +297,7 @@ template <typename Func>
 Derived &function_stats(Func &&func);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:212-228 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:213-229 -->
 
 Returns a JSON object describing the function runtime — the currently running script (if any) and the registered
 engines.
@@ -323,7 +323,7 @@ template <typename Func>
 Derived &function_dump(Func &&func);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:239-255 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:240-256 -->
 
 Returns a serialized payload representing every loaded library, suitable for `function_restore`. Redis replies with a
 binary bulk string; this module wraps it in a `qb::json` value, so `result().is_string()` or `result().is_binary()`
@@ -351,7 +351,7 @@ Derived &function_restore(Func &&func, const std::string &payload,
                           const std::string &policy = "APPEND");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:268-287 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:269-288 -->
 
 Restores libraries from a `payload` produced by `function_dump`. `policy` controls how the restore merges with what is
 already loaded: `"APPEND"` (default — add, error on a name clash), `"FLUSH"` (clear first, then load), or `"REPLACE"` (
@@ -376,7 +376,7 @@ template <typename Func>
 Derived &function_help(Func &&func);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:297-314 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:298-315 -->
 
 Returns the server's `FUNCTION HELP` lines, one `std::string` per line.
 
@@ -404,7 +404,7 @@ Derived &fcall(Func &&func, const std::string &name,
                const std::vector<std::string> &args = {});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:328-351 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:329-353 -->
 
 Calls the function registered under `name` (e.g. `"myfunc"`, registered by `function_load`). `keys` become the Lua
 `keys` table (and supply `numkeys` automatically); `args` become the extra arguments. Decode type `Ret` is required,
@@ -447,7 +447,7 @@ Derived &fcallRo(Func &&func, const std::string &name,
                  const std::vector<std::string> &args = {});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:365-388 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:367-391 -->
 
 Same contract as `fcall`, mapped to `FCALL_RO`. The function must have been registered with the `no-writes` flag; the
 server rejects any write it attempts, which makes the call safe to route to a read replica. Use it for read-only
@@ -471,13 +471,13 @@ if (reply.ok())
   `FUNCTION LOAD [options...] <code>`. Appending flags after the code (as some other clients do) builds a malformed
   command. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:115-117 -->
 - **Never pass `numkeys` to `fcall`/`fcallRo`.** The library derives it from `keys.size()`. Passing it yourself produces
-  a malformed command. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:350,387 -->
+  a malformed command. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:352,390 -->
 - **`Ret` is mandatory for `fcall`/`fcallRo` and must match.** These methods cannot deduce the return type; supply it as
   `fcall<Ret>(...)`. If the function returns a shape `Ret` cannot represent, you get a parse error on the `Reply`, not a
   thrown exception. For dynamic shapes decode into `qb::json`.
 - **Subcommand strings are unvalidated.** `function_flush(mode)`, `function_restore(payload, policy)`, and the
   `function_load` options reach the server verbatim. A typo fails Redis-side, not at the call site. Valid: flush `SYNC`/
-  `ASYNC`; restore `APPEND`/`FLUSH`/`REPLACE`. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:174,286 -->
+  `ASYNC`; restore `APPEND`/`FLUSH`/`REPLACE`. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:175,287 -->
 - **`WITHCODE` is not exposed.** `function_list` only filters by `LIBRARYNAME`. For `WITHCODE`, use the generic
   `command<qb::json>("FUNCTION", "LIST", "WITHCODE")`. <!-- src: qbm/redis/src/qbm/redis/commands/function_commands.h:72-80 -->
 - **`function_kill` cannot stop a writing function.** Like `script_kill`, it works only before the function's first

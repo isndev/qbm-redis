@@ -136,7 +136,7 @@ co_await redis.georadius(key, 13.361389, 38.115556, 200,
                          std::vector<std::string>{"ASC"});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:239-240, qbm/redis/src/qbm/redis/reply.h:972-987 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:241-242, qbm/redis/src/qbm/redis/reply.h:972-987 -->
 
 You own the spelling and ordering of these tokens. The same vector reaches `geosearch` too — its callback overload
 appends `options` after the `BYRADIUS <radius> <unit>` tokens, so `COUNT`/`ASC`/`WITH*` are forwarded there as well.
@@ -152,7 +152,7 @@ at a lower level or use a sorted-set read instead.
 All signatures below are the public methods of `geo_commands<Derived>`. Every callback overload **except `geodist`** is
 SFINAE-gated on `std::is_invocable_v<Func, Reply<T>&&>` for that command's `T`; a handler with the wrong `Reply<T>`
 signature drops out of overload resolution, so the call fails to compile (no viable overload) rather than mismatching at
-runtime. `geodist`'s callback overload (geo_commands.h:110-112) is the lone exception: it returns a plain `Derived&`
+runtime. `geodist`'s callback overload (geo_commands.h:112-114) is the lone exception: it returns a plain `Derived&`
 with no `std::enable_if` guard, so a wrong-typed handler still binds the overload and the type error surfaces deeper (
 inside `command<std::optional<double>>`) rather than as a clean "no viable overload".
 
@@ -198,7 +198,7 @@ Derived &geodist(Func &&func, const std::string &key, const std::string &member1
                  const std::string &member2, GeoUnit unit = GeoUnit::M);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:93,112 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:93,114 -->
 
 Returns the distance between `member1` and `member2` in `unit` (default meters). The result is `std::nullopt` when
 either member is missing from the index, so test `.has_value()` before dereferencing.
@@ -227,7 +227,7 @@ template <typename Func, typename... Members>  // Func invocable with Reply<std:
 Derived &geohash(Func &&func, const std::string &key, Members &&...members);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:128,148 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:130,150 -->
 
 Returns the standard geohash string for each requested member, in request order. An element is `std::nullopt` when that
 member is absent.
@@ -255,7 +255,7 @@ template <typename Func, typename... Members>  // Func invocable with Reply<std:
 Derived &geopos(Func &&func, const std::string &key, Members &&...members);
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:168,188 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:170,190 -->
 
 Returns the `{longitude, latitude}` of each requested member, in request order. An element is `std::nullopt` when that
 member is absent. Note Redis re-encodes the stored geohash, so the returned coordinates differ slightly from the values
@@ -287,7 +287,7 @@ Derived &georadius(Func &&func, const std::string &key, double longitude, double
                    const std::vector<std::string> &options = {});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:212,237 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:214,239 -->
 
 Returns the names of all members within `radius` (in `unit`) of the `(longitude, latitude)` center. The reply is member
 names only; pass raw `options` tokens for `WITHDIST` / `COUNT` / `ASC` / `DESC` as shown
@@ -318,7 +318,7 @@ Derived &georadiusbymember(Func &&func, const std::string &key, const std::strin
                            const std::vector<std::string> &options = {});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:257,280 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:259,283 -->
 
 Same as `georadius`, but the center is the position of an existing `member` rather than an explicit coordinate. The
 member itself is included in the result.
@@ -347,7 +347,7 @@ Derived &geosearch(Func &&func, const std::string &key, const std::string &membe
                    const std::vector<std::string> &options = {});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:299,322 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:302,326 -->
 
 Emits `GEOSEARCH key FROMMEMBER <member> BYRADIUS <radius> <unit>` followed by any `options` tokens, and returns the
 member names within that circle. This is a deliberately narrow wrapper over the full `GEOSEARCH`: the center is always

@@ -299,7 +299,7 @@ public:
     auto
     hdel(const std::string &key, Fields &&...fields) {
         return derived().template make_coro_command<long long>(
-            [this, key, ... fields = detail::kept_argument(std::forward<Fields>(fields))](auto &&callback) mutable {
+            [this, key = key, ... fields = detail::kept_argument(std::forward<Fields>(fields))](auto &&callback) mutable {
                 this->hdel(std::move(callback), key, std::forward<decltype(fields)>(fields)...);
             });
     }
@@ -338,7 +338,7 @@ public:
     auto
     hexists(const std::string &key, const std::string &field) {
         return derived().template make_coro_command<bool>(
-            [this, key, field](auto &&callback) { this->hexists(std::move(callback), key, field); });
+            [this, key = key, field = field](auto &&callback) { this->hexists(std::move(callback), key, field); });
     }
 
     /**
@@ -368,7 +368,7 @@ public:
     auto
     hget(const std::string &key, const std::string &field) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key, field](auto &&callback) { this->hget(std::move(callback), key, field); });
+            [this, key = key, field = field](auto &&callback) { this->hget(std::move(callback), key, field); });
     }
 
     /**
@@ -397,7 +397,7 @@ public:
     auto
     hgetall(const std::string &key) {
         return derived().template make_coro_command<qb::unordered_map<std::string, std::string>>(
-            [this, key](auto &&callback) { this->hgetall(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->hgetall(std::move(callback), key); });
     }
 
     /**
@@ -427,7 +427,7 @@ public:
     auto
     hincrby(const std::string &key, const std::string &field, long long increment) {
         return derived().template make_coro_command<long long>(
-            [this, key, field, increment](auto &&callback) { this->hincrby(std::move(callback), key, field, increment); });
+            [this, key = key, field = field, increment](auto &&callback) { this->hincrby(std::move(callback), key, field, increment); });
     }
 
     /**
@@ -459,7 +459,7 @@ public:
     auto
     hincrbyfloat(const std::string &key, const std::string &field, double increment) {
         return derived().template make_coro_command<double>(
-            [this, key, field, increment](auto &&callback) { this->hincrbyfloat(std::move(callback), key, field, increment); });
+            [this, key = key, field = field, increment](auto &&callback) { this->hincrbyfloat(std::move(callback), key, field, increment); });
     }
 
     /**
@@ -489,7 +489,7 @@ public:
     auto
     hkeys(const std::string &key) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key](auto &&callback) { this->hkeys(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->hkeys(std::move(callback), key); });
     }
 
     /**
@@ -516,7 +516,7 @@ public:
      */
     auto
     hlen(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key](auto &&callback) { this->hlen(std::move(callback), key); });
+        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->hlen(std::move(callback), key); });
     }
 
     /**
@@ -547,7 +547,7 @@ public:
     auto
     hmget(const std::string &key, Fields &&...fields) {
         return derived().template make_coro_command<std::vector<std::optional<std::string>>>(
-            [this, key, ... fields = detail::kept_argument(std::forward<Fields>(fields))](auto &&callback) mutable {
+            [this, key = key, ... fields = detail::kept_argument(std::forward<Fields>(fields))](auto &&callback) mutable {
                 this->hmget(std::move(callback), key, std::forward<decltype(fields)>(fields)...);
             });
     }
@@ -588,7 +588,7 @@ public:
     auto
     hmset(const std::string &key, FieldValues &&...field_values) {
         return derived().template make_coro_command<status>(
-            [this, key, ... field_values = detail::kept_argument(std::forward<FieldValues>(field_values))](auto &&callback) mutable {
+            [this, key = key, ... field_values = detail::kept_argument(std::forward<FieldValues>(field_values))](auto &&callback) mutable {
                 this->hmset(std::move(callback), key, std::forward<decltype(field_values)>(field_values)...);
             });
     }
@@ -631,7 +631,7 @@ public:
     template <typename Out = qb::unordered_map<std::string, std::string>>
     auto
     hscan(const std::string &key, long long cursor, const std::string &pattern = "*", long long count = 10) {
-        return derived().template make_coro_command<qb::redis::scan<Out>>([this, key, cursor, pattern, count](auto &&callback) {
+        return derived().template make_coro_command<qb::redis::scan<Out>>([this, key = key, cursor, pattern = pattern, count](auto &&callback) {
             this->template hscan<std::decay_t<decltype(callback)>, Out>(std::move(callback), key, cursor, pattern, count);
         });
     }
@@ -706,7 +706,7 @@ public:
     auto
     hset(const std::string &key, const std::string &field, const std::string &val) {
         return derived().template make_coro_command<long long>(
-            [this, key, field, val](auto &&callback) { this->hset(std::move(callback), key, field, val); });
+            [this, key = key, field = field, val = val](auto &&callback) { this->hset(std::move(callback), key, field, val); });
     }
 
     /**
@@ -767,7 +767,7 @@ public:
     auto
     hsetnx(const std::string &key, const std::string &field, const std::string &val) {
         return derived().template make_coro_command<bool>(
-            [this, key, field, val](auto &&callback) { this->hsetnx(std::move(callback), key, field, val); });
+            [this, key = key, field = field, val = val](auto &&callback) { this->hsetnx(std::move(callback), key, field, val); });
     }
 
     /**
@@ -827,7 +827,7 @@ public:
     auto
     hstrlen(const std::string &key, const std::string &field) {
         return derived().template make_coro_command<long long>(
-            [this, key, field](auto &&callback) { this->hstrlen(std::move(callback), key, field); });
+            [this, key = key, field = field](auto &&callback) { this->hstrlen(std::move(callback), key, field); });
     }
 
     /**
@@ -856,7 +856,7 @@ public:
     auto
     hvals(const std::string &key) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key](auto &&callback) { this->hvals(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->hvals(std::move(callback), key); });
     }
 
     /**

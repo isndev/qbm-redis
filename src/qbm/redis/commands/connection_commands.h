@@ -78,7 +78,8 @@ public:
      */
     auto
     auth(const std::string &password) {
-        return derived().template make_coro_command<status>([this, password](auto &&callback) { this->auth(std::move(callback), password); });
+        return derived().template make_coro_command<status>(
+            [this, password = password](auto &&callback) { this->auth(std::move(callback), password); });
     }
 
     /**
@@ -107,7 +108,7 @@ public:
     auto
     auth(const std::string &user, const std::string &password) {
         return derived().template make_coro_command<status>(
-            [this, user, password](auto &&callback) { this->auth(std::move(callback), user, password); });
+            [this, user = user, password = password](auto &&callback) { this->auth(std::move(callback), user, password); });
     }
 
     /**
@@ -136,7 +137,7 @@ public:
     auto
     echo(const std::string &message) {
         return derived().template make_coro_command<std::string>(
-            [this, message](auto &&callback) { this->echo(std::move(callback), message); });
+            [this, message = message](auto &&callback) { this->echo(std::move(callback), message); });
     }
 
     /**
@@ -189,7 +190,7 @@ public:
     auto
     ping(const std::string &message) {
         return derived().template make_coro_command<std::string>(
-            [this, message](auto &&callback) { this->ping(std::move(callback), message); });
+            [this, message = message](auto &&callback) { this->ping(std::move(callback), message); });
     }
 
     /**

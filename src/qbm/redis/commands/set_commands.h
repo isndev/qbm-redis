@@ -142,7 +142,7 @@ public:
     auto
     sadd(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<long long>(
-            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
+            [this, key = key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->sadd(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
@@ -177,7 +177,7 @@ public:
      */
     auto
     scard(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key](auto &&callback) { this->scard(std::move(callback), key); });
+        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->scard(std::move(callback), key); });
     }
 
     /**
@@ -214,7 +214,7 @@ public:
     auto
     sdiff(const std::vector<std::string> &keys) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, keys](auto &&callback) { this->sdiff(std::move(callback), keys); });
+            [this, keys = keys](auto &&callback) { this->sdiff(std::move(callback), keys); });
     }
 
     /**
@@ -248,7 +248,7 @@ public:
     auto
     sdiffstore(const std::string &destination, const std::vector<std::string> &keys) {
         return derived().template make_coro_command<long long>(
-            [this, destination, keys](auto &&callback) { this->sdiffstore(std::move(callback), destination, keys); });
+            [this, destination = destination, keys = keys](auto &&callback) { this->sdiffstore(std::move(callback), destination, keys); });
     }
 
     /**
@@ -284,7 +284,7 @@ public:
     auto
     sinter(const std::vector<std::string> &keys) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, keys](auto &&callback) { this->sinter(std::move(callback), keys); });
+            [this, keys = keys](auto &&callback) { this->sinter(std::move(callback), keys); });
     }
 
     /**
@@ -318,7 +318,7 @@ public:
     auto
     sintercard(const std::vector<std::string> &keys, std::optional<long long> limit = std::nullopt) {
         return derived().template make_coro_command<long long>(
-            [this, keys, limit](auto &&callback) mutable { this->sintercard(std::move(callback), keys, std::move(limit)); });
+            [this, keys = keys, limit](auto &&callback) mutable { this->sintercard(std::move(callback), keys, std::move(limit)); });
     }
 
     /**
@@ -358,7 +358,7 @@ public:
     auto
     sinterstore(const std::string &destination, const std::vector<std::string> &keys) {
         return derived().template make_coro_command<long long>(
-            [this, destination, keys](auto &&callback) { this->sinterstore(std::move(callback), destination, keys); });
+            [this, destination = destination, keys = keys](auto &&callback) { this->sinterstore(std::move(callback), destination, keys); });
     }
 
     /**
@@ -393,7 +393,7 @@ public:
     auto
     sismember(const std::string &key, const std::string &member) {
         return derived().template make_coro_command<bool>(
-            [this, key, member](auto &&callback) { this->sismember(std::move(callback), key, member); });
+            [this, key = key, member = member](auto &&callback) { this->sismember(std::move(callback), key, member); });
     }
 
     /**
@@ -432,7 +432,7 @@ public:
     auto
     smismember(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<std::vector<bool>>(
-            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
+            [this, key = key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->smismember(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
@@ -469,7 +469,7 @@ public:
     auto
     smembers(const std::string &key) {
         return derived().template make_coro_command<qb::unordered_set<std::string>>(
-            [this, key](auto &&callback) { this->smembers(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->smembers(std::move(callback), key); });
     }
 
     /**
@@ -504,8 +504,9 @@ public:
      */
     auto
     smove(const std::string &source, const std::string &destination, const std::string &member) {
-        return derived().template make_coro_command<bool>(
-            [this, source, destination, member](auto &&callback) { this->smove(std::move(callback), source, destination, member); });
+        return derived().template make_coro_command<bool>([this, source = source, destination = destination, member = member](auto &&callback) {
+            this->smove(std::move(callback), source, destination, member);
+        });
     }
 
     /**
@@ -541,7 +542,7 @@ public:
     auto
     spop(const std::string &key) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key](auto &&callback) { this->spop(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->spop(std::move(callback), key); });
     }
 
     /**
@@ -576,7 +577,7 @@ public:
     auto
     spop(const std::string &key, long long count) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key, count](auto &&callback) { this->spop(std::move(callback), key, count); });
+            [this, key = key, count](auto &&callback) { this->spop(std::move(callback), key, count); });
     }
 
     /**
@@ -612,7 +613,7 @@ public:
     auto
     srandmember(const std::string &key) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key](auto &&callback) { this->srandmember(std::move(callback), key); });
+            [this, key = key](auto &&callback) { this->srandmember(std::move(callback), key); });
     }
 
     /**
@@ -648,7 +649,7 @@ public:
     auto
     srandmember(const std::string &key, long long count) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key, count](auto &&callback) { this->srandmember(std::move(callback), key, count); });
+            [this, key = key, count](auto &&callback) { this->srandmember(std::move(callback), key, count); });
     }
 
     /**
@@ -686,7 +687,7 @@ public:
     auto
     srem(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<long long>(
-            [this, key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
+            [this, key = key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
                 this->srem(std::move(callback), key, std::forward<decltype(members)>(members)...);
             });
     }
@@ -726,8 +727,9 @@ public:
      */
     auto
     sscan(const std::string &key, long long cursor, const std::string &pattern = "*", long long count = 10) {
-        return derived().template make_coro_command<scan<>>(
-            [this, key, cursor, pattern, count](auto &&callback) { this->sscan(std::move(callback), key, cursor, pattern, count); });
+        return derived().template make_coro_command<scan<>>([this, key = key, cursor, pattern = pattern, count](auto &&callback) {
+            this->sscan(std::move(callback), key, cursor, pattern, count);
+        });
     }
 
     /**
@@ -798,7 +800,7 @@ public:
     auto
     sunion(const std::vector<std::string> &keys) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, keys](auto &&callback) { this->sunion(std::move(callback), keys); });
+            [this, keys = keys](auto &&callback) { this->sunion(std::move(callback), keys); });
     }
 
     /**
@@ -835,7 +837,7 @@ public:
     auto
     sunionstore(const std::string &destination, const std::vector<std::string> &keys) {
         return derived().template make_coro_command<long long>(
-            [this, destination, keys](auto &&callback) { this->sunionstore(std::move(callback), destination, keys); });
+            [this, destination = destination, keys = keys](auto &&callback) { this->sunionstore(std::move(callback), destination, keys); });
     }
 
     /**

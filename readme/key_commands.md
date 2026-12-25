@@ -72,7 +72,7 @@ before the command is awaited.
 ### Method-name renames
 
 Three Redis verbs are renamed to avoid clashing with the standard library: `COPY` → `copyKey` (`key_commands.h:791`),
-`SORT` → `sortKey`/`sortKeyStore`/`sortKeyRo` (`key_commands.h:997`, `:1023`, `:1050`). Note that `move()` is the Redis
+`SORT` → `sortKey`/`sortKeyStore`/`sortKeyRo` (`key_commands.h:1000`, `:1026`, `:1055`). Note that `move()` is the Redis
 `MOVE` command (`key_commands.h:345-346`) and does not collide with the `std::move` you use in callbacks. Every other method
 matches its Redis verb in lowercase.
 

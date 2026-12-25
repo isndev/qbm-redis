@@ -150,18 +150,18 @@ while (redis.pending_reply_count() > 0)
 
 ### `qb::redis::tcp::pipeline`
 
-`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5797`);
-the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5805-5808`). It is a thin, optional
+`qb::redis::tcp::pipeline` is an alias for `qb::redis::detail::RedisPipeline<qb::io::transport::tcp>` (`redis.h:5800`);
+the SSL transport exposes `qb::redis::tcp::ssl::pipeline` under `QB_HAS_SSL` (`redis.h:5808-5811`). It is a thin, optional
 wrapper that holds a reference to a `Redis` client and chains the low-level `command<Ret>(callback, name, args...)` (
 `redis.h:3432-3442`). The reply queue and ordering belong to the client; the wrapper only gives the call site a name.
 
-- Construct it with `pipeline pipe{redis}` over an existing client (`redis.h:3817-3818`).
-- `pipe.command<Ret>(cb, name, args...)` returns the pipeline for fluent chaining (`redis.h:3837-3840`).
-- For the typed mixin methods (`set`, `get`, …), reach the client with `pipe.client()` (`redis.h:3820-3827`); the wrapper
+- Construct it with `pipeline pipe{redis}` over an existing client (`redis.h:3820-3821`).
+- `pipe.command<Ret>(cb, name, args...)` returns the pipeline for fluent chaining (`redis.h:3840-3843`).
+- For the typed mixin methods (`set`, `get`, …), reach the client with `pipe.client()` (`redis.h:3823-3830`); the wrapper
   itself only exposes `command<Ret>`.
 - `pipe.flush()` drains by calling `client().await()` — it is **unrelated** to the Redis `FLUSHDB`/`FLUSHALL` commands (
-  `redis.h:3843-3847`).
-- `pipe.pending_reply_count()` forwards to the client's queue depth (`redis.h:3831-3832`).
+  `redis.h:3846-3850`).
+- `pipe.pending_reply_count()` forwards to the client's queue depth (`redis.h:3834-3835`).
 
 ```cpp
 #include <qbm/redis/redis.h>
@@ -261,7 +261,7 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(std:
 - **Do not call `await()` from another thread.** Drain from the same thread / loop that drives the client's I/O. The
   reply queue and outbound pipe are unsynchronized (`redis.h:2425-2426,2495`).
 - **`flush()` is not a Redis command.** It runs the event loop until pending replies land; it never sends `FLUSHDB` or
-  `FLUSHALL` (`redis.h:3808-3809,3843-3847`).
+  `FLUSHALL` (`redis.h:3811-3812,3846-3850`).
 - **A one-way batch hides its commands' errors.** Send through `send_oneway` only what may fail silently, and check
   the data afterwards if it matters; `ok()` says the batch ran, not that each command succeeded.
 - **`await()` on an empty queue returns immediately.** It is safe to call with nothing pending — the `while` loop body

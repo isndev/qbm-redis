@@ -66,7 +66,7 @@ public:
     xadd(const std::string &key, const std::vector<std::pair<std::string, std::string>> &entries,
          const std::optional<std::string> &id = std::nullopt) {
         return derived().template make_coro_command<stream_id>(
-            [this, key, entries, id](auto &&callback) { this->xadd(std::move(callback), key, entries, id); });
+            [this, key = key, entries = entries, id = id](auto &&callback) { this->xadd(std::move(callback), key, entries, id); });
     }
 
     /**
@@ -117,7 +117,7 @@ public:
      */
     auto
     xlen(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key](auto &&callback) { this->xlen(std::move(callback), key); });
+        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->xlen(std::move(callback), key); });
     }
 
     /**
@@ -148,7 +148,7 @@ public:
     auto
     xdel(const std::string &key, Ids &&...ids) {
         return derived().template make_coro_command<long long>(
-            [this, key, ... ids = detail::kept_argument(std::forward<Ids>(ids))](auto &&callback) mutable {
+            [this, key = key, ... ids = detail::kept_argument(std::forward<Ids>(ids))](auto &&callback) mutable {
                 this->xdel(std::move(callback), key, std::forward<decltype(ids)>(ids)...);
             });
     }
@@ -183,8 +183,9 @@ public:
      */
     auto
     xgroup_create(const std::string &key, const std::string &group, const std::string &id, bool mkstream = false) {
-        return derived().template make_coro_command<status>(
-            [this, key, group, id, mkstream](auto &&callback) { this->xgroup_create(std::move(callback), key, group, id, mkstream); });
+        return derived().template make_coro_command<status>([this, key = key, group = group, id = id, mkstream](auto &&callback) {
+            this->xgroup_create(std::move(callback), key, group, id, mkstream);
+        });
     }
 
     /**
@@ -225,7 +226,7 @@ public:
     auto
     xgroup_destroy(const std::string &key, const std::string &group) {
         return derived().template make_coro_command<long long>(
-            [this, key, group](auto &&callback) { this->xgroup_destroy(std::move(callback), key, group); });
+            [this, key = key, group = group](auto &&callback) { this->xgroup_destroy(std::move(callback), key, group); });
     }
 
     /**
@@ -254,8 +255,9 @@ public:
      */
     auto
     xgroup_delconsumer(const std::string &key, const std::string &group, const std::string &consumer) {
-        return derived().template make_coro_command<long long>(
-            [this, key, group, consumer](auto &&callback) { this->xgroup_delconsumer(std::move(callback), key, group, consumer); });
+        return derived().template make_coro_command<long long>([this, key = key, group = group, consumer = consumer](auto &&callback) {
+            this->xgroup_delconsumer(std::move(callback), key, group, consumer);
+        });
     }
 
     /**
@@ -289,7 +291,7 @@ public:
     auto
     xack(const std::string &key, const std::string &group, Ids &&...ids) {
         return derived().template make_coro_command<long long>(
-            [this, key, group, ... ids = detail::kept_argument(std::forward<Ids>(ids))](auto &&callback) mutable {
+            [this, key = key, group = group, ... ids = detail::kept_argument(std::forward<Ids>(ids))](auto &&callback) mutable {
                 this->xack(std::move(callback), key, group, std::forward<decltype(ids)>(ids)...);
             });
     }
@@ -324,7 +326,7 @@ public:
     auto
     xtrim(const std::string &key, long long maxlen, bool approximate = false) {
         return derived().template make_coro_command<long long>(
-            [this, key, maxlen, approximate](auto &&callback) { this->xtrim(std::move(callback), key, maxlen, approximate); });
+            [this, key = key, maxlen, approximate](auto &&callback) { this->xtrim(std::move(callback), key, maxlen, approximate); });
     }
 
     /**
@@ -370,9 +372,10 @@ public:
     auto
     xreadgroup(const std::string &key, const std::string &group, const std::string &consumer, const std::string &id,
                std::optional<long long> count = std::nullopt, std::optional<long long> block = std::nullopt) {
-        return derived().template make_coro_command<qb::json>([this, key, group, consumer, id, count, block](auto &&callback) mutable {
-            this->xreadgroup(std::move(callback), key, group, consumer, id, std::move(count), std::move(block));
-        });
+        return derived().template make_coro_command<qb::json>(
+            [this, key = key, group = group, consumer = consumer, id = id, count, block](auto &&callback) mutable {
+                this->xreadgroup(std::move(callback), key, group, consumer, id, std::move(count), std::move(block));
+            });
     }
 
     /**
@@ -414,9 +417,10 @@ public:
     auto
     xreadgroup(const std::vector<std::string> &keys, const std::string &group, const std::string &consumer, const std::vector<std::string> &ids,
                std::optional<long long> count = std::nullopt, std::optional<long long> block = std::nullopt) {
-        return derived().template make_coro_command<qb::json>([this, keys, group, consumer, ids, count, block](auto &&callback) mutable {
-            this->xreadgroup(std::move(callback), keys, group, consumer, ids, std::move(count), std::move(block));
-        });
+        return derived().template make_coro_command<qb::json>(
+            [this, keys = keys, group = group, consumer = consumer, ids = ids, count, block](auto &&callback) mutable {
+                this->xreadgroup(std::move(callback), keys, group, consumer, ids, std::move(count), std::move(block));
+            });
     }
 
     /**
@@ -463,7 +467,7 @@ public:
     auto
     xread(const std::string &key, const std::string &id, std::optional<long long> count = std::nullopt,
           std::optional<long long> block = std::nullopt) {
-        return derived().template make_coro_command<qb::json>([this, key, id, count, block](auto &&callback) mutable {
+        return derived().template make_coro_command<qb::json>([this, key = key, id = id, count, block](auto &&callback) mutable {
             this->xread(std::move(callback), key, id, std::move(count), std::move(block));
         });
     }
@@ -504,7 +508,7 @@ public:
     auto
     xread(const std::vector<std::string> &keys, const std::vector<std::string> &ids, std::optional<long long> count = std::nullopt,
           std::optional<long long> block = std::nullopt) {
-        return derived().template make_coro_command<qb::json>([this, keys, ids, count, block](auto &&callback) mutable {
+        return derived().template make_coro_command<qb::json>([this, keys = keys, ids = ids, count, block](auto &&callback) mutable {
             this->xread(std::move(callback), keys, ids, std::move(count), std::move(block));
         });
     }
@@ -546,7 +550,8 @@ public:
      */
     auto
     xinfo_stream(const std::string &key) {
-        return derived().template make_coro_command<qb::json>([this, key](auto &&callback) { this->xinfo_stream(std::move(callback), key); });
+        return derived().template make_coro_command<qb::json>(
+            [this, key = key](auto &&callback) { this->xinfo_stream(std::move(callback), key); });
     }
 
     /**
@@ -572,7 +577,8 @@ public:
      */
     auto
     xinfo_groups(const std::string &key) {
-        return derived().template make_coro_command<qb::json>([this, key](auto &&callback) { this->xinfo_groups(std::move(callback), key); });
+        return derived().template make_coro_command<qb::json>(
+            [this, key = key](auto &&callback) { this->xinfo_groups(std::move(callback), key); });
     }
 
     /**
@@ -600,7 +606,7 @@ public:
     auto
     xinfo_consumers(const std::string &key, const std::string &group) {
         return derived().template make_coro_command<qb::json>(
-            [this, key, group](auto &&callback) { this->xinfo_consumers(std::move(callback), key, group); });
+            [this, key = key, group = group](auto &&callback) { this->xinfo_consumers(std::move(callback), key, group); });
     }
 
     /**
@@ -660,9 +666,10 @@ public:
     auto
     xpending(const std::string &key, const std::string &group, const std::string &start = "-", const std::string &end = "+",
              long long count = 10, const std::optional<std::string> &consumer = std::nullopt) {
-        return derived().template make_coro_command<qb::json>([this, key, group, start, end, count, consumer](auto &&callback) mutable {
-            this->xpending(std::move(callback), key, group, start, end, count, std::move(consumer));
-        });
+        return derived().template make_coro_command<qb::json>(
+            [this, key = key, group = group, start = start, end = end, count, consumer = consumer](auto &&callback) mutable {
+                this->xpending(std::move(callback), key, group, start, end, count, std::move(consumer));
+            });
     }
 
     /**
@@ -707,7 +714,7 @@ public:
     auto
     xrange(const std::string &key, const std::string &start, const std::string &end, std::optional<long long> count = std::nullopt) {
         return derived().template make_coro_command<stream_entry_list>(
-            [this, key, start, end, count](auto &&callback) { this->xrange(std::move(callback), key, start, end, count); });
+            [this, key = key, start = start, end = end, count](auto &&callback) { this->xrange(std::move(callback), key, start, end, count); });
     }
 
     /**
@@ -746,8 +753,9 @@ public:
      */
     auto
     xrevrange(const std::string &key, const std::string &end, const std::string &start, std::optional<long long> count = std::nullopt) {
-        return derived().template make_coro_command<stream_entry_list>(
-            [this, key, end, start, count](auto &&callback) { this->xrevrange(std::move(callback), key, end, start, count); });
+        return derived().template make_coro_command<stream_entry_list>([this, key = key, end = end, start = start, count](auto &&callback) {
+            this->xrevrange(std::move(callback), key, end, start, count);
+        });
     }
 
     /**
@@ -790,7 +798,7 @@ public:
     xclaim(const std::string &key, const std::string &group, const std::string &consumer, long long min_idle_time,
            const std::vector<std::string> &ids, const std::vector<std::string> &options = {}) {
         return derived().template make_coro_command<stream_entry_list>(
-            [this, key, group, consumer, min_idle_time, ids, options](auto &&callback) {
+            [this, key = key, group = group, consumer = consumer, min_idle_time, ids = ids, options = options](auto &&callback) {
                 this->xclaim(std::move(callback), key, group, consumer, min_idle_time, ids, options);
             });
     }
@@ -839,7 +847,7 @@ public:
     xclaim_justid(const std::string &key, const std::string &group, const std::string &consumer, long long min_idle_time,
                   const std::vector<std::string> &ids, const std::vector<std::string> &options = {}) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key, group, consumer, min_idle_time, ids, options](auto &&callback) {
+            [this, key = key, group = group, consumer = consumer, min_idle_time, ids = ids, options = options](auto &&callback) {
                 this->xclaim_justid(std::move(callback), key, group, consumer, min_idle_time, ids, options);
             });
     }
@@ -877,7 +885,7 @@ public:
     xautoclaim(const std::string &key, const std::string &group, const std::string &consumer, long long min_idle_time, const std::string &start,
                std::optional<long long> count = std::nullopt, bool justid = false) {
         return derived().template make_coro_command<qb::json>(
-            [this, key, group, consumer, min_idle_time, start, count, justid](auto &&callback) {
+            [this, key = key, group = group, consumer = consumer, min_idle_time, start = start, count, justid](auto &&callback) {
                 this->xautoclaim(std::move(callback), key, group, consumer, min_idle_time, start, count, justid);
             });
     }
@@ -924,8 +932,9 @@ public:
      */
     auto
     xgroupSetid(const std::string &key, const std::string &group, const std::string &id, std::optional<long long> entries_read = std::nullopt) {
-        return derived().template make_coro_command<status>(
-            [this, key, group, id, entries_read](auto &&callback) { this->xgroupSetid(std::move(callback), key, group, id, entries_read); });
+        return derived().template make_coro_command<status>([this, key = key, group = group, id = id, entries_read](auto &&callback) {
+            this->xgroupSetid(std::move(callback), key, group, id, entries_read);
+        });
     }
 
     /**
@@ -963,8 +972,9 @@ public:
      */
     auto
     xgroupCreateconsumer(const std::string &key, const std::string &group, const std::string &consumer) {
-        return derived().template make_coro_command<bool>(
-            [this, key, group, consumer](auto &&callback) { this->xgroupCreateconsumer(std::move(callback), key, group, consumer); });
+        return derived().template make_coro_command<bool>([this, key = key, group = group, consumer = consumer](auto &&callback) {
+            this->xgroupCreateconsumer(std::move(callback), key, group, consumer);
+        });
     }
 
     /**
