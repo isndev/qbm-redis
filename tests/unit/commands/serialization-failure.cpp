@@ -28,8 +28,10 @@
  */
 
 #include <gtest/gtest.h>
+#include <coroutine>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 // Resolves to qbm/redis/redis.h via the tests/ include dir (INCLUDES=tests).
 #include <qbm/redis/redis.h>
@@ -86,9 +88,19 @@ struct FrameCapture : qb::redis::server_commands<FrameCapture> {
     }
 };
 
+/// An operation of the awaited forms that throws as it starts.
+struct ThrowingOperation {
+    void operator()(auto &&) const;
+};
+
 } // namespace serialization_failure_test
 
 using namespace serialization_failure_test;
+
+// What such an operation throws leaves await_suspend(): never a `void` one, whose unwinding cl gets wrong -- it destroys
+// objects of the awaiting coroutine that nothing has constructed (Huly QB-1284).
+static_assert(std::is_same_v<bool, decltype(qb::redis::detail::make_redis_awaiter<qb::redis::status>(ThrowingOperation{})
+                                                .await_suspend(std::coroutine_handle<>{}))>);
 
 TEST(RedisSerializationFailure, ACommandThatCannotBeSerializedLeavesNoHandlerAndNoBytes) {
     ConnectingClient connecting;

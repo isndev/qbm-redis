@@ -361,6 +361,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
   the one it had, and `value()` of a failure throws `std::logic_error` in both modes, as it did in C++20; in C++23 it
   threw `std::bad_expected_access<std::string>`. One C++20 case changes: `AsyncResult<qb::unexpected<std::string>>`
   made from a string is an error, as for every other `T`; it was a value, and C++23 refused the type.
+- **An awaited command that throws as it starts unwinds its coroutine rightly under MSVC (Huly QB-1284).** MSVC 19.51,
+  optimising, unwinds a coroutine wrongly for an exception that leaves an `await_suspend` returning `void`: it can destroy
+  objects declared after the `co_await`, which nothing had constructed. In 3.3.0 as well. The awaiters of the module --
+  the command's, the connect's, the teardown's -- return `bool`, always `true`, which means the same and is unwound
+  rightly.
 
 ## [3.3.0] - 2026-10-26
 

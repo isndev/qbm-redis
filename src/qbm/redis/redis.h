@@ -650,12 +650,13 @@ private:
             return !_client._link_ending;
         }
 
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             qb::io::async::track_suspension(h, "redis link teardown");
             _gate = _client._link_gate;
             _self = h;
             _gate->waiters.push_back(h);
+            return true;
         }
 
         void
@@ -715,7 +716,7 @@ private:
             return false;
         }
 
-        void
+        bool
         await_suspend(std::coroutine_handle<> h) {
             qb::io::async::track_suspension(h, "redis connect");
             _handle    = h;
@@ -729,6 +730,7 @@ private:
                     ::qb::io::async::resume_via_current(_handle);
                 },
                 _timeout);
+            return true;
         }
 
         typename QB_IO_::transport_io_type
@@ -2216,11 +2218,14 @@ public:
         return false;
     }
 
-    void
+    /// `true`: suspended. Not `void`: what the operation throws leaves here, and MSVC, optimising, then destroys, as it
+    /// unwinds the awaiting coroutine, objects declared after its `co_await`, which nothing has constructed (Huly QB-1284).
+    bool
     await_suspend(std::coroutine_handle<> h) {
         qb::io::async::track_suspension(h, "redis");
         handle_ = h;
         operation_(awaited_reply<redis_awaiter, T>{this, valid_});
+        return true;
     }
 
     [[nodiscard]] Reply<T>
