@@ -1414,6 +1414,33 @@ TYPED_TEST(ConnectOfEachClient, AConnectRefusedWhileAnotherIsInProgressKeepsItsA
     EXPECT_EQ(client->uri().source(), other.uri().source());
 }
 
+// The callback form answers from the loop, and the session it found at the call may be gone by then: `true` is told of a
+// client that is still ready with that session.
+TYPED_TEST(ConnectOfEachClient, ACallbackIsNotToldTrueOfASessionEndedBeforeItIsCalled) {
+    FakeRedis server;
+    auto      client = make_client<TypeParam>(server.uri());
+    auto      first  = this->connected(*client, server);
+    ASSERT_TRUE(first);
+
+    std::optional<bool> plain, own, next;
+    client->connect([&](bool ok) { plain = ok; });
+    client->connect([&](bool ok) { own = ok; }, server.uri());
+    client->disconnect();
+    client->connect([&](bool ok) { next = ok; }); // the next lifecycle's: it is told of its own session
+    auto second = server.accept();
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(run_until([&] { return plain && own && next; }));
+    EXPECT_FALSE(*plain) << "connect(callback), then disconnect()";
+    EXPECT_FALSE(*own) << "connect(callback, uri), then disconnect()";
+    EXPECT_TRUE(*next);
+
+    plain.reset();
+    client->connect([&](bool ok) { plain = ok; });
+    client.reset(); // the callback is the client's: it is never called
+    settle(20ms);
+    EXPECT_FALSE(plain.has_value());
+}
+
 // The command timeout falls under a handler that runs the loop: the link is dropped, and its end waits for that handler. The
 // client is ready no more, and no form answers `true` there.
 TEST_F(ReconnectContract, NoConnectIsToldTrueOnceTheCommandTimeoutHasDroppedTheLink) {

@@ -2277,8 +2277,9 @@ public:
      *        by name, whatever its class.
      * @details A client destroyed meanwhile never calls `func` (the completion is the client's). On a client that is
      *          already ready `func` is told `true` -- with @p uri, only when it is the address the session was made
-     *          for; else `false`, logged, the session left as it is -- and `false` while a connection, a handshake or
-     *          a run is in progress: what the awaitable forms answer (`connect_awaiter`).
+     *          for, and only while that session lasts until `func` is called; else `false`, logged, the session left as
+     *          it is -- and `false` while a connection, a handshake or a run is in progress: what the awaitable forms
+     *          answer (`connect_awaiter`).
      */
     template <std::invocable<bool> Func>
     void
@@ -2343,7 +2344,9 @@ private:
             answer = !uri || own_address_(*uri);
         else if (begin_connect_(timeout, done, std::move(uri)))
             return;
-        qb::io::async::defer([done, answer]() { settle_(done, answer); });
+        // `true` was said of the session there was at the call, and that session may have ended since (Huly QB-1308).
+        qb::io::async::defer(
+            [this, done, answer, epoch = _epoch]() { settle_(done, answer && *done->alive && epoch == _epoch && in_session_()); });
     }
 
 public:
