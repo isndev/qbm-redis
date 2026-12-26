@@ -295,7 +295,7 @@ if (!qb::io::async::run_sync(client->connect()))
     throw std::runtime_error("connection failed");
 ```
 
-<!-- src: qbm/redis/tests/system/connection/reconnect-lifetime-uaf.cpp:118-119 -->
+<!-- src: qbm/redis/tests/system/connection/reconnect-lifetime-uaf.cpp:116-117 -->
 
 ### Callback connect
 
@@ -489,7 +489,7 @@ client.enable_auto_reconnect(qb::redis::RetryPolicy{}
 // is true again once an attempt's handshake ran. A command submitted meanwhile is held.
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/reconnect-resilience.cpp:239-260 -->
+<!-- src: qbm/redis/tests/integration/connection/reconnect-resilience.cpp:116-137 -->
 
 `is_reconnecting()` is `true` for the lifetime of the run; `is_connected()` flips back to `true` when an attempt's
 handshake ran. A run that spends its `max_attempts` leaves the client `down` with `retries_exhausted`. The run uses the
