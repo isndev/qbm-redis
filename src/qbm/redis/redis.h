@@ -4699,8 +4699,9 @@ public:
      * @brief Called each time a gap marker enters the stream, with what it carries (R5, R7).
      * @details A reconnection leaves a gap of unknown size (`gap_reason::reconnect`); a full queue one of
      *          `lost` dropped messages (`gap_reason::overflow`). Consecutive losses coalesce into one marker.
-     *          Told just before `cb_consumer`'s `on_message` is given the marker, or as `co_consumer`'s queue takes it. A
-     *          `disconnect()` made here is the last word on that link: the marker and the message behind it go with it.
+     *          Told just before `cb_consumer`'s `on_message` is given the marker, or once `co_consumer`'s queue has taken it. A
+     *          `disconnect()` made here is the last word on that link: the message behind the marker goes with it, and so
+     *          does the marker of a `cb_consumer`; a `co_consumer` still receives the marker it had queued.
      */
     Derived &
     on_gap(std::function<void(qb::io::gap_info const &)> hook) {

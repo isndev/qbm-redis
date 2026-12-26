@@ -186,11 +186,11 @@ draining it, precisely so a failing handler that re-issues a command does not ge
 
 The coroutine consumer is the exception worth knowing. `receive()` does **not** return a `redis_awaiter`; it awaits a
 `qb::io::async::channel<message>` that the consumer fills from its RESP push frames.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:5018-5021 (receive() → co_await _msg_channel->recv()) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:5019-5022 (receive() → co_await _msg_channel->recv()) -->
 
 A channel `recv()` is still not cancellation-aware — `cancel()` does nothing to it — but it *is* woken by
 `close()`, and the consumer closes the channel in two places: when the consumer goes down, and in its own destructor.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4943-4945 (consumer_down_ → _msg_channel->close()), :5023-5025 (destructor closes it) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4944-4946 (consumer_down_ → _msg_channel->close()), :5023-5025 (destructor closes it) -->
 
 That makes `receive()` yield `std::nullopt` after buffered messages drain. If the actor can be reaped before a
 scheduled receiver resumes, keep the consumer in the coroutine frame and check actor-scope cancellation before

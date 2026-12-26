@@ -88,7 +88,7 @@ Everything lives in `namespace qb::redis`. The transport-bound aliases you insta
 | `qb::redis::tcp::pipeline`                    | plaintext TCP | named callback-pipelining wrapper                                              |
 | `qb::redis::tcp::cb_consumer` / `co_consumer` | plaintext TCP | pub/sub consumers (see [subscription_commands.md](./subscription_commands.md)) |
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:5845-5871 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:5846-5872 -->
 
 `qb::redis::tcp::client` is the alias for `qb::redis::detail::Redis<qb::io::transport::tcp>`; `database<QB_IO_>` is the
 generic template behind it. All the command mixins (`connection_commands`, `string_commands`, …) are inherited by this
@@ -562,7 +562,7 @@ call is there to throw, it is told as another failure is (3.4, Huly QB-1284):
   had brought for the ended link are dropped. A handler that runs the loop by hand (`async::run()`, `run_sync()`) sees
   the link come up only once it has returned, and no connect timeout bounds that wait. A consumer's callback that
   disconnects is not handed the other messages its read brought, nor what is left of its own: no gap marker after
-  `on_gap`, no message after the marker. Called while connecting, handshaking or
+  `on_gap` (a `co_consumer` has queued it already, and still receives it), no message after the marker. Called while connecting, handshaking or
   reconnecting, it abandons the attempt and fails what was held.
 - **`quit()`** is the Redis `QUIT` command (a coroutine yielding `Reply<status>`): it asks the server to close the
   connection cleanly after replying.
