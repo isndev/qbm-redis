@@ -744,8 +744,6 @@ TEST_F(AwaitEndsTheOldLink, AClientDestroyedOnAnyPassAfterTheHandlerThatWaitedLe
         }
 }
 
-/// The callbacks told while a wait runs, each of which may destroy the client. (A reply handler may not: the read pass
-/// below it is the client's own.)
 TEST_F(AwaitEndsTheOldLink, AWaitInADeferredCallbackHearsAFailureThatIsDeferredToo) {
     // A client with no link fails a command through defer(): the loop turned by await() runs it, inside a deferred callback.
     const Watchdog         bound{"AWaitInADeferredCallback"};
@@ -761,6 +759,8 @@ TEST_F(AwaitEndsTheOldLink, AWaitInADeferredCallbackHearsAFailureThatIsDeferredT
     EXPECT_EQ(failures, 1);
 }
 
+/// The callbacks told while a wait runs, each of which may destroy the client. (A reply handler may not: the read pass
+/// below it is the client's own.)
 enum class Place { failure, hook, connected, verdict, held, down };
 
 TEST_F(AwaitEndsTheOldLink, AClientDestroyedByACallbackOfAWaitLeavesNothingThatReadsIt) {
