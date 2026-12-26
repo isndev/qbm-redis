@@ -17,12 +17,12 @@
 
 /**
  * @file copied-callbacks.cpp
- * @brief The calls that copied a callback given by name in 3.3.0, and those new since: they keep a copy, whatever its class.
+ * @brief The calls that copied a callback given by name in 3.3.0: they keep a copy, whatever its class.
  *
  * System tier: a loopback socket and NO external redis daemon. The scanners, multi-key `hvals`, `connect()`, a retried
- * command, `multi()`, `exec()` and `discard()` kept a decayed copy in 3.3.0; `send_oneway()` and `following_redirects()` are
- * new and keep one too. A callback given by name may be gone before its reply, one of a polymorphic class included, as a
- * program written for 3.3.0 has it. `std::ref(cb)` shares the caller's object.
+ * command, `multi()`, `exec()` and `discard()` kept a decayed copy in 3.3.0. A callback given by name may be gone before its
+ * reply, one of a polymorphic class included, as a program written for 3.3.0 has it. `std::ref(cb)` shares the caller's
+ * object. `send_oneway()` and `following_redirects()`, new since, keep a callback as a command does: named-callbacks.cpp.
  */
 
 #include <functional>
@@ -53,17 +53,6 @@ ways() {
         Way{"HvalsOfSeveral", [](Scene &s, auto &&cb) { s.client.hvals(FWD(cb), std::vector<std::string>{"a", "b"}); }},
         Way{"Retried", [](Scene &s, auto &&cb) { s.client.retrying().get(FWD(cb), "k"); }},
         Way{"Connect", [](Scene &s, auto &&cb) { s.idle.connect(FWD(cb), s.server.uri()); }},
-        Way{"OnewayBatch",
-            [](Scene &s, auto &&cb) {
-                qb::redis::oneway_batch batch;
-                EXPECT_FALSE(batch.add("SET", "k", "v"));
-                s.client.send_oneway(std::move(batch), FWD(cb));
-            }},
-        Way{"Redirected", [](Scene &s, auto &&cb) { s.client.following_redirects(s.nodes).get(FWD(cb), "k"); }},
-        Way{"NotRedirected", [](Scene &s, auto &&cb) {
-                s.client.multi([](auto &&) {});
-                s.client.following_redirects(s.nodes).get(FWD(cb), "k");
-            }},
     };
 #undef FWD
     return all;

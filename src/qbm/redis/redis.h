@@ -3330,16 +3330,15 @@ private:
      *          (`oneway_result::safe_to_send_again`): only one told that it never left (`fail_unsent()`) may.
      */
     template <typename Func>
-    class OnewayReply final : public detail::ending_reply {
-        Func                  _func;
-        std::size_t           _commands;
-        Redis                *_client;
-        std::shared_ptr<bool> _alive;
+    class OnewayReply final : public detail::reply_of_t<detail::kept_callable_t<Func>> {
+        detail::kept_callable_t<Func> _func; ///< kept as a command keeps its callback
+        std::size_t                   _commands;
+        Redis                        *_client;
+        std::shared_ptr<bool>         _alive;
 
     public:
-        template <typename F>
-        OnewayReply(F &&func, std::size_t const commands, Redis *client, std::shared_ptr<bool> alive)
-            : _func(std::forward<F>(func))
+        OnewayReply(Func &&func, std::size_t const commands, Redis *client, std::shared_ptr<bool> alive)
+            : _func(std::forward<Func>(func))
             , _commands(commands)
             , _client(client)
             , _alive(std::move(alive)) {}
@@ -3609,8 +3608,9 @@ public:
      * replies cannot be detected.
      *
      * @param batch The commands (see `oneway_batch` for what it refuses).
-     * @param func  Called once with `Reply<oneway_result>&&`; kept until then, copied when it is given by name, whatever
-     *              its class.
+     * @param func  Called once with `Reply<oneway_result>&&`; kept until then as a command keeps its callback
+     *              (`detail::kept_callable_t`): a temporary is moved in, one given by name is copied, and `std::ref`
+     *              shares the caller's.
      * @return *this, for fluent chaining.
      */
     template <typename Func>
@@ -3622,8 +3622,7 @@ public:
             return *this;
         }
         const std::size_t commands = batch.size();
-        auto              handler =
-            this->template handler_of_<OnewayReply<std::decay_t<Func>>>(std::forward<Func>(func), commands, this, this->connector_alive());
+        auto handler = this->template handler_of_<OnewayReply<Func>>(std::forward<Func>(func), commands, this, this->connector_alive());
         if (handler) [[likely]]
             submit_oneway_(std::move(handler), batch);
         return *this;
@@ -5692,34 +5691,35 @@ private:
             submit(std::forward<Func>(func));
     }
 
-    /// One command being followed: the arguments it was serialized with, where it was last sent, its callback.
+    /// One command being followed: the arguments it was serialized with, where it was last sent, its callback -- kept as
+    /// a command of the client keeps it (`detail::kept_callable_t`, `Func` as the call deduced it).
     template <typename Ret, typename Func>
     struct hop_state final
         : std::enable_shared_from_this<hop_state<Ret, Func>>
         , shared_callable {
-        Client                    *origin;
-        std::shared_ptr<bool>      origin_alive;
-        resolver                   resolve;
-        qb::redis::redirect_policy policy;
-        std::string                name;
-        std::vector<std::string>   parts;
-        Func                       callback;
-        Client                    *current;
-        std::shared_ptr<bool>      current_alive;
-        std::optional<Reply<Ret>>  last; ///< the redirection being followed: the outcome if it is not sent on
-        int                        redirects = 0;
-        bool                       held      = false; ///< counted in the origin's view-held commands
-        bool                       told      = false; ///< the callback had its outcome
+        Client                       *origin;
+        std::shared_ptr<bool>         origin_alive;
+        resolver                      resolve;
+        qb::redis::redirect_policy    policy;
+        std::string                   name;
+        std::vector<std::string>      parts;
+        detail::kept_callable_t<Func> callback;
+        Client                       *current;
+        std::shared_ptr<bool>         current_alive;
+        std::optional<Reply<Ret>>     last; ///< the redirection being followed: the outcome if it is not sent on
+        int                           redirects = 0;
+        bool                          held      = false; ///< counted in the origin's view-held commands
+        bool                          told      = false; ///< the callback had its outcome
 
         hop_state(Client *c, std::shared_ptr<bool> a, resolver r, qb::redis::redirect_policy p, std::string n, std::vector<std::string> args,
-                  Func f)
+                  Func &&f)
             : origin(c)
             , origin_alive(a)
             , resolve(std::move(r))
             , policy(std::move(p))
             , name(std::move(n))
             , parts(std::move(args))
-            , callback(std::move(f))
+            , callback(std::forward<Func>(f))
             , current(c)
             , current_alive(std::move(a)) {}
 
@@ -5849,16 +5849,14 @@ private:
                 serialized = false; // the client refuses it the same way, and says why
             }
         }
-        if (!serialized) {
-            std::decay_t<Func> kept(std::forward<Func>(func));
-            if (*_alive) [[likely]] // else the callback's own end destroyed the client
-                _client->template command<Ret>(std::move(kept), verb, std::forward<Args>(args)...);
+        if (!serialized) { // the client's own command, which keeps the callback itself
+            _client->template command<Ret>(std::forward<Func>(func), verb, std::forward<Args>(args)...);
             return *this;
         }
-        using State    = hop_state<Ret, std::decay_t<Func>>;
-        const auto hop = std::make_shared<State>(_client, _alive, _resolve, _policy, std::string{name}, std::move(parts),
-                                                 std::decay_t<Func>(std::forward<Func>(func)));
-        if (*_alive) [[likely]]
+        using State = hop_state<Ret, Func>;
+        const auto hop =
+            std::make_shared<State>(_client, _alive, _resolve, _policy, std::string{name}, std::move(parts), std::forward<Func>(func));
+        if (*_alive) [[likely]] // else the callback's own end destroyed the client
             hop->issue(false);
         return *this;
     }
@@ -5881,7 +5879,9 @@ public:
 
     /**
      * @brief Send a raw command through the view (callback API), its redirections followed.
-     * @details @p func is called once, with the last outcome.
+     * @details @p func is called once, with the last outcome. It is kept as the client's own `command()` keeps it
+     *          (`detail::kept_callable_t`): a temporary is moved in, one given by name is copied, and `std::ref` shares
+     *          the caller's.
      */
     template <typename Ret, typename Func, typename... Args>
     requires std::invocable<Func, Reply<Ret> &&>

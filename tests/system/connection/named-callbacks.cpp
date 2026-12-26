@@ -23,7 +23,8 @@
  * handler: the scope of `cb` ends before the reply. The call keeps a copy of a callback given by name; a temporary is moved
  * in and never copied; `std::ref(cb)` shares the caller's object. A const name is kept const. A name whose type cannot be
  * copied, or whose class is polymorphic and not final, is kept by reference, as in 3.3.0 (`detail::kept_callable_t`, whose
- * every row is asserted below). The calls that copied a name already are in copied-callbacks.cpp.
+ * every row is asserted below). So do the two calls new since 3.3.0, `send_oneway()` and a command through
+ * `following_redirects()`, followed or not. The calls that copied a name already are in copied-callbacks.cpp.
  */
 
 #include <functional>
@@ -99,6 +100,19 @@ ways() {
         Way{"Unsubscribe", [](Scene &s, auto &&cb) { s.consumer.punsubscribe(FWD(cb), "c*"); }},
         Way{"ConsumerCommand", [](Scene &s, auto &&cb) { s.consumer.ping(FWD(cb)); }},
         Way{"ConsumerReset", [](Scene &s, auto &&cb) { s.consumer.reset(FWD(cb)); }},
+        Way{"OnewayBatch",
+            [](Scene &s, auto &&cb) {
+                qb::redis::oneway_batch batch;
+                EXPECT_FALSE(batch.add("SET", "k", "v"));
+                s.client.send_oneway(std::move(batch), FWD(cb));
+            }},
+        Way{"Redirected", [](Scene &s, auto &&cb) { s.client.following_redirects(s.nodes).get(FWD(cb), "k"); }},
+        Way{"RedirectedRawCommand",
+            [](Scene &s, auto &&cb) { s.client.following_redirects(s.nodes).command<std::string>(FWD(cb), "GET", "k"); }},
+        Way{"NotRedirected", [](Scene &s, auto &&cb) {
+                s.client.multi([](auto &&) {});
+                s.client.following_redirects(s.nodes).get(FWD(cb), "k");
+            }},
     };
     return all;
 }
