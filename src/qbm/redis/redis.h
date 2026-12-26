@@ -1670,13 +1670,21 @@ private:
         settle_(done, ok && *alive);
     }
 
+    /// Whether the client has a session to answer a connect() with: ready, and its link not dropped. A link dropped while it is
+    /// read -- a one-way batch not honoured, a command timeout met under a handler that runs the loop -- is torn down once
+    /// that read is over, and the client reads `ready` until then (Huly QB-1308).
+    [[nodiscard]] bool
+    in_session_() const noexcept {
+        return _state == qb::io::connection_state::ready && _link_open;
+    }
+
     /// connect_with_retry(): on_retry may own the last reference to the client, and ends once on its way to this frame. A
     /// ready client is answered as a connect() answers it; the address is the run's once the run has begun.
     qb::io::async::task<bool>
     connect_run_(std::shared_ptr<bool> alive, std::optional<qb::io::uri> uri, RetryPolicy policy) {
         if (!*alive)
             co_return false;
-        if (_state == qb::io::connection_state::ready)
+        if (in_session_())
             co_return !uri || own_address_(*uri);
         if (!begin_lifecycle_())
             co_return false;
@@ -2133,7 +2141,7 @@ public:
         connect_awaiter(connector &client, qb::io::uri uri, qb::duration timeout = std::chrono::seconds(3))
             : _client(client)
             , _timeout(timeout) {
-            if (client._state == qb::io::connection_state::ready) {
+            if (client.in_session_()) {
                 char const *const part = client.refused_address_(uri);
                 _decided               = part == nullptr;
                 if (part != nullptr)
@@ -2158,7 +2166,7 @@ public:
         /// Nothing to wait for: the call decided, or a form without an address finds the client ready.
         bool
         await_ready() const noexcept {
-            return _decided.has_value() || (!_uri && _client._state == qb::io::connection_state::ready);
+            return _decided.has_value() || (!_uri && _client.in_session_());
         }
 
         template <typename Promise>
@@ -2331,7 +2339,7 @@ private:
         done->client = this;
         done->alive  = std::move(alive);
         bool answer  = false; // busy: nothing is started
-        if (_state == qb::io::connection_state::ready)
+        if (in_session_())
             answer = !uri || own_address_(*uri);
         else if (begin_connect_(timeout, done, std::move(uri)))
             return;

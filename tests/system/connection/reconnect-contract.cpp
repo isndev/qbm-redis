@@ -1414,6 +1414,40 @@ TYPED_TEST(ConnectOfEachClient, AConnectRefusedWhileAnotherIsInProgressKeepsItsA
     EXPECT_EQ(client->uri().source(), other.uri().source());
 }
 
+// The command timeout falls under a handler that runs the loop: the link is dropped, and its end waits for that handler. The
+// client is ready no more, and no form answers `true` there.
+TEST_F(ReconnectContract, NoConnectIsToldTrueOnceTheCommandTimeoutHasDroppedTheLink) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    auto      verdict = start_connect(client);
+    auto      peer    = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_TRUE(run_until([&] { return verdict->has_value(); }));
+    client.set_command_timeout(50ms);
+
+    std::optional<bool> told, awaited, awaited_own, retried;
+    Outcome             unanswered;
+    client.command<std::string>(
+        [&](qb::redis::Reply<std::string> &&) {
+            settle(300ms); // the timeout of the second command falls
+            client.connect([&](bool ok) { told = ok; });
+            awaited     = qb::io::async::run_sync(client.connect());
+            awaited_own = qb::io::async::run_sync(client.connect(client.uri()));
+            retried     = qb::io::async::run_sync(client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(1)));
+        },
+        "GET", "a");
+    client.command<std::string>(unanswered.sink(), "GET", "b");
+    ASSERT_EQ(peer->expect(2).size(), 2u);
+    peer->send(bulk("va"));
+    ASSERT_TRUE(run_until([&] { return told && unanswered.calls == 1; }));
+    EXPECT_EQ(unanswered.error, "command timed out");
+    EXPECT_FALSE(*told);
+    EXPECT_FALSE(*awaited);
+    EXPECT_FALSE(*awaited_own);
+    EXPECT_FALSE(*retried);
+    EXPECT_EQ(client.state(), qb::io::connection_state::down);
+}
+
 // ---------------------------------------------------------------------------------------- QB-1284: why a connect failed
 
 TEST_F(ReconnectContract, AConnectThatReachedNothingSaysTheTransportsError) {

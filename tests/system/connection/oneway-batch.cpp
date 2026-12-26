@@ -377,6 +377,38 @@ TEST_F(OnewayBatch, AServerThatDoesNotHonourOffDropsTheLinkAndNoReplyOfTheBatchC
     EXPECT_EQ(client.stats().oneway, 0u);
 }
 
+// The link is dropped before the batch's callback is called, and torn down once the read is over: a connect() made by that
+// callback finds a client that is ready no more, and is not told that it is (Huly QB-1308).
+TEST_F(OnewayBatch, AConnectMadeByTheCallbackOfABatchTheServerDidNotHonourIsNotToldTrue) {
+    FakeServer server;
+    Client     client{server.uri()};
+    auto       peer = connect(client, server);
+    ASSERT_TRUE(peer);
+
+    std::optional<bool> told, told_own, awaited, awaited_own, retried;
+    client.send_oneway(
+        [&](qb::redis::Reply<qb::redis::oneway_result> &&) {
+            client.connect([&](bool ok) { told = ok; });
+            client.connect([&](bool ok) { told_own = ok; }, client.uri());
+            awaited     = qb::io::async::run_sync(client.connect());
+            awaited_own = qb::io::async::run_sync(client.connect(client.uri()));
+            retried     = qb::io::async::run_sync(client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(1)));
+        },
+        batch_of({{"k", "v"}}));
+    EXPECT_EQ(peer->expect(3).size(), 3u);
+    peer->send("-ERR unknown subcommand 'REPLY'\r\n");
+    ASSERT_TRUE(run_until([&] { return told && told_own; }));
+    EXPECT_FALSE(*told) << "connect(callback)";
+    EXPECT_FALSE(*told_own) << "connect(callback, uri)";
+    EXPECT_FALSE(*awaited) << "co_await connect()";
+    EXPECT_FALSE(*awaited_own) << "co_await connect(uri)";
+    EXPECT_FALSE(*retried) << "co_await connect_with_retry()";
+    EXPECT_EQ(client.state(), qb::io::connection_state::down);
+
+    auto next = connect(client, server); // once the link's end is told, a connect() connects
+    EXPECT_TRUE(next && client.is_connected());
+}
+
 TEST_F(OnewayBatch, ARawMultiTheClientDoesNotTrackIsCaughtAtTheOnAndDropsTheLink) {
     FakeServer server;
     Client     client{server.uri()};
