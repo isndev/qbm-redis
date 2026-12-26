@@ -100,16 +100,42 @@ concurrency:
 
 jobs:
   tests:
-    name: qbm-redis suite (live redis)${{ matrix.logging == 'OFF' && ', without the logger' || '' }}
+    name: qbm-redis suite (live redis)${{ matrix.row }}
     runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     timeout-minutes: 90
 
     # The second row builds qb and this module without the logger (QB_WITH_LOGGING, ON by default): every QB_LOG_* line is
     # then no code at all, and what only such a line reads is unused (Huly QB-1284).
+    #
+    # The third row builds and runs the suite with g++ 14 (Huly QB-1325): its coroutines, its warnings and its libstdc++
+    # checks are not clang's, and no public lane of this module asked it. `jobs`: g++ asks up to 4.8 GiB for a unit of
+    # this suite, and the runner has 16.
+    #
+    # Compilers are pinned, and the reason is measured rather than inherited: the ubuntu-24.04
+    # default is GNU 13.3.0, which hits `internal compiler error: in build_special_member_call`
+    # on the coroutine ramps in the qbm test tree -- 13 of the failures measured for the
+    # superproject's lane were this module's integration tests. clang-22 and g++-14 are what
+    # that lane, qbm-tests.yml, pins for exactly that reason.
     strategy:
       fail-fast: false
       matrix:
-        logging: ['ON', 'OFF'] # quoted: a bare ON is a boolean to YAML
+        include:
+          - row: ''
+            cc: clang-22
+            cxx: clang++-22
+            logging: 'ON' # quoted: a bare ON is a boolean to YAML
+            dependencies: '--profile build'
+          - row: ', without the logger'
+            cc: clang-22
+            cxx: clang++-22
+            logging: 'OFF'
+            dependencies: '--profile build'
+          - row: ', g++ 14'
+            cc: gcc-14
+            cxx: g++-14
+            logging: 'ON'
+            dependencies: '--gcc-14 --google-test'
+            jobs: 3
 
     services:
       redis:
@@ -133,13 +159,7 @@ jobs:
       # The fixtures default to tcp://localhost:6379; set explicitly so the lane does not
       # silently depend on a default changing under it.
       REDIS_URI: 'tcp://localhost:6379'
-      # Pinned, and the reason is measured rather than inherited: the ubuntu-24.04 default
-      # compiler is GNU 13.3.0, which this project targets nowhere, and which hits
-      # `internal compiler error: in build_special_member_call` on the coroutine ramps in the
-      # qbm test tree -- 13 of the failures measured for the superproject's lane were this
-      # module's integration tests. clang-22 is what that lane pins for exactly that reason,
-      # and it is installed by --profile build.
-      LLVM_VERSION: '22'
+      LLVM_VERSION: '22' # the clang the build profile installs: the rows' own
 
     steps:
       - name: Check out this module
@@ -201,7 +221,7 @@ jobs:
           echo "redis answered PONG"
 
       - name: Install dependencies
-        run: ./qb/scripts/ci-install-linux-dependencies.sh --profile build
+        run: ./qb/scripts/ci-install-linux-dependencies.sh ${{ matrix.dependencies }}
 
       # A warning is an error in the libraries too, on every row: QB_TESTS_WERROR is the tests' alone.
       - name: Configure
@@ -212,8 +232,8 @@ jobs:
                 -DQB_CXX_STANDARD=20 \
                 -DQB_WITH_LOGGING=${{ matrix.logging }} \
                 -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
-                -DCMAKE_C_COMPILER="clang-${LLVM_VERSION}" \
-                -DCMAKE_CXX_COMPILER="clang++-${LLVM_VERSION}" \
+                -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+                -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
                 -DQBM_CI_QB_DIR="${GITHUB_WORKSPACE}/qb" \
                 -DQBM_CI_MODULE_DIR="${GITHUB_WORKSPACE}/module" \
                 2>&1 | tee "${RUNNER_TEMP}/configure.log"
@@ -221,10 +241,8 @@ jobs:
           # it, and this lane's whole compiler argument would then be decoration.
           got="$(sed -n 's/^CMAKE_CXX_COMPILER:[A-Z]*=//p' build/CMakeCache.txt)"
           echo "CMAKE_CXX_COMPILER = ${got}"
-          case "${got}" in
-            *clang++-${LLVM_VERSION}) ;;
-            *) echo "::error::configured with '${got}', not clang++-${LLVM_VERSION}"; exit 1 ;;
-          esac
+          [ "${got##*/}" = '${{ matrix.cxx }}' ] ||
+            { echo "::error::configured with '${got}', not ${{ matrix.cxx }}"; exit 1; }
           grep -qx 'QB_WITH_LOGGING:[A-Z]*=${{ matrix.logging }}' build/CMakeCache.txt ||
             { echo "::error::the cache does not say QB_WITH_LOGGING=${{ matrix.logging }}, which this row is for"; exit 1; }
 
@@ -233,12 +251,14 @@ jobs:
       # alone. Clang reads the headers in both steps (clang++-${LLVM_VERSION}, the job's): every function they write a body
       # for must be in both modes' objects, whatever the compiler that made them. scripts/expected_abi.py says what is
       # compared, holds a floor for each compiler and carries the controls of its rules; the script ends within 280
-      # seconds, or says DID NOT END.
+      # seconds, or says DID NOT END. The row's own compiler has no part in it, so the g++ row does not ask it again.
       - name: C++20 and C++23 compiled extractor ABI (clang++)
+        if: matrix.cxx != 'g++-14'
         timeout-minutes: 5
         run: QB_EXPECTED_ABI_REQUIRE_SPLIT=1 CXX="clang++-${LLVM_VERSION}" ./module/scripts/check-expected-abi.sh "${GITHUB_WORKSPACE}/qb"
 
       - name: C++20 and C++23 compiled extractor ABI (g++)
+        if: matrix.cxx != 'g++-14'
         timeout-minutes: 5
         run: QB_EXPECTED_ABI_REQUIRE_SPLIT=1 CXX=g++-14 ./module/scripts/check-expected-abi.sh "${GITHUB_WORKSPACE}/qb"
 
@@ -284,6 +304,8 @@ jobs:
       # below, by the executables-exist step and by ctest itself, which reports a missing
       # executable as a FAILURE and never as a skip.
       - name: Build the qbm-redis test binaries
+        env:
+          JOBS: ${{ matrix.jobs }} # empty: one a processor
         run: |
           set -euo pipefail
           mapfile -t names < <(ctest --test-dir build -N -L 'module:qbm-redis' |
@@ -306,7 +328,7 @@ jobs:
           # broken targets from one runner iteration instead of the first one only -- this lane
           # compiles with -Werror (QB_TESTS_WERROR defaults to QB_CI, so every runner is strict
           # and a contributor's local build is not).
-          cmake --build build --parallel "$(nproc)" \
+          cmake --build build --parallel "${JOBS:-$(nproc)}" \
                 --target "${targets[@]}" -- -k 0 2>&1 | tee "${RUNNER_TEMP}/build.log"
 
       # A build that compiled nothing cannot fail, and would make every number after it vacuous.
