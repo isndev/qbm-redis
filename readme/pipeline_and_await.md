@@ -254,7 +254,7 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(call
   `SET`s through `redis-cli --pipe` on the same host (Redis 8.10.2, Apple M4, three runs each): 0.34--0.36 s with
   their replies, 0.30--0.31 s between OFF and ON, 0.55--0.56 s each behind its own SKIP (the host not quiet).
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:305-329 (oneway_refusal), 336-345 (oneway_result), 364-434 (oneway_batch), 3630-3684 (OnewayReply), 3688-3697 (write_oneway_), 3705-3734 (submit_oneway_), 3916-3937 (send_oneway) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:305-329 (oneway_refusal), 336-345 (oneway_result), 364-434 (oneway_batch), 3643-3697 (OnewayReply), 3699-3710 (write_oneway_), 3717-3750 (submit_oneway_), 3927-3950 (send_oneway) -->
 
 ---
 

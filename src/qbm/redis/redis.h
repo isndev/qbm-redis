@@ -5204,13 +5204,15 @@ public:
  * outpace your receive loop. Optional on_message_dropped() reports drops
  * when the buffer is full (otherwise a warning is logged).
  *
- * A disconnect -- disconnect(), a peer drop -- closes the queue: receive() yields
- * what was already received, the gap marker of messages dropped that none told yet,
- * then std::nullopt for as long as the consumer stays disconnected, so the loop
- * above ends. After the next connect() (or an
- * auto-reconnect) receive() serves the new connection, starting with anything
- * received before the disconnect and not yet read. Subscriptions are not replayed:
- * subscribe again.
+ * The queue closes when the consumer goes down -- disconnect(), a peer drop with no
+ * auto-reconnect armed, a run that gave up: receive() yields what was already
+ * received, the gap marker of messages dropped that none told yet, then std::nullopt
+ * for as long as the consumer stays down, so the loop above ends. After the next
+ * connect() receive() serves the new connection, starting with anything received
+ * before and not yet read. A loss that an auto-reconnect recovers from leaves the
+ * queue open: receive() waits, then yields a gap marker (`msg->is_gap()`) ahead of
+ * the new link's messages. Every new link, a reconnection's or a connect()'s, replays
+ * the subscriptions the server had confirmed before the consumer is ready.
  */
 template <typename QB_IO_>
 class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>> {
