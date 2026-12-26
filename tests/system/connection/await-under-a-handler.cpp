@@ -30,6 +30,7 @@
  *   - the old link's end is told once and first: what was in flight on it, then the hook, then the new link;
  *   - the new link lives on once the handler has returned, and answers;
  *   - a handler of the new link may do the same again;
+ *   - in a deferred callback, a client that is down fails what it is asked, and the wait hears it (Huly QB-1326);
  *   - a client destroyed while a wait runs, or on any later pass, leaves nothing that reads it (run under ASan).
  */
 
@@ -745,6 +746,21 @@ TEST_F(AwaitEndsTheOldLink, AClientDestroyedOnAnyPassAfterTheHandlerThatWaitedLe
 
 /// The callbacks told while a wait runs, each of which may destroy the client. (A reply handler may not: the read pass
 /// below it is the client's own.)
+TEST_F(AwaitEndsTheOldLink, AWaitInADeferredCallbackHearsAFailureThatIsDeferredToo) {
+    // A client with no link fails a command through defer(): the loop turned by await() runs it, inside a deferred callback.
+    const Watchdog         bound{"AWaitInADeferredCallback"};
+    qb::redis::tcp::client client;
+    int                    failures = 0;
+    bool                   returned = false;
+    qb::io::async::defer([&] {
+        client.ping([&failures](auto &&reply) { failures += !reply.ok(); });
+        client.await();
+        returned = true;
+    });
+    ASSERT_TRUE(run_until([&] { return returned; }));
+    EXPECT_EQ(failures, 1);
+}
+
 enum class Place { failure, hook, connected, verdict, held, down };
 
 TEST_F(AwaitEndsTheOldLink, AClientDestroyedByACallbackOfAWaitLeavesNothingThatReadsIt) {
