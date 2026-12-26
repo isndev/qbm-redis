@@ -42,7 +42,7 @@
 #
 # ANTI-VACUITY
 # ------------
-# ctest counts `Skipped` as passed, and 27 of these 42 tests are `REQUIRES live` -- with no
+# ctest counts `Skipped` as passed, and 30 of these 79 tests are `REQUIRES live` -- with no
 # reachable Redis this lane would run them, skip every one, exit 0 and print `100% tests
 # passed`. So it asserts, separately: a registration floor before the build (module total AND
 # the integration tier on its own), a non-zero translation-unit count, an executable on disk
@@ -100,9 +100,17 @@ concurrency:
 
 jobs:
   tests:
-    name: qbm-redis suite (live redis)
+    name: qbm-redis suite (live redis)${{ matrix.logging == 'OFF' && ', without the logger' || '' }}
     runs-on: ubuntu-24.04 # a named image (Huly QB-1283), the organisation's runners' release: an input of the verdict, moved only by a change run green first; it stops the release float alone -- GitHub still rebuilds it weekly
     timeout-minutes: 90
+
+    # The second row builds qb and this module without the logger (QB_WITH_LOGGING, ON by default): every QB_LOG_* line is
+    # then no code at all, and what only such a line reads is unused. Warnings are errors in the libraries too on that
+    # row, not in the tests alone: an unused name is all this configuration has to say of them (Huly QB-1284).
+    strategy:
+      fail-fast: false
+      matrix:
+        logging: ['ON', 'OFF'] # quoted: a bare ON is a boolean to YAML
 
     services:
       redis:
@@ -184,7 +192,7 @@ jobs:
 
       # A daemon that is merely "started" is not a daemon the tests can reach. Prove the mapped
       # port answers from the runner BEFORE the suite runs, so a container problem reports as
-      # itself rather than as 27 mysterious skips 20 minutes later.
+      # itself rather than as 30 mysterious skips 20 minutes later.
       - name: Prove redis is reachable from the runner
         run: |
           set -euo pipefail
@@ -202,6 +210,8 @@ jobs:
           cmake -S module/.github/ci/superbuild -B build -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DQB_CXX_STANDARD=20 \
+                -DQB_WITH_LOGGING=${{ matrix.logging }} \
+                -DCMAKE_COMPILE_WARNING_AS_ERROR=${{ matrix.logging == 'OFF' && 'ON' || 'OFF' }} \
                 -DCMAKE_C_COMPILER="clang-${LLVM_VERSION}" \
                 -DCMAKE_CXX_COMPILER="clang++-${LLVM_VERSION}" \
                 -DQBM_CI_QB_DIR="${GITHUB_WORKSPACE}/qb" \
@@ -215,6 +225,8 @@ jobs:
             *clang++-${LLVM_VERSION}) ;;
             *) echo "::error::configured with '${got}', not clang++-${LLVM_VERSION}"; exit 1 ;;
           esac
+          grep -qx 'QB_WITH_LOGGING:[A-Z]*=${{ matrix.logging }}' build/CMakeCache.txt ||
+            { echo "::error::the cache does not say QB_WITH_LOGGING=${{ matrix.logging }}, which this row is for"; exit 1; }
 
       # Under both compilers the build profile installs: each has its own option to emit a function nobody calls and makes
       # its own bodies of the same source, so one that differs between the language modes can show under one of them
@@ -233,7 +245,7 @@ jobs:
       # Registration floors need only the configure step, so a suite that vanished from
       # registration fails here rather than being silently absent from the totals later.
       #
-      # The historical floor is a minimum, not the current suite size. SSL tests follow
+      # The floor is what this lane registers. SSL tests follow
       # QB_HAS_SSL, and the Unix-socket transport test is POSIX-only. This Linux lane
       # supplies both capabilities; the private Unix Redis wrapper below must execute
       # that test, never turn an unavailable fixture into a successful empty run.
@@ -253,12 +265,12 @@ jobs:
             fi
           }
 
-          check "qbm-redis (integration tier)" "$(count -L 'module:qbm-redis' -L 'tier:integration')" 27
+          check "qbm-redis (integration tier)" "$(count -L 'module:qbm-redis' -L 'tier:integration')" 30
           total="$(count -L 'module:qbm-redis')"
-          check "qbm-redis (total)" "${total}" 42
+          check "qbm-redis (total)" "${total}" 79
 
           # Every later step gates on the same number; computing it twice is how the two drift.
-          echo "QBM_TEST_FLOOR=42" >> "${GITHUB_ENV}"
+          echo "QBM_TEST_FLOOR=79" >> "${GITHUB_ENV}"
           exit "${fail}"
 
       # Build this module's test binaries only -- not qb's own ~174, which this lane does not
@@ -383,7 +395,7 @@ jobs:
           # The floor is computed once, in the registration step, and carried here through
           # GITHUB_ENV. A 0 means that step never ran, which is itself a failure: it would let
           # an empty report satisfy `total >= floor`.
-          if floor < 42:
+          if floor < 79:
               print(f"::error::floor is {floor}; the registration step did not run or did not export one"); bad = True
           if total < floor:
               print(f"::error::only {total} qbm-redis tests in the report, floor is {floor}"); bad = True
