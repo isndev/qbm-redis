@@ -102,13 +102,12 @@ once.
 worth something because the workflow asserts, separately: a registration floor taken before the
 build (the module total **and** the integration tier on its own), a non-zero translation-unit count,
 an executable on disk for every registered test, an **executed** floor, and `skipped == 0`. With no
-reachable Redis, 27 tests would self-skip, `ctest` would exit 0 and print `100% tests passed` — that
+reachable Redis, the integration tier would self-skip, `ctest` would exit 0 and print `100% tests passed` — that
 outcome fails this lane. A floor may only ever go **up**.
 
-The current source roster has 14 unit, 6 unconditional system, 1 `REQUIRES ssl` system, and
-27 integration registrations: 47 without SSL or 48 with SSL. These are roster counts, not
-results from a fresh CI run; report registered / executed / skipped for each run. The CI floor
-remains a minimum, not an exact count. A future capability change needs a matching floor review.
+The floors in `tests.yml` are what this lane registers, with SSL; a build without it registers fewer.
+Report registered / executed / skipped for each run. A change of what the lane's host can build needs
+a matching floor review.
 
 ## Immutable service images
 
