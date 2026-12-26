@@ -473,6 +473,10 @@ by `qb_register_module`, so you do not add it by hand. Because the target propag
 if `QB_CXX_STANDARD=23`**. The coroutine API (`co_await`) needs at least C++20.
 <!-- src: qb/cmake/qbConfig.cmake:250-251 (C++20 by default, 23 allowed), qb/cmake/qbFunctions.cmake:112 (the standard a target propagates) -->
 
+With GCC 13, a command given a braced list of strings inside its own `co_await` —
+`co_await redis.eval<long long>(script, {key}, {token})` — makes the compiler crash: name the list before the call. qb's
+[INSTALL.md](https://github.com/isndev/qb/blob/main/INSTALL.md) has the details, under *Known-bad toolchain*.
+
 Two build-time conditions are worth knowing:
 
 - The module **silently skips itself** if the qb framework is not configured (`CMakeLists.txt` early-returns when
