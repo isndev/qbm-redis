@@ -42,7 +42,9 @@
  *     timeout; work submitted when no run is armed fails at once;
  *   - R8: state() walks idle -> connecting -> handshaking -> ready -> reconnecting -> ... -> down, and
  *     on_connected / on_disconnected strictly alternate, on_down closing the sequence;
- *   - QB-1000 (the redis part): connect_awaiter is neither copyable nor movable.
+ *   - QB-1000 (the redis part): connect_awaiter is neither copyable nor movable;
+ *   - QB-1284: the connect timeout is one clock an attempt -- each attempt of a run has the whole of it, and a policy
+ *     that gives zero or less takes the client's own 3 s.
  */
 
 #include <gtest/gtest.h>
@@ -50,6 +52,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 #include <qb/io/async.h>
@@ -488,6 +491,67 @@ TEST_F(ReconnectContract, AHandshakePastItsDeadlineFailsTheConnect) {
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
     // Huly QB-1283: the work it held says how the attempt ended, as a spent run's does.
     EXPECT_EQ(held.error, "connect failed -- the attempt: handshake timed out");
+}
+
+// Huly QB-1284: one clock an attempt. The second attempt of a run starts its own when it begins, after the back-off: it
+// does not find the first one's spent.
+TEST_F(ReconnectContract, EachAttemptOfARunHasTheWholeConnectTimeout) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    bool       done = false, ok = true;
+    const auto start = std::chrono::steady_clock::now();
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        ok = co_await client.connect_with_retry(
+            qb::redis::RetryPolicy{}.with_max_attempts(2).with_initial_delay(1ms).with_connect_timeout(200ms).with_jitter(false));
+        done = true;
+    });
+    auto first = server.accept();
+    ASSERT_TRUE(first);
+    ASSERT_EQ(first->expect(1).size(), 1u); // AUTH, never answered
+    auto second = server.accept();
+    ASSERT_TRUE(second) << "the second attempt was not made";
+    ASSERT_EQ(second->expect(1).size(), 1u) << "the second attempt had no time left for its AUTH";
+    ASSERT_TRUE(run_until([&] { return done; }));
+    EXPECT_FALSE(ok);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, 400ms) << "two attempts of 200 ms each";
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::retries_exhausted);
+}
+
+// A policy whose connect_timeout is zero or less gives no bound of its own: the attempt has the client's 3 s.
+TEST_F(ReconnectContract, APolicyWhoseConnectTimeoutIsZeroOrLessTakesTheClientsOwn) {
+    for (const qb::duration given : {qb::duration::zero(), qb::duration{-1s}}) {
+        FakeRedis server;
+        Client    client{server.uri()};
+        client.with_auth("s3cret");
+        bool done = false;
+        qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+            (void) co_await client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(1).with_connect_timeout(given));
+            done = true;
+        });
+        auto peer = server.accept();
+        ASSERT_TRUE(peer);
+        ASSERT_EQ(peer->expect(1).size(), 1u); // AUTH, never answered
+        settle(400ms);
+        EXPECT_FALSE(done) << "the attempt ended on a deadline the policy did not give";
+        EXPECT_EQ(client.state(), qb::io::connection_state::handshaking);
+        client.disconnect();
+        ASSERT_TRUE(run_until([&] { return done; }));
+    }
+}
+
+// The clock of a connect starts when the client accepts it, not when the loop first runs it: one accepted with 50 ms on a
+// thread that does not run its loop for longer has spent them, and dials nothing. It had the 50 ms from its first turn.
+TEST_F(ReconnectContract, TheClockOfAConnectStartsWhenTheClientAcceptsIt) {
+    FakeRedis           server;
+    Client              client{server.uri()};
+    std::optional<bool> answer;
+    client.connect([&](bool ok) { answer = ok; }, 50ms);
+    std::this_thread::sleep_for(150ms); // the loop does not run: the attempt has not begun
+    ASSERT_TRUE(run_until([&] { return answer.has_value(); }));
+    EXPECT_FALSE(*answer) << "a connect accepted with 50 ms was made 150 ms later";
+    EXPECT_EQ(client.state(), qb::io::connection_state::down);
+    EXPECT_FALSE(server.has_pending_connection(100ms)) << "it dialled past its deadline";
 }
 
 // ---------------------------------------------------------------------------------------------- R1

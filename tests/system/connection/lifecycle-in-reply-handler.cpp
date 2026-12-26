@@ -31,6 +31,9 @@
  * up, takes commands and answers them; nothing the old link's read had buffered reaches the new one. The consumers
  * share the connector: the messages one read brought behind the one whose callback ended the link are dropped too.
  * Outside any dispatch `setup_connection()` installs its link before it returns, as it always did.
+ *
+ * The wait for the old link's end is a part of the attempt that makes it, under the attempt's one deadline (Huly QB-1284):
+ * a handler that runs the loop past it is told that its connect failed, and the handshake has what that wait left.
  */
 
 #include <gtest/gtest.h>
@@ -158,6 +161,13 @@ bulk(std::string const &s) {
 std::string
 push_message(std::string const &channel, std::string const &payload) {
     return ">3\r\n" + bulk("message") + bulk(channel) + bulk(payload);
+}
+
+/// Sets `*marked` once `wait` has passed, from the loop.
+qb::io::async::task<void>
+mark_after(std::chrono::milliseconds wait, bool *marked) {
+    co_await qb::io::async::sleep(wait);
+    *marked = true;
 }
 
 /// What the client told its application, in order.
@@ -1190,4 +1200,120 @@ TYPED_TEST(DestroyedByWhatItTells, NothingReadsTheClientAfterwards) {
         for (const Told_by by : row.tellers)
             if (this->has_command_timeout || (row.end != End::times_out && row.end != End::held_too_long))
                 this->run(row.end, by);
+}
+
+// ---------------------------------------------------------------------------------------- QB-1284
+
+// The connect timeout is the attempt's, and the wait for the old link's end is a part of the attempt. A handler that ends
+// its link, connects and runs the loop past that deadline is told that its connect failed. With no bound on that wait it
+// was never told: the handler waited for a link that waited for the handler.
+TEST_F(LifecycleInReplyHandler, AConnectMadeInAReplyHandlerThatRunsTheLoopPastItsDeadlineIsToldSoUnderIt) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    auto      first = connect(client, server);
+    ASSERT_TRUE(first);
+
+    bool        connect_called = false, connected_again = true, called_under_the_handler = false;
+    int         held_told = 0;
+    std::string held_error;
+    client.command<std::string>(
+        [&](qb::redis::Reply<std::string> &&) {
+            client.disconnect();
+            client.connect(
+                [&](bool ok) {
+                    connected_again = ok;
+                    connect_called  = true;
+                },
+                client.uri(), 200ms);
+            client.command<std::string>(
+                [&](qb::redis::Reply<std::string> &&r) {
+                    ++held_told;
+                    held_error = r.error();
+                },
+                "GET", "held");                                // connecting: held by the attempt
+            run_until([&] { return connect_called; }, 2000ms); // the handler waits for its connect, the loop turns under it
+            called_under_the_handler = connect_called;
+        },
+        "GET", "a");
+    ASSERT_TRUE(first->expect(1));
+    first->send(bulk("va"));
+
+    ASSERT_TRUE(run_until([&] { return connect_called; }));
+    EXPECT_TRUE(called_under_the_handler) << "the attempt's deadline did not end its wait for the old link's end";
+    EXPECT_FALSE(connected_again);
+    EXPECT_EQ(client.state(), qb::io::connection_state::down);
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+    EXPECT_EQ(held_told, 1);
+    EXPECT_EQ(held_error, "connect failed -- the attempt: connect timed out: the last link's teardown was not over at the attempt's deadline");
+}
+
+// The handshake has what the steps before it left of the attempt, not the whole again. The handler holds the old link for
+// 300 ms of a connect of 400 ms, and the server never answers the AUTH of the new link: the connect is told before a mark
+// set 600 ms after it was made. With a clock of its own the handshake ran to 700 ms.
+TEST_F(LifecycleInReplyHandler, TheHandshakeHasWhatTheWaitForTheOldLinksEndLeftOfTheAttempt) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    auto      first = connect(client, server);
+    ASSERT_TRUE(first);
+
+    bool connect_called = false, connected_again = true, marked = false, marked_when_told = true;
+    client.command<std::string>(
+        [&](qb::redis::Reply<std::string> &&) {
+            client.disconnect();
+            client.with_auth("s3cret"); // the next link's handshake waits for an answer
+            qb::io::async::coro_scheduler().spawn(mark_after(600ms, &marked));
+            client.connect(
+                [&](bool ok) {
+                    connected_again  = ok;
+                    marked_when_told = marked;
+                    connect_called   = true;
+                },
+                client.uri(), 400ms);
+            run_until([] { return false; }, 300ms); // the old link's end waits for this handler
+        },
+        "GET", "a");
+    ASSERT_TRUE(first->expect(1));
+    first->send(bulk("va"));
+
+    ASSERT_TRUE(run_until([&] { return connect_called; }));
+    EXPECT_FALSE(connected_again);
+    EXPECT_FALSE(marked_when_told) << "the handshake was given the whole connect timeout again";
+    ASSERT_TRUE(run_until([&] { return marked; })); // it writes to this frame
+}
+
+// An adoption has the client's own 3 s the same way, from setup_connection(): the wait for the old link's end is in them.
+TEST_F(LifecycleInReplyHandler, ASetupConnectionMadeInAReplyHandlerThatRunsTheLoopPastItsDeadlineFailsUnderIt) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    auto      first = connect(client, server);
+    ASSERT_TRUE(first);
+
+    bool        adopted = false, down_under_the_handler = false;
+    int         held_told = 0;
+    std::string held_error;
+    client.command<std::string>(
+        [&](qb::redis::Reply<std::string> &&) {
+            client.disconnect();
+            qb::io::tcp::socket fresh;
+            ASSERT_EQ(fresh.connect_v4("127.0.0.1", server.port), 0);
+            adopted = client.setup_connection(server.uri(), std::move(fresh));
+            client.command<std::string>(
+                [&](qb::redis::Reply<std::string> &&r) {
+                    ++held_told;
+                    held_error = r.error();
+                },
+                "GET", "held");
+            run_until([&] { return held_told != 0; }, 5000ms);
+            down_under_the_handler = client.state() == qb::io::connection_state::down;
+        },
+        "GET", "a");
+    ASSERT_TRUE(first->expect(1));
+    first->send(bulk("va"));
+
+    ASSERT_TRUE(run_until([&] { return held_told != 0; }));
+    EXPECT_TRUE(adopted);
+    EXPECT_TRUE(down_under_the_handler) << "the adoption's deadline did not end its wait for the old link's end";
+    EXPECT_EQ(held_told, 1);
+    EXPECT_EQ(held_error, "connect failed -- the attempt: connect timed out: the last link's teardown was not over at the attempt's deadline");
+    EXPECT_EQ(client.state(), qb::io::connection_state::down);
 }

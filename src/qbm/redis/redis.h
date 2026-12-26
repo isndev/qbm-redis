@@ -245,8 +245,9 @@ namespace qb::redis {
  * Used by connect_with_retry() and enable_auto_reconnect(). The same type as `qb::http::RetryPolicy`:
  * exponential backoff from `initial_delay` by `multiplier` up to `max_delay`, jittered by a quarter
  * either way, `max_attempts` per run (-1 = unlimited), `on_retry(attempt, next_delay)` before each
- * wait. Its `connect_timeout` bounds each attempt's connect; zero (the default) means the 3 s a plain
- * `connect()` takes.
+ * wait. Its `connect_timeout` bounds each attempt WHOLE, from its beginning to `ready` -- the transport,
+ * the wait for the previous link's end and the handshake under one clock, never started again for a
+ * step; zero or less (the default) means the 3 s a plain `connect()` takes.
  */
 using RetryPolicy = qb::io::reconnect_policy;
 
@@ -650,20 +651,45 @@ private:
     std::shared_ptr<link_gate> _link_gate{std::make_shared<link_gate>()};
 
     /**
-     * @brief Suspends an attempt or an adoption while the last link's teardown is owed or running.
+     * @brief Suspends an attempt or an adoption while the last link's teardown is owed or running, until its deadline.
      * @details Resumed by `tell_loss_()`, from the scheduler's next drain. A link installed before that was
      *          installed over the link being torn down: `install_link_()` replaces the transport and resets the io
      *          state the teardown still reads -- and what was in flight on the old link would fail, and its hook be
      *          called, once the new one is up. A wait made under the old link's own frame, `await()`, ends that
-     *          teardown itself first (`end_old_link_()`). Neither copyable nor movable: its place in the list is its own.
+     *          teardown itself first (`end_old_link_()`). The deadline is the attempt's one deadline, given as an
+     *          instant: the wait has what the transport left of it and starts no clock of its own, and a handler that
+     *          runs the loop under the old link past it is told that its connect failed (Huly QB-1284). The timer is this
+     *          frame's own, armed only for a wait that is made: a frame destroyed while it waits stops it, and one refused
+     *          its memory is an attempt that failed. Neither copyable nor movable: its place in the list is its own.
      */
     struct link_ended_awaiter {
-        connector                 &_client;
-        std::shared_ptr<link_gate> _gate;
-        std::coroutine_handle<>    _self;
+        /// The deadline's turn: still in the list, the frame was neither released nor destroyed, and is resumed once. A
+        /// resumption there is no memory to queue leaves it in the list: the end of the link resumes it.
+        struct expiry {
+            link_ended_awaiter *wait;
 
-        explicit link_ended_awaiter(connector &client) noexcept
-            : _client(client) {}
+            void
+            operator()() const {
+                auto      &waiters = wait->_gate->waiters;
+                const auto place   = std::find(waiters.begin(), waiters.end(), wait->_self);
+                if (place == waiters.end())
+                    return; // tell_loss_() took the list: its resumption is queued already
+                ::qb::io::async::resume_via_current(wait->_self);
+                waiters.erase(place);
+                wait->_expired = true;
+            }
+        };
+
+        connector                                          &_client;
+        qb::mono_time                                       _until; ///< where the attempt's deadline falls
+        std::shared_ptr<link_gate>                          _gate;
+        std::coroutine_handle<>                             _self;
+        std::optional<qb::io::async::ScopedTimeout<expiry>> _deadline;
+        bool                                                _expired = false;
+
+        link_ended_awaiter(connector &client, qb::mono_time until) noexcept
+            : _client(client)
+            , _until(until) {}
         link_ended_awaiter(link_ended_awaiter const &)            = delete;
         link_ended_awaiter(link_ended_awaiter &&)                 = delete;
         link_ended_awaiter &operator=(link_ended_awaiter const &) = delete;
@@ -685,12 +711,17 @@ private:
             _gate = _client._link_gate;
             _self = h;
             _gate->waiters.push_back(h);
+            // A deadline already past falls at once, here: the frame is in the list, and resumes from the scheduler.
+            _deadline.emplace(expiry{this}, left_until_(_until));
             return true;
         }
 
-        void
+        /// false: the deadline fell first.
+        [[nodiscard]] bool
         await_resume() noexcept {
-            _self = {}; // resumed: tell_loss_() took the list
+            _self = {}; // resumed: its place in the list was taken
+            _deadline.reset();
+            return !std::exchange(_expired, false);
         }
     };
 
@@ -1266,7 +1297,7 @@ private:
         QB_LOG_INFO("[qbm][redis] auto-reconnect starting...");
         bool ok = false;
         try {
-            ok = co_await establish_(std::move(policy), run_mode::recovery, alive, epoch);
+            ok = co_await establish_(std::move(policy), run_mode::recovery, alive, epoch, qb::mono_now());
         } catch (...) {
             end_run_(run_mode::recovery, *alive, epoch);
         }
@@ -1279,9 +1310,27 @@ private:
         }
     }
 
+    /// The client's own bound of an attempt, which a policy that gives none, or zero or less, takes.
+    static constexpr qb::duration default_attempt_timeout = std::chrono::seconds(3);
+
     [[nodiscard]] static qb::duration
     attempt_timeout_(RetryPolicy const &policy) noexcept {
-        return policy.connect_timeout > qb::duration::zero() ? policy.connect_timeout : qb::duration{std::chrono::seconds(3)};
+        return policy.connect_timeout > qb::duration::zero() ? policy.connect_timeout : default_attempt_timeout;
+    }
+
+    /// Where the one deadline of an attempt falls: `limit` after it `began` -- an instant never reached for a limit the
+    /// clock cannot hold. Every step of the attempt -- the transport, the wait for the last link's end, the handshake --
+    /// is bounded by this instant: none starts a clock of its own (Huly QB-1284).
+    [[nodiscard]] static qb::mono_time
+    attempt_deadline_(qb::mono_time const began, qb::duration const limit) noexcept {
+        return limit < qb::mono_time::max() - began ? began + std::chrono::duration_cast<qb::mono_time::duration>(limit) : qb::mono_time::max();
+    }
+
+    /// What is left of an attempt before `until`; zero or less: its deadline has fallen. Asked before each step that is
+    /// given a duration: qb-io's connector reads one that is not positive as no deadline.
+    [[nodiscard]] static qb::duration
+    left_until_(qb::mono_time const until) noexcept {
+        return std::chrono::duration_cast<qb::duration>(until - qb::mono_now());
     }
 
     /// A callable a coroutine of the client holds for itself. Its frame may end under the client's own read, when a handler
@@ -1311,9 +1360,11 @@ private:
      * @param policy The attempts and their backoff (one attempt for a plain connect()).
      * @param mode A plain connect() (its failure is the link's cause), an explicit run (connect_with_retry),
      *             or the reconnection run (state `reconnecting` between attempts).
+     * @param began When the first attempt was accepted: its clock starts there, each later attempt's when it begins,
+     *              after the back-off. One clock an attempt, the policy's `connect_timeout` long (Huly QB-1284).
      */
     qb::io::async::task<bool>
-    establish_(RetryPolicy policy, run_mode mode, std::shared_ptr<bool> alive, std::uint64_t epoch) {
+    establish_(RetryPolicy policy, run_mode mode, std::shared_ptr<bool> alive, std::uint64_t epoch, qb::mono_time began) {
         static thread_local std::mt19937               rng_{std::random_device{}()};
         const held_by_frame<decltype(policy.on_retry)> on_retry{*this, alive, policy.on_retry};
         const auto         between = mode == run_mode::recovery ? qb::io::connection_state::reconnecting : qb::io::connection_state::connecting;
@@ -1323,10 +1374,11 @@ private:
         while (policy.allows_attempt(attempt)) {
             if (!*alive || epoch != _epoch)
                 co_return false;
-            ++attempt;
+            if (++attempt != 1)
+                began = qb::mono_now();
             _state = between;
             try {
-                outcome = co_await attempt_(limit, alive, epoch);
+                outcome = co_await attempt_(limit, attempt_deadline_(began, limit), alive, epoch);
             } catch (...) {
                 outcome = attempt_threw_(*alive, epoch);
             }
@@ -1356,11 +1408,16 @@ private:
         co_return false;
     }
 
-    /// One attempt: the transport, then the handshake on the new link.
+    /// One attempt: the transport, the wait for the last link's end, then the handshake on the new link, all before
+    /// `until` -- the attempt's one deadline, `limit` after it began. A step is given what the steps before it left; with
+    /// nothing left the attempt has failed, by its deadline (Huly QB-1284).
     qb::io::async::task<attempt_outcome>
-    attempt_(qb::duration limit, std::shared_ptr<bool> alive, std::uint64_t epoch) {
+    attempt_(qb::duration limit, qb::mono_time until, std::shared_ptr<bool> alive, std::uint64_t epoch) {
         _attempt_error.clear(); // this attempt's own end says how it ended
-        auto sock = co_await transport_awaiter{*this, limit};
+        const qb::duration for_transport = left_until_(until);
+        if (for_transport <= qb::duration::zero()) [[unlikely]]
+            co_return out_of_time_(); // before it ran: nothing was dialled
+        auto sock = co_await transport_awaiter{*this, for_transport};
         if (!*alive || epoch != _epoch)
             co_return attempt_outcome::cancelled; // the socket closes with this frame
         if (!sock.is_open()) {
@@ -1369,12 +1426,27 @@ private:
             co_return attempt_outcome::unreachable;
         }
         // Never over a link whose teardown is owed or running: a caller that ended its link from that link's own
-        // reply handler and then ran the loop is still on the stack, and `on(disconnected)` has not run.
-        co_await link_ended_awaiter{*this};
+        // reply handler and then ran the loop is still on the stack, and `on(disconnected)` has not run. The wait is
+        // the attempt's too: once its deadline has fallen the attempt is over, whatever holds the link then.
+        const bool link_ended = co_await link_ended_awaiter{*this, until};
         if (!*alive || epoch != _epoch)
             co_return attempt_outcome::cancelled; // the socket closes with this frame
+        if (!link_ended) {
+            _attempt_error = "connect timed out: the last link's teardown was not over at the attempt's deadline";
+            co_return attempt_outcome::unreachable; // the socket closes with this frame: nothing was written on it
+        }
+        const qb::duration for_handshake = left_until_(until);
+        if (for_handshake <= qb::duration::zero()) [[unlikely]]
+            co_return out_of_time_(); // the socket closes with this frame: nothing was written on it
         install_link_(std::move(sock));
-        co_return co_await handshake_(limit, alive, epoch);
+        co_return co_await handshake_(limit, for_handshake, alive, epoch);
+    }
+
+    /// An attempt whose deadline fell between two of its steps, before a link of its own was installed.
+    [[nodiscard]] attempt_outcome
+    out_of_time_() {
+        _attempt_error = "connect timed out";
+        return attempt_outcome::unreachable;
     }
 
     /// Whether the handshake has anything to do beyond the transport.
@@ -1383,22 +1455,24 @@ private:
         return _hs_resp3 || _hs_password || _hs_db || _hs_hook || derived().has_session_to_replay_();
     }
 
-    /// The handshake's deadline: an attempt that is still handshaking when it falls is a transport failure, and one whose
-    /// deadline there is no memory to wait for ends at once (Huly QB-1284).
+    /// The attempt's deadline, armed for what the steps before the handshake left of it (`left`; `limit`: the whole, what
+    /// the log says): an attempt that is still handshaking when it falls is a transport failure, and one whose deadline
+    /// there is no memory to wait for ends at once (Huly QB-1284).
     qb::io::async::task<void>
-    handshake_deadline_(std::uint64_t id, qb::duration limit, std::shared_ptr<bool> alive) {
+    handshake_deadline_(std::uint64_t id, qb::duration limit, qb::duration left, std::shared_ptr<bool> alive) {
         if (!*alive)
             co_return;
         bool waited = true;
         try {
-            co_await qb::io::async::sleep(limit);
+            co_await qb::io::async::sleep(left);
         } catch (...) { // std::bad_alloc
             waited = false;
         }
         if (!*alive || _live_handshake != id)
             co_return;
         if (waited)
-            QB_LOG_WARN("[qbm][redis] handshake did not complete within " << qb::detail::to_ev_seconds(limit) << "s; dropping the link");
+            QB_LOG_WARN("[qbm][redis] the connection was not ready within " << qb::detail::to_ev_seconds(limit)
+                                                                            << "s of its attempt's beginning; dropping the link");
         else
             QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the handshake; dropping the link");
         _attempt_error = detail::told_text(waited ? "handshake timed out" : "no memory for the deadline of the handshake");
@@ -1410,10 +1484,11 @@ private:
      * @details Each step writes through a `handshake_client` that only this handshake can use. A reply that
      *          comes back as a server error refuses the handshake for good -- unless it is a transient one
      *          (LOADING, BUSY, TRYAGAIN, MASTERDOWN), which drops the link and lets the run try again. A link
-     *          lost on the way, or past `limit`, is a transport failure whatever the step said.
+     *          lost on the way, or past the attempt's deadline -- `left` from here, of the `limit` the attempt began
+     *          with --, is a transport failure whatever the step said.
      */
     qb::io::async::task<attempt_outcome>
-    handshake_(qb::duration limit, std::shared_ptr<bool> alive, std::uint64_t epoch) {
+    handshake_(qb::duration limit, qb::duration left, std::shared_ptr<bool> alive, std::uint64_t epoch) {
         const std::uint64_t id = ++_handshake_seq;
         _live_handshake        = id;
         // An adopted link may be lost before this first runs, and ready would then never be left: judged below, as a step is.
@@ -1421,7 +1496,7 @@ private:
             enter_ready_();
             co_return attempt_outcome::ready;
         }
-        ::qb::io::async::coro_scheduler().spawn(handshake_deadline_(id, limit, alive));
+        ::qb::io::async::coro_scheduler().spawn(handshake_deadline_(id, limit, left, alive));
         handshake_client hs{derived(), alive, id};
         // Judges one step: nullopt when the handshake may go on, else how this attempt ends.
         auto judge = [&](bool ok, bool had_reply, std::string const &error) -> std::optional<attempt_outcome> {
@@ -1514,11 +1589,13 @@ private:
         return true;
     }
 
+    /// `began`: when the connect() was accepted -- its attempt's clock starts there, not when this first runs.
     qb::io::async::task<void>
-    connect_flow_(RetryPolicy policy, std::shared_ptr<connect_completion> done, std::shared_ptr<bool> alive, std::uint64_t epoch) {
+    connect_flow_(RetryPolicy policy, std::shared_ptr<connect_completion> done, std::shared_ptr<bool> alive, std::uint64_t epoch,
+                  qb::mono_time began) {
         bool ok = false;
         try {
-            ok = co_await establish_(std::move(policy), run_mode::single, alive, epoch);
+            ok = co_await establish_(std::move(policy), run_mode::single, alive, epoch, began);
         } catch (...) {
             end_run_(run_mode::single, *alive, epoch);
         }
@@ -1537,7 +1614,7 @@ private:
         const auto epoch = _epoch;
         bool       ok    = false;
         try {
-            ok = co_await establish_(std::move(policy), run_mode::run, alive, epoch);
+            ok = co_await establish_(std::move(policy), run_mode::run, alive, epoch, qb::mono_now());
         } catch (...) {
             end_run_(run_mode::run, *alive, epoch);
         }
@@ -1552,7 +1629,7 @@ private:
             return false;
         try {
             auto policy = RetryPolicy{}.with_max_attempts(1).with_connect_timeout(timeout);
-            ::qb::io::async::coro_scheduler().spawn(connect_flow_(std::move(policy), std::move(done), _alive, _epoch));
+            ::qb::io::async::coro_scheduler().spawn(connect_flow_(std::move(policy), std::move(done), _alive, _epoch, qb::mono_now()));
         } catch (...) {
             _state = before; // the caller is told by what is thrown: nothing was started
             throw;
@@ -2134,10 +2211,12 @@ public:
             return false;
         _uri = std::move(uri);
         try {
+            // The adoption's one deadline, from here: the wait for the last link's end and the handshake share it.
+            const auto until = attempt_deadline_(qb::mono_now(), default_attempt_timeout);
             if (_link_ending || ended_socket_(raw_io)) {
-                ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::move(raw_io), _alive, _epoch));
+                ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::move(raw_io), until, _alive, _epoch));
             } else {
-                ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::nullopt, _alive, _epoch)); // runs from the loop
+                ::qb::io::async::coro_scheduler().spawn(adopted_flow_(std::nullopt, until, _alive, _epoch)); // runs from the loop
                 install_link_(std::move(raw_io));
             }
         } catch (...) {
@@ -2324,25 +2403,31 @@ public:
     }
 
 private:
+    /// `until`: the adoption's one deadline, 3 s after `setup_connection()` took the socket.
     qb::io::async::task<void>
-    adopted_flow_(std::optional<typename QB_IO_::transport_io_type> owed, std::shared_ptr<bool> alive, std::uint64_t epoch) {
+    adopted_flow_(std::optional<typename QB_IO_::transport_io_type> owed, qb::mono_time until, std::shared_ptr<bool> alive,
+                  std::uint64_t epoch) {
         if (!*alive || epoch != _epoch)
             co_return; // superseded, or the client is gone: a socket still held closes with this frame
         auto outcome = attempt_outcome::unreachable;
         try {
             if (owed) {
                 // The socket of an adoption made while the last link's teardown was owed or running: installed once
-                // that teardown is over -- which it is by now, unless the caller ran the loop under it.
-                co_await link_ended_awaiter{*this};
+                // that teardown is over -- which it is by now, unless the caller ran the loop under it: past the
+                // adoption's deadline, it has failed.
+                const bool link_ended = co_await link_ended_awaiter{*this, until};
                 if (!*alive || epoch != _epoch)
                     co_return;
-                if (char const *const ended = ended_socket_(*owed))
+                if (!link_ended)
+                    _attempt_error = "connect timed out: the last link's teardown was not over at the attempt's deadline";
+                else if (char const *const ended = ended_socket_(*owed))
                     _attempt_error = ended;
                 else
                     install_link_(std::move(*owed));
             }
+            // A deadline that has fallen already is the handshake's first turn: its link goes as one that timed out.
             if (!owed || _link_open)
-                outcome = co_await handshake_(qb::duration{std::chrono::seconds(3)}, alive, epoch);
+                outcome = co_await handshake_(default_attempt_timeout, left_until_(until), alive, epoch);
         } catch (...) {
             outcome = attempt_threw_(*alive, epoch);
         }
