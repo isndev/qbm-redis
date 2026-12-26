@@ -77,7 +77,7 @@ is truthy when the server answered `OK`. `Reply<status>` itself is truthy when t
 layers if you need to distinguish a transport error from a non-`OK` server answer —
 see [error_handling.md](./error_handling.md).
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1371-1373 (the Reply bool conversion), src/qbm/redis/types.h:564 (status) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1372-1374 (the Reply bool conversion), src/qbm/redis/types.h:564 (status) -->
 
 ### Structured replies decode to `qb::json`
 

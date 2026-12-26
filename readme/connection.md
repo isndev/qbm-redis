@@ -88,7 +88,7 @@ Everything lives in `namespace qb::redis`. The transport-bound aliases you insta
 | `qb::redis::tcp::pipeline`                    | plaintext TCP | named callback-pipelining wrapper                                              |
 | `qb::redis::tcp::cb_consumer` / `co_consumer` | plaintext TCP | pub/sub consumers (see [subscription_commands.md](./subscription_commands.md)) |
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:6246-6272 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:6266-6292 -->
 
 `qb::redis::tcp::client` is the alias for `qb::redis::detail::Redis<qb::io::transport::tcp>`; `database<QB_IO_>` is the
 generic template behind it. All the command mixins (`connection_commands`, `string_commands`, …) are inherited by this
@@ -132,13 +132,13 @@ instead be selected by setting `REDIS_UNIX_SOCKET` before running CTest directly
 four coroutine overloads and two callback overloads:
 
 ```cpp
-// Coroutine form — qbm/redis/src/qbm/redis/redis.h:2215-2230
+// Coroutine form — qbm/redis/src/qbm/redis/redis.h:2230-2245
 [[nodiscard]] connect_awaiter connect();                     // use the stored URI, 3s default timeout
 [[nodiscard]] connect_awaiter connect(qb::io::uri uri);      // connect to this URI: the client's once the attempt begins
 [[nodiscard]] connect_awaiter connect(qb::duration timeout); // stored URI, custom timeout
 [[nodiscard]] connect_awaiter connect(qb::io::uri uri, qb::duration timeout);
 
-// Callback form — qbm/redis/src/qbm/redis/redis.h:2275-2285
+// Callback form — qbm/redis/src/qbm/redis/redis.h:2291-2301
 template <std::invocable<bool> Func>
 void connect(Func &&func, qb::io::uri uri, qb::duration timeout = std::chrono::seconds(3));
 template <std::invocable<bool> Func>
@@ -148,7 +148,7 @@ void connect(Func &&func, qb::duration timeout = std::chrono::seconds(3));
 A callback given by name is copied, a temporary is moved in, and `std::ref(callback)` shares the caller's
 ([commands_overview.md](./commands_overview.md)).
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2102-2230,2275-2285 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2110-2245,2291-2301 -->
 
 The default connect timeout is **3 seconds** (`qb::duration`), and it bounds the attempt whole: the transport, the
 wait for the previous link's end and the handshake share one clock, which starts when the connect is accepted and is
@@ -311,7 +311,7 @@ redis.connect([&redis](bool connected) {
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2275-2285 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2291-2301 -->
 
 `set_uri(uri)` updates the stored endpoint without connecting; a later argument-less `connect()` uses it. `uri()`
 returns the current endpoint. `is_connected()` is `true` while the client is ready -- connected and its handshake run
@@ -338,7 +338,7 @@ if (!co_await redis.connect())           // true once all of the above ran
     co_return;
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:1549-1623 (the handshake, in order: HELLO 3 or AUTH, SELECT, the hook, the replay), 2436-2487 (set_handshake, with_auth, with_select, with_resp3) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:1549-1623 (the handshake, in order: HELLO 3 or AUTH, SELECT, the hook, the replay), 2516-2563 (set_handshake, with_auth, with_select, with_resp3) -->
 
 The order is fixed: HELLO 3 (with `AUTH user password` when credentials are set) or AUTH alone, then SELECT, then the
 hook. The hook writes through the `handshake_client&` it is given, never
@@ -381,7 +381,7 @@ if (!co_await redis.connect())
 #endif
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2362-2389 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2380-2407 -->
 
 `set_verify_peer(bool)` toggles TLS chain + hostname verification; it **defaults to `true`** and must be set before
 `connect()`. `verify_peer()` reads the current setting. For a **private CA**, call `set_ssl_root_cert(path)` (a PEM
@@ -543,7 +543,7 @@ if (!r) {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:3348-3405 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:3366-3423 -->
 
 The queue is swapped *before* the drain loop so that a failing handler may legitimately re-issue a command without
 that brand-new command being failed by the same loop. Where it goes then depends on the state the client is in:
@@ -646,7 +646,7 @@ redis.set_command_timeout(500ms);   // arm
 // redis.set_command_timeout(qb::duration::zero());  // disarm
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4000-4036 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4018-4054 -->
 
 This is **not a per-command timer.** A FIFO-pipelined protocol cannot fail one mid-queue command without desynchronizing
 every later reply, so the only safe action on a stall is to drop the connection. Blocking commands (`BLPOP`, `WAIT`,
@@ -690,7 +690,7 @@ _redis.on_command_complete([this, metrics = _metrics_id](qb::redis::command_info
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/stats.h:489-503 (command_info), :562-576 (stats), :509-553 (latency_histogram); qbm/redis/src/qbm/redis/redis.h:4045-4091 (set_latency_stats, latency, on_command_complete), qbm/redis/src/qbm/redis/redis.h:2966-3040 (each command counted once, inline at the dispatch; latency and the hook out of line) -->
+<!-- src: qbm/redis/src/qbm/redis/stats.h:489-503 (command_info), :562-576 (stats), :509-553 (latency_histogram); qbm/redis/src/qbm/redis/redis.h:4063-4109 (set_latency_stats, latency, on_command_complete), qbm/redis/src/qbm/redis/redis.h:2984-3058 (each command counted once, inline at the dispatch; latency and the hook out of line) -->
 
 ---
 

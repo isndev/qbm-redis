@@ -103,7 +103,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `attributes()` is then a `std::optional<parser::Map>`, no pointer): binding
   `auto const &` to it, or a range-for over it, is safe; a non-const `T &` is not accepted.
   Metadata blocks are not merged; moving or releasing `raw()` transfers their lifetime
-  (`src/qbm/redis/reply.h:1431-1445`).
+  (`src/qbm/redis/reply.h:1432-1460`).
 - **Command groups are CRTP mixins** (`key_commands<Derived>`,
   `string_commands<Derived>`, …) composed into the client. You never
   instantiate them directly. Method names are lowercase Redis verbs, with
@@ -514,7 +514,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1681-1706,1709-1714,1718-1751; src/qbm/redis/reply.cpp:68-77)_
+  _(src/qbm/redis/reply.h:1696-1721,1724-1729,1733-1766; src/qbm/redis/reply.cpp:68-77)_
 
 ---
 

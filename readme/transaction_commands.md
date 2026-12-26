@@ -100,7 +100,7 @@ For `exec<Result>`, you pick `Result` to match what your queued commands return.
 status strings, so `exec<std::string>()` yields a `std::vector<std::string>` of `"OK"` values — one element per queued
 command, in order.
 
-<!-- src: qbm/redis/src/qbm/redis/types.h:564-615, qbm/redis/src/qbm/redis/reply.h:1344-1674 -->
+<!-- src: qbm/redis/src/qbm/redis/types.h:564-615, qbm/redis/src/qbm/redis/reply.h:1344-1689 -->
 
 > **Time units:** No method in this group takes a time argument. Connect and command timeouts and the `RetryPolicy`
 > delays are `qb::duration` and live on the client, not here. Redis command arguments that *do* carry time (for example
@@ -344,7 +344,7 @@ not, and `is_in_multi()` says so, in that callback already (3.4, Huly QB-1284). 
 > others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:226-229`) and the server-facing `RESET` command
 > in [connection.md](./connection.md) (`connection_commands.h:308-333`). This one only clears the client-side MULTI flag.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:248-258,472-484, qbm/redis/src/qbm/redis/redis.h:3350-3351 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:248-258,472-484, qbm/redis/src/qbm/redis/redis.h:3368-3369 -->
 
 ---
 
