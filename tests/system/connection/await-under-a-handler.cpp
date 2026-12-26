@@ -254,7 +254,7 @@ struct Scene {
     void
     send(std::string const &text, Then then) {
         client.ping(
-            [this, text, then](auto &&reply) {
+            [this, text = text, then](auto &&reply) {
                 told.push_back(text + (reply.ok() ? ":ok" : ":failed"));
                 then();
             },
@@ -281,7 +281,7 @@ struct Scene {
         client.set_uri(uri_of(next));
         switch (ask) {
             case Ask::connect:
-                client.connect([this, n](bool ok) { told.push_back("link" + n + (ok ? ":up" : ":no")); }, 500ms);
+                client.connect([this, n = n](bool ok) { told.push_back("link" + n + (ok ? ":up" : ":no")); }, 500ms);
                 break;
             case Ask::retry:
                 qb::io::async::coro_scheduler().spawn([](Scene &self, std::string id) -> qb::io::async::task<void> {
