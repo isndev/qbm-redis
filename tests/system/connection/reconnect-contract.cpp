@@ -47,7 +47,9 @@
  *     that gives zero or less takes the client's own 3 s;
  *   - QB-1284: every connect form answers `true` on a client that is already ready, and starts nothing; one given an
  *     address answers `true` only when it is the session's own, is judged when it is made, and changes nothing of the
- *     client before its attempt begins.
+ *     client before its attempt begins;
+ *   - QB-1284: a named connect awaiter says why it answered `false` -- `error()`, the transport's own when the transport
+ *     failed, and `message()`, the words the work it held fails with, or why the call was refused at once.
  */
 
 #include <gtest/gtest.h>
@@ -243,6 +245,24 @@ connect_once_down(Client *client, qb::io::uri to, std::optional<bool> *answer) {
     while (client->state() != qb::io::connection_state::down)
         co_await qb::io::async::sleep(5ms);
     *answer = co_await connecting;
+}
+
+/// What a connect() awaited by its name answered, and why.
+struct Why {
+    std::optional<bool> ok;
+    std::error_code     error;
+    std::string         message;
+};
+
+/// `auto connecting = client.connect(...); if (!co_await connecting) log(connecting.message());`
+template <typename... Args>
+qb::io::async::task<void>
+connect_and_ask(Client *client, Why *why, Args... args) {
+    auto       connecting = client->connect(std::move(args)...);
+    const bool ok         = co_await connecting;
+    why->error            = connecting.error();
+    why->message          = connecting.message();
+    why->ok               = ok;
 }
 
 /// A callback command whose outcome the case reads back.
@@ -1281,4 +1301,133 @@ TEST_F(ReconnectContract, AConnectGivenAnAddressChangesNothingOfTheClientBeforeI
     EXPECT_EQ(meanwhile, server.uri().source());
     EXPECT_EQ(client.uri().source(), other.uri().source()) << "the address is the client's once its attempt has begun";
     EXPECT_FALSE(server.has_pending_connection(0ms));
+}
+
+// ---------------------------------------------------------------------------------------- QB-1284: why a connect failed
+
+TEST_F(ReconnectContract, AConnectThatReachedNothingSaysTheTransportsError) {
+    Client client{dead_uri()};
+    {
+        const auto unawaited = client.connect();
+        EXPECT_FALSE(unawaited.error()) << "nothing was asked yet";
+        EXPECT_TRUE(unawaited.message().empty());
+    }
+    Why why;
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &why));
+    // The client bounds its attempt itself, at 3 s: how soon a closed port refuses is the platform's.
+    ASSERT_TRUE(run_until([&] { return why.ok.has_value(); }, 10000ms));
+    EXPECT_FALSE(*why.ok);
+    EXPECT_TRUE(static_cast<bool>(why.error)) << "the transport failed: its error is the connect's";
+    EXPECT_EQ(why.message.rfind("connect failed -- the attempt: connection / TLS handshake failed", 0), 0u) << why.message;
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
+}
+
+TEST_F(ReconnectContract, AConnectWhoseHandshakeIsRefusedSaysTheServersAnswer) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("wrong");
+    Why why;
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &why));
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    peer->send("-WRONGPASS invalid username-password pair\r\n");
+    ASSERT_TRUE(run_until([&] { return why.ok.has_value(); }));
+    EXPECT_FALSE(*why.ok);
+    EXPECT_FALSE(why.error) << "the transport connected: the refusal is the server's";
+    EXPECT_EQ(why.message, "handshake refused: WRONGPASS invalid username-password pair");
+    EXPECT_EQ(client.down_reason(), qb::io::down_reason::handshake_refused);
+}
+
+TEST_F(ReconnectContract, AConnectWhoseHandshakeDoesNotEndSaysItTimedOut) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    Why why;
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &why, qb::duration{200ms}));
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u); // AUTH, never answered
+    ASSERT_TRUE(run_until([&] { return why.ok.has_value(); }));
+    EXPECT_FALSE(*why.ok);
+    EXPECT_FALSE(why.error);
+    EXPECT_EQ(why.message, "connect failed -- the attempt: handshake timed out");
+}
+
+TEST_F(ReconnectContract, AConnectSupersededByADisconnectSaysSo) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    Why why;
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &why));
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    client.disconnect();
+    ASSERT_TRUE(run_until([&] { return why.ok.has_value(); }));
+    EXPECT_FALSE(*why.ok);
+    EXPECT_FALSE(why.error);
+    EXPECT_EQ(why.message, "disconnected");
+}
+
+// A refusal of the call itself has no error of a transport: an attempt in progress, another address on a ready client.
+TEST_F(ReconnectContract, AConnectRefusedAtOnceSaysWhyAndNoTransportError) {
+    FakeRedis server, other;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    auto verdict = start_connect(client);
+    auto peer    = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+
+    Why busy, busy_elsewhere;
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &busy));
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &busy_elsewhere, other.uri()));
+    ASSERT_TRUE(run_until([&] { return busy.ok.has_value() && busy_elsewhere.ok.has_value(); }));
+    EXPECT_FALSE(*busy.ok);
+    EXPECT_FALSE(busy.error);
+    EXPECT_EQ(busy.message, "a connection, a handshake or a run is already in progress");
+    EXPECT_FALSE(*busy_elsewhere.ok);
+    EXPECT_EQ(busy_elsewhere.message, busy.message);
+
+    peer->send(kOk);
+    ASSERT_TRUE(run_until([&] { return verdict->has_value(); }));
+    ASSERT_TRUE(**verdict);
+    Why ready, elsewhere;
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &ready));
+    qb::io::async::coro_scheduler().spawn(connect_and_ask(&client, &elsewhere, other.uri()));
+    ASSERT_TRUE(run_until([&] { return ready.ok.has_value() && elsewhere.ok.has_value(); }));
+    EXPECT_TRUE(*ready.ok);
+    EXPECT_FALSE(ready.error);
+    EXPECT_TRUE(ready.message.empty()) << ready.message;
+    EXPECT_FALSE(*elsewhere.ok);
+    EXPECT_FALSE(elsewhere.error);
+    EXPECT_EQ(elsewhere.message, "the client is ready for another address (port differs): the session is left as it is");
+    EXPECT_EQ(client.state(), qb::io::connection_state::ready);
+}
+
+// What ends the client down after a connect was answered is no word on that connect.
+TEST_F(ReconnectContract, AConnectThatAnsweredTrueSaysNothingOfALaterLoss) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    bool      answered = false, read = false;
+    Why       why;
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        auto connecting = client.connect();
+        why.ok          = co_await connecting;
+        answered        = true;
+        while (client.state() != qb::io::connection_state::down)
+            co_await qb::io::async::sleep(5ms);
+        why.error   = connecting.error();
+        why.message = connecting.message();
+        read        = true;
+    });
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_TRUE(run_until([&] { return answered; }));
+    ASSERT_TRUE(*why.ok);
+    peer->sock.disconnect(); // no run armed: the client goes down
+    ASSERT_TRUE(run_until([&] { return read; }));
+    EXPECT_FALSE(why.error);
+    EXPECT_TRUE(why.message.empty()) << why.message;
 }

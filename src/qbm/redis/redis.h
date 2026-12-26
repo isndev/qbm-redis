@@ -558,6 +558,8 @@ private:
         connector                *client = nullptr; ///< of a callback, which a client that is gone never calls
         std::shared_ptr<bool>     alive;
         bool                      ok = false;
+        std::error_code           error;   ///< why it answered false, when the transport of its attempt is what failed
+        std::string               message; ///< why it answered false, in the client's words
     };
 
     /// Report to whoever waits, once.
@@ -595,9 +597,15 @@ private:
     std::uint64_t _handshake_seq   = 0;
     std::string   _refusal;       ///< what refused the last handshake, for down_reason::handshake_refused's message
     std::string   _attempt_error; ///< how the last attempt ended, in the client's words: a spent run's or a failed connect's message carries it
-    std::string   _ssl_root_cert; /**< rediss://: private CA (PEM file/dir) added to the trust store. Empty = system store. */
-    std::string   _ssl_cert;      /**< rediss://: client certificate (PEM) for mutual TLS. Empty = none. */
-    std::string   _ssl_key;       /**< rediss://: client private key (PEM) for mutual TLS. Pairs with _ssl_cert. */
+    /// The transport's own error and its reason -- TLS's, the resolver's -- when the transport is what ended the last
+    /// attempt, as qb-io's connect tells them; empty otherwise. What a connect awaiter's `error()` answers.
+    qb::io::async::detail::connect_failure _attempt_failure;
+    /// The connect() whose one attempt is in progress, told why when that attempt ends the client down. Not kept alive
+    /// from here: its callback may own the client.
+    std::weak_ptr<connect_completion> _connect_told;
+    std::string _ssl_root_cert; /**< rediss://: private CA (PEM file/dir) added to the trust store. Empty = system store. */
+    std::string _ssl_cert;      /**< rediss://: client certificate (PEM) for mutual TLS. Empty = none. */
+    std::string _ssl_key;       /**< rediss://: client private key (PEM) for mutual TLS. Pairs with _ssl_cert. */
     // The handshake every connection runs, in this order: HELLO 3 and/or AUTH, SELECT, the hook, the replay.
     bool                            _hs_resp3 = false;
     std::optional<std::string>      _hs_user;
@@ -759,6 +767,7 @@ private:
         connector                                        &_client;
         qb::duration                                      _timeout;
         std::optional<typename QB_IO_::transport_io_type> _sock;
+        qb::io::async::detail::connect_failure            _failure; ///< of a connect that failed: its error, typed, and its reason
         std::coroutine_handle<>                           _handle;
         std::shared_ptr<bool>                             _valid{std::make_shared<bool>(true)};
 
@@ -783,10 +792,12 @@ private:
             auto valid = _valid;
             ::qb::io::async::tcp::connect<typename QB_IO_::transport_io_type>(
                 _client.make_connect_socket_(), _client._uri,
-                [this, valid](auto &&raw_io) {
+                [this, valid](typename QB_IO_::transport_io_type &&raw_io, std::error_code const &error) {
                     if (!*valid)
                         return; // the frame is gone; the socket closes with raw_io
-                    _sock.emplace(std::forward<decltype(raw_io)>(raw_io));
+                    if (!raw_io.is_open())
+                        _failure.take(raw_io, error);
+                    _sock.emplace(std::move(raw_io));
                     ::qb::io::async::resume_via_current(_handle);
                 },
                 _timeout);
@@ -1101,14 +1112,30 @@ private:
         });
     }
 
-    /// Terminal: fail what was held, end a consumer's stream, tell the user. Supersedes the current owner.
+    /// Terminal: fail what was held, end a consumer's stream, tell the user. Supersedes the current owner. The connect()
+    /// whose attempt ends here is told why first: a callback below may begin another lifecycle, which forgets this one's.
     void
     enter_down_(qb::io::down_reason reason) {
         _state           = qb::io::connection_state::down;
         _down_reason     = reason;
         _recovering      = false;
         const auto epoch = ++_epoch;
+        if (const auto told = std::exchange(_connect_told, {}).lock())
+            say_why_(*told, reason);
         settle_down_(reason, epoch);
+    }
+
+    /// Why the connect() of `told` answers false: the words what the client held fails with, the transport's reason behind
+    /// them when it has one, and the transport's error when the transport is what failed.
+    void
+    say_why_(connect_completion &told, qb::io::down_reason const reason) const noexcept {
+        told.error   = _attempt_failure.error;
+        told.message = detail::told_text([&] {
+            auto words = down_text_(reason);
+            if (!_attempt_failure.message.empty())
+                words.append(": ").append(_attempt_failure.message);
+            return words;
+        });
     }
 
     void
@@ -1414,15 +1441,18 @@ private:
     qb::io::async::task<attempt_outcome>
     attempt_(qb::duration limit, qb::mono_time until, std::shared_ptr<bool> alive, std::uint64_t epoch) {
         _attempt_error.clear(); // this attempt's own end says how it ended
+        _attempt_failure                 = {};
         const qb::duration for_transport = left_until_(until);
         if (for_transport <= qb::duration::zero()) [[unlikely]]
             co_return out_of_time_(); // before it ran: nothing was dialled
-        auto sock = co_await transport_awaiter{*this, for_transport};
+        transport_awaiter connecting{*this, for_transport};
+        auto              sock = co_await connecting;
         if (!*alive || epoch != _epoch)
             co_return attempt_outcome::cancelled; // the socket closes with this frame
         if (!sock.is_open()) {
             // _loss_cause is left alone: it may be the last link's, whose end a frame below has yet to tell.
-            _attempt_error = "connection / TLS handshake failed";
+            _attempt_error   = "connection / TLS handshake failed";
+            _attempt_failure = std::move(connecting._failure);
             co_return attempt_outcome::unreachable;
         }
         // Never over a link whose teardown is owed or running: a caller that ended its link from that link's own
@@ -1584,8 +1614,9 @@ private:
         ++_epoch;
         _refusal.clear();
         _attempt_error.clear();
-        _stay_down = false;
-        _state     = qb::io::connection_state::connecting;
+        _attempt_failure = {};
+        _stay_down       = false;
+        _state           = qb::io::connection_state::connecting;
         return true;
     }
 
@@ -1599,6 +1630,14 @@ private:
         } catch (...) {
             end_run_(run_mode::single, *alive, epoch);
         }
+        if (*alive && _connect_told.lock() == done)
+            _connect_told.reset();        // answered: what ends the client down later is no word on this connect
+        if (!ok && done->message.empty()) // its attempt did not end the client down: another call, or the client's end, did
+            done->message = detail::told_text([&]() -> std::string {
+                if (!*alive)
+                    return "the client was destroyed";
+                return _state == qb::io::connection_state::down ? down_text_(_down_reason) : std::string{"superseded by another connect()"};
+            });
         settle_(done, ok && *alive);
     }
 
@@ -1634,11 +1673,12 @@ private:
             return false;
         try {
             auto policy = RetryPolicy{}.with_max_attempts(1).with_connect_timeout(timeout);
-            ::qb::io::async::coro_scheduler().spawn(connect_flow_(std::move(policy), std::move(done), _alive, _epoch, qb::mono_now()));
+            ::qb::io::async::coro_scheduler().spawn(connect_flow_(std::move(policy), done, _alive, _epoch, qb::mono_now()));
         } catch (...) {
             _state = before; // the caller is told by what is thrown: nothing was started
             throw;
         }
+        _connect_told = std::move(done);
         if (uri)
             _uri = *std::move(uri);
         return true;
@@ -1663,16 +1703,24 @@ private:
         return given.u_port() == _uri.u_port() ? nullptr : "port";
     }
 
-    /// A connect form given an address on a READY client: `true` only when it is the address the session was made for;
-    /// else refused, logged naming what differs -- never a session ended, nor a `true` said of another server.
-    [[nodiscard]] bool
-    own_address_(qb::io::uri const &given) const {
-        [[maybe_unused]] char const *const part = address_differs_(given);
+    /// A connect form given an address on a READY client: null when it is the address the session was made for; else the
+    /// part that differs, the form refused and the refusal logged -- never a session ended, nor a `true` said of another
+    /// server.
+    [[nodiscard]] char const *
+    refused_address_(qb::io::uri const &given) const {
+        char const *const part = address_differs_(given);
         if (part != nullptr)
             QB_LOG_WARN("[qbm][redis] connect() on a ready client made for another address ("
                         << part << " differs): refused, the session left as it is");
-        return part == nullptr;
+        return part;
     }
+    [[nodiscard]] bool
+    own_address_(qb::io::uri const &given) const {
+        return refused_address_(given) == nullptr;
+    }
+
+    /// What a connect form refused at once says of itself: no attempt was made, the client is as it was.
+    static constexpr char const *busy_text = "a connection, a handshake or a run is already in progress";
 
 protected:
     connector() = default;
@@ -2037,8 +2085,9 @@ public:
      *          made for -- its host, whatever its case, and its port, or the name of its Unix socket --, else `false`,
      *          logged naming what differs, the session left as it is; while a connection, a handshake or a run is in
      *          progress, `false`, whenever it is awaited; on a client idle or down it keeps the address, which becomes
-     *          the client's when its own attempt begins. Neither copyable nor movable: an awaiter's completion is its
-     *          own, and a copy would settle the original's (QB-1000).
+     *          the client's when its own attempt begins. A named awaiter says why it answered `false`: `error()`,
+     *          `message()`. Neither copyable nor movable: an awaiter's completion is its own, and a copy would settle
+     *          the original's (QB-1000).
      */
     struct connect_awaiter {
         connector                          &_client;
@@ -2046,6 +2095,7 @@ public:
         std::shared_ptr<connect_completion> _done;
         std::optional<qb::io::uri>          _uri;     ///< the address of its attempt, the client's once that attempt begins
         std::optional<bool>                 _decided; ///< what the call decided, on a client ready or busy: answered as is
+        std::string                         _refused; ///< why the call decided `false`
         qb::io::async::detail::foreign_wait _wake{};  ///< of a coroutine type of the program: its wake's place, and its wake
 
         explicit connect_awaiter(connector &client, qb::duration timeout = std::chrono::seconds(3))
@@ -2054,12 +2104,17 @@ public:
         connect_awaiter(connector &client, qb::io::uri uri, qb::duration timeout = std::chrono::seconds(3))
             : _client(client)
             , _timeout(timeout) {
-            if (client._state == qb::io::connection_state::ready)
-                _decided = client.own_address_(uri);
-            else if (client._state != qb::io::connection_state::idle && client._state != qb::io::connection_state::down)
+            if (client._state == qb::io::connection_state::ready) {
+                char const *const part = client.refused_address_(uri);
+                _decided               = part == nullptr;
+                if (part != nullptr)
+                    _refused = std::string{"the client is ready for another address ("} + part + " differs): the session is left as it is";
+            } else if (client._state != qb::io::connection_state::idle && client._state != qb::io::connection_state::down) {
                 _decided = false; // its address cannot be the attempt's in progress
-            else
+                _refused = busy_text;
+            } else {
                 _uri = std::move(uri);
+            }
         }
         connect_awaiter(connect_awaiter const &)            = delete;
         connect_awaiter(connect_awaiter &&)                 = delete;
@@ -2086,7 +2141,8 @@ public:
             _done->waiter = h;
             if (_client.begin_connect_(_timeout, _done, std::move(_uri)))
                 return true;
-            _done->waiter = {};
+            _done->waiter  = {};
+            _done->message = busy_text;
             return false; // busy: resolves false at once
         }
 
@@ -2094,6 +2150,32 @@ public:
         await_resume() noexcept {
             _wake.resumed();
             return _decided ? *_decided : !_done || _done->ok; // no completion: it did not wait, the client was ready
+        }
+
+        /**
+         * @brief Why the connect answered `false`, when the transport of its attempt is what failed (Huly QB-1284): what
+         *        qb-io's connect answers for it (`qb::io::async::tcp::connect`'s `error()`) -- the system's error of the
+         *        attempt (a refusal, ETIMEDOUT), what TLS recorded of a handshake that failed, the resolver's answer.
+         * @return Empty when it answered `true`, before it has answered, and for a `false` the transport did not make: a
+         *         handshake the server refused or did not finish, a `disconnect()`, a refusal of the call itself (an
+         *         attempt in progress, another address on a ready client). `message()` says those. Read on a named
+         *         awaiter: `auto connecting = redis.connect(); if (!co_await connecting) log(connecting.message());`.
+         */
+        [[nodiscard]] std::error_code
+        error() const noexcept {
+            return _done ? _done->error : std::error_code{};
+        }
+
+        /**
+         * @brief Why the connect answered `false`, in words: what the work the client held fails with -- `connect failed
+         *        -- the attempt: ` and how the attempt ended, `handshake refused: ` and the server's answer, `disconnected`
+         *        for a `disconnect()` --, followed by the transport's own reason when it has one (OpenSSL's, the
+         *        resolver's); or why the call was refused at once. Empty when it answered `true`, and until it has
+         *        answered -- a form refused when it was made says so from then.
+         */
+        [[nodiscard]] std::string const &
+        message() const noexcept {
+            return _done ? _done->message : _refused;
         }
     };
 
