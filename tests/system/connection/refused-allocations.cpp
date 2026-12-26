@@ -113,6 +113,9 @@ count_from_here(int before) {
     counting = true;
 }
 
+/// So many allocations as nothing here asks for: counted, and none of them refused.
+inline constexpr int plenty = 1 << 20;
+
 /// The blocks qb keeps on a thread for the next coroutines, taken from it: a frame then asks for its own.
 class KeptFrames {
     using Frames = qb::io::async::detail::CoroutineFrameAllocator;
@@ -131,10 +134,10 @@ public:
     take() {
         for (std::size_t size = Frames::kAlign; size <= Frames::kAlign * Frames::kMaxBucket; size += Frames::kAlign)
             for (bool kept = true; kept;) {
-                count_from_here(1);
+                count_from_here(plenty);
                 void *const block = Frames::allocate(size);
                 counting          = false;
-                kept              = spare == 1;
+                kept              = spare == plenty; // a new block asks for itself, and may for its place among the ready ones
                 _taken.emplace_back(block, size);
             }
     }
@@ -148,6 +151,32 @@ refuse(int nth) {
     kept_frames.emplace().take();
     count_from_here(nth);
 }
+
+/// Two sockets over the loopback interface. What this thread sent over it before has arrived once an octet has crossed: the
+/// interface hands over in order, and macOS does so on a thread of its own, after the call that sent has returned.
+class Loopback {
+    qb::io::tcp::socket _near, _far;
+
+public:
+    Loopback() {
+        const Aside           aside;
+        qb::io::tcp::listener door;
+        EXPECT_EQ(door.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
+        EXPECT_EQ(_near.connect_v4("127.0.0.1", door.local_endpoint().port()), qb::io::SocketStatus::Done);
+        EXPECT_EQ(door.accept(_far), qb::io::SocketStatus::Done);
+        EXPECT_EQ(_near.set_optval(IPPROTO_TCP, TCP_NODELAY, 1), 0);
+        EXPECT_EQ(_far.set_nonblocking(false), 0); // it waits for its octet
+    }
+
+    static void
+    cross() {
+        const Aside     aside;
+        static Loopback way;
+        char            octet = 'x';
+        EXPECT_EQ(way._near.write(&octet, 1), 1);
+        EXPECT_EQ(way._far.read(&octet, 1), 1);
+    }
+};
 
 template <typename Pred>
 bool
@@ -497,11 +526,14 @@ struct Scene {
             timeout);
     }
 
-    /// The loop turned until nothing the case began can still be on its way.
+    /// The loop turned until nothing the case began can still be on its way: at each turn, what was sent has arrived.
     void
     settle() {
         int turns = 0;
-        (void) until([&] { return ++turns > 8; });
+        (void) until([&] {
+            Loopback::cross();
+            return ++turns > 8;
+        });
     }
 
     [[nodiscard]] bool
@@ -545,6 +577,7 @@ struct Scene {
             (void) until([&] { return client.state() == State::ready || client.state() == State::down || client.state() == State::idle; });
             if (client.state() != State::ready) {
                 EXPECT_TRUE(up()) << "it connects when nothing is refused";
+                settle(); // the server has taken the link
             }
         }
         const bool in_multi = !server.links.empty() && server.links.back()->in_multi;
@@ -570,21 +603,6 @@ struct Scene {
     }
 };
 
-/// The scheduler's lists, grown beyond what a case needs: a coroutine it cannot queue is qb's case (Huly QB-1292). By frames
-/// too large to be kept for another coroutine: the frames of the client are asked for still.
-void
-grow_the_scheduler() {
-    int ended = 0;
-    for (int i = 0; i < 64; ++i)
-        qb::io::async::coro_scheduler().spawn([](int &n) -> qb::io::async::task<void> {
-            char volatile apart[16 * 1024];
-            apart[0] = 'x';
-            co_await qb::io::async::sleep(0ms);
-            n += apart[0] == 'x';
-        }(ended));
-    ASSERT_TRUE(run_until([&] { return ended == 64; }));
-}
-
 /// Plays a case with each allocation refused in turn, until none is. `play` opens the window with `refuse(nth)`. Each time on
 /// a thread of its own: what qb keeps for the next coroutine, or the next pass, is asked for again.
 template <typename Play>
@@ -596,7 +614,6 @@ each_refused(std::string const &what, Play &&play) {
         std::thread{[&] {
             SCOPED_TRACE(what + ", allocation " + std::to_string(nth));
             qb::io::async::init();
-            grow_the_scheduler();
             play(nth);
             counting = false;
             more     = refused;
@@ -1129,6 +1146,10 @@ protected:
         co_await qb::io::async::sleep(3s);
         co_return true;
     }
+    static qb::io::async::task<void>
+    asleep() {
+        co_await qb::io::async::sleep(3s);
+    }
 };
 
 // A command the server never answers is told so at its deadline, or before: a watcher there was no memory for is not taken
@@ -1181,6 +1202,75 @@ TEST_F(RefusedDeadline, NoCommandStaysWithoutOne) {
             s.client.disconnect();
             s.goes_on();
         });
+}
+
+// What is held is told at its deadline, or before: all of it, when there was no memory to wait for one. The scheduler asks for
+// memory when the coroutines that wait are twice as many as before: others wait, one more each time, until it is this one.
+TEST_F(RefusedDeadline, NothingHeldStaysWithoutOne) {
+    for (bool const late : {false, true}) {
+        int own = 0;
+        for (int others = 0; others < 64 && !own && !HasFailure(); ++others)
+            each_refused(
+                std::string{late ? "held, then given a deadline, " : "held, "} + std::to_string(others) + " others wait", [&](int nth) {
+                    Scene s;
+                    Told  told[2];
+                    bool  begun = false;
+                    for (int i = 0; i < others; ++i)
+                        qb::io::async::coro_scheduler().spawn(asleep());
+                    s.client.set_handshake([&](Client::handshake_client &) { return slow_handshake(begun); });
+                    s.client.connect([](bool) {}, s.server.uri(), 5000ms);
+                    ASSERT_TRUE(s.until([&] { return begun; }));
+                    if (!late) {
+                        s.client.set_command_timeout(2ms);
+                        refuse(nth);
+                    }
+                    for (auto &one : told)
+                        try {
+                            s.client.get([&one](auto &&reply) { tell(one, reply, [](auto const &) { return true; }); }, "key");
+                        } catch (std::bad_alloc const &) {
+                            ++one.threw;
+                        }
+                    if (late) {
+                        refuse(nth);
+                        s.client.set_command_timeout(2ms);
+                    }
+                    const bool at_once = told[0].times || told[1].times; // no memory for the watcher itself, not for its wait
+                    EXPECT_TRUE(s.until([&] { return told[0].times + told[0].threw != 0 && told[1].times + told[1].threw != 0; }, 1000ms));
+                    counting = false;
+                    for (auto const &one : told) {
+                        EXPECT_EQ(one.times + one.threw, 1);
+                        EXPECT_FALSE(one.ok);
+                        own += !at_once && one.error == "no memory for the deadline of the commands held";
+                    }
+                    s.client.set_command_timeout(0ms);
+                    s.client.set_handshake({});
+                    s.client.disconnect();
+                    s.goes_on();
+                });
+        EXPECT_EQ(own, 2) << "the premise: the wait for this deadline is refused its memory";
+    }
+}
+
+// A handshake the server never answers ends at its deadline, or before: one there was no memory to wait for has none.
+TEST_F(RefusedDeadline, NoHandshakeStaysWithoutOne) {
+    each_refused("a handshake never answered", [&](int nth) {
+        Scene s;
+        Told  told;
+        s.client.with_auth("password");
+        s.server.silent = true;
+        refuse(nth);
+        try {
+            s.client.connect([&](bool ok) { ++told.times, told.ok = ok; }, s.server.uri(), 20ms);
+        } catch (std::bad_alloc const &) {
+            ++told.threw;
+        }
+        EXPECT_TRUE(s.until([&] { return told.times + told.threw != 0; }, 1000ms));
+        counting = false;
+        EXPECT_EQ(told.times + told.threw, 1);
+        EXPECT_FALSE(told.ok);
+        s.server.silent = false;
+        s.goes_on();
+    });
 }
 
 class RefusedLoss : public RefusedLoop {};
@@ -1420,7 +1510,10 @@ struct Feed {
     void
     settle() {
         int turns = 0;
-        (void) until([&] { return ++turns > 8; });
+        (void) until([&] {
+            Loopback::cross();
+            return ++turns > 8;
+        });
     }
 
     [[nodiscard]] bool

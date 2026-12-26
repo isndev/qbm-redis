@@ -37,33 +37,33 @@ llm/qbm-redis.llm.api.md	parser/types.h:66-66	1f85eaa019e5	class ParseError {
 llm/qbm-redis.llm.api.md	publish_commands.h:38-38	3c65ae0990bb	class publish_commands {
 llm/qbm-redis.llm.api.md	publish_commands.h:91-91	a7fc816d80c4	spublish(const std::string &channel, const std::string &message) {
 llm/qbm-redis.llm.api.md	redis.h:110-112	39cb75f31c29	struct message {
-llm/qbm-redis.llm.api.md	redis.h:1896-1944	a3913216fc6e	* @struct connect_awaiter
-llm/qbm-redis.llm.api.md	redis.h:2369-2369	0657b2a52a29	class redis_awaiter {
-llm/qbm-redis.llm.api.md	redis.h:2394-2395	20f77c2202ca	await_suspend(std::coroutine_handle<> h) {
-llm/qbm-redis.llm.api.md	redis.h:2410-2410	351bb30df879	make_redis_awaiter(Func &&operation) {
-llm/qbm-redis.llm.api.md	redis.h:2440-2461	da620bd5b626	template <typename QB_IO_>
+llm/qbm-redis.llm.api.md	redis.h:1905-1953	a3913216fc6e	* @struct connect_awaiter
+llm/qbm-redis.llm.api.md	redis.h:2378-2378	0657b2a52a29	class redis_awaiter {
+llm/qbm-redis.llm.api.md	redis.h:2403-2404	20f77c2202ca	await_suspend(std::coroutine_handle<> h) {
+llm/qbm-redis.llm.api.md	redis.h:2419-2419	351bb30df879	make_redis_awaiter(Func &&operation) {
+llm/qbm-redis.llm.api.md	redis.h:2449-2470	da620bd5b626	template <typename QB_IO_>
 llm/qbm-redis.llm.api.md	redis.h:251-251	2a41a928458d	using RetryPolicy = qb::io::reconnect_policy;
 llm/qbm-redis.llm.api.md	redis.h:267-277	e871084531fb	struct command_retry {
 llm/qbm-redis.llm.api.md	redis.h:287-291	604b2e2f3c3d	struct redirect_policy {
 llm/qbm-redis.llm.api.md	redis.h:335-338	ff4a342df8e4	struct oneway_result {
-llm/qbm-redis.llm.api.md	redis.h:3551-3572	b5a8b1282549	send_oneway(oneway_batch batch, Func &&func) {
 llm/qbm-redis.llm.api.md	redis.h:357-427	31392922891d	class oneway_batch {
-llm/qbm-redis.llm.api.md	redis.h:3725-3729	80f3e10fb4d4	[[nodiscard]] RetryingClient<Redis<QB_IO_>>
-llm/qbm-redis.llm.api.md	redis.h:3746-3762	c5f97d730846	[[nodiscard]] RedirectingClient<Redis<QB_IO_>>
-llm/qbm-redis.llm.api.md	redis.h:3816-3816	fe3c529f759a	class RedisPipeline {
-llm/qbm-redis.llm.api.md	redis.h:3872-3872	cd678de7f8c1	class RedisConsumer
-llm/qbm-redis.llm.api.md	redis.h:4680-4680	fa35672aa0ac	class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallb...
-llm/qbm-redis.llm.api.md	redis.h:4809-4809	73ee968f9466	class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsu...
-llm/qbm-redis.llm.api.md	redis.h:4967-4967	1d2fe40d4864	receive() {
+llm/qbm-redis.llm.api.md	redis.h:3595-3616	b5a8b1282549	send_oneway(oneway_batch batch, Func &&func) {
+llm/qbm-redis.llm.api.md	redis.h:3769-3773	80f3e10fb4d4	[[nodiscard]] RetryingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:3790-3806	c5f97d730846	[[nodiscard]] RedirectingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:3860-3860	fe3c529f759a	class RedisPipeline {
+llm/qbm-redis.llm.api.md	redis.h:3916-3916	cd678de7f8c1	class RedisConsumer
+llm/qbm-redis.llm.api.md	redis.h:4724-4724	fa35672aa0ac	class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallb...
+llm/qbm-redis.llm.api.md	redis.h:4853-4853	73ee968f9466	class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsu...
+llm/qbm-redis.llm.api.md	redis.h:5011-5011	1d2fe40d4864	receive() {
 llm/qbm-redis.llm.api.md	redis.h:508-607	984591f1cad2	template <typename QB_IO_, typename Derived>
-llm/qbm-redis.llm.api.md	redis.h:5232-5232	77fd328b928f	class RetryingClient<Redis<QB_IO_>>
 llm/qbm-redis.llm.api.md	redis.h:526-526	94cca6232ff0	using handshake_client = HandshakeClient<Derived>;
-llm/qbm-redis.llm.api.md	redis.h:5509-5781	8e664fa01dc4	class RedirectingClient<Redis<QB_IO_>>
-llm/qbm-redis.llm.api.md	redis.h:5791-5791	5b0051a25645	using database = detail::Redis<QB_IO_>;
-llm/qbm-redis.llm.api.md	redis.h:5797-5797	e19a828745ea	struct tcp {
-llm/qbm-redis.llm.api.md	redis.h:5809-5809	97c8e8c3b177	struct ssl {
-llm/qbm-redis.llm.api.md	redis.h:5848-5925	e2fdb39a535f	class node_pool {
-llm/qbm-redis.llm.api.md	redis.h:5927-5927	5162a55f7775	inline constexpr auto no_check = [](auto &&) {
+llm/qbm-redis.llm.api.md	redis.h:5276-5276	77fd328b928f	class RetryingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:5553-5825	8e664fa01dc4	class RedirectingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:5835-5835	5b0051a25645	using database = detail::Redis<QB_IO_>;
+llm/qbm-redis.llm.api.md	redis.h:5841-5841	e19a828745ea	struct tcp {
+llm/qbm-redis.llm.api.md	redis.h:5853-5853	97c8e8c3b177	struct ssl {
+llm/qbm-redis.llm.api.md	redis.h:5892-5969	e2fdb39a535f	class node_pool {
+llm/qbm-redis.llm.api.md	redis.h:5971-5971	5162a55f7775	inline constexpr auto no_check = [](auto &&) {
 llm/qbm-redis.llm.api.md	redis.h:95-96	fec8f2f5d4ae	template <typename IO_>
 llm/qbm-redis.llm.api.md	reply.cpp:102-133	beeec2051461	parse_string_view_mismatch(const ReplyValue &reply) {
 llm/qbm-redis.llm.api.md	reply.cpp:67-76	d92ca935c8c4	unwrap_attributes(const ReplyValue &reply) noexcept {

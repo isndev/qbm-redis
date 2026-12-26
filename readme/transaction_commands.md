@@ -344,7 +344,7 @@ not, and `is_in_multi()` says so, in that callback already (3.4, Huly QB-1284). 
 > others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:226-229`) and the server-facing `RESET` command
 > in [connection.md](./connection.md) (`connection_commands.h:304-328`). This one only clears the client-side MULTI flag.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:248-258,466-478, qbm/redis/src/qbm/redis/redis.h:3001-3002 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:248-258,466-478, qbm/redis/src/qbm/redis/redis.h:3025-3026 -->
 
 ---
 

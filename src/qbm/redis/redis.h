@@ -1377,16 +1377,25 @@ private:
         return _hs_resp3 || _hs_password || _hs_db || _hs_hook || derived().has_session_to_replay_();
     }
 
-    /// The handshake's deadline: an attempt that is still handshaking when it falls is a transport failure.
+    /// The handshake's deadline: an attempt that is still handshaking when it falls is a transport failure, and one whose
+    /// deadline there is no memory to wait for ends at once (Huly QB-1284).
     qb::io::async::task<void>
     handshake_deadline_(std::uint64_t id, qb::duration limit, std::shared_ptr<bool> alive) {
         if (!*alive)
             co_return;
-        co_await qb::io::async::sleep(limit);
+        bool waited = true;
+        try {
+            co_await qb::io::async::sleep(limit);
+        } catch (...) { // std::bad_alloc
+            waited = false;
+        }
         if (!*alive || _live_handshake != id)
             co_return;
-        QB_LOG_WARN("[qbm][redis] handshake did not complete within " << qb::detail::to_ev_seconds(limit) << "s; dropping the link");
-        _attempt_error = detail::told_text("handshake timed out");
+        if (waited)
+            QB_LOG_WARN("[qbm][redis] handshake did not complete within " << qb::detail::to_ev_seconds(limit) << "s; dropping the link");
+        else
+            QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the handshake; dropping the link");
+        _attempt_error = detail::told_text(waited ? "handshake timed out" : "no memory for the deadline of the handshake");
         drop_link_(qb::io::down_reason::peer);
     }
 
@@ -2838,9 +2847,14 @@ private:
         try {
             arm_deadline();
         } catch (...) {
-            QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the commands in flight; dropping connection");
-            this->drop_unresponsive_link_();
+            end_link_without_deadline_();
         }
+    }
+
+    void
+    end_link_without_deadline_() noexcept {
+        QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the commands in flight; dropping connection");
+        this->drop_unresponsive_link_();
     }
 
     /**
@@ -2851,19 +2865,29 @@ private:
      * task first runs at the scheduler's next drain and the client may have been
      * destroyed since arm_deadline() spawned it. Exits quietly when cancelled
      * (generation bump), disabled, idle, or while a blocking command holds the
-     * connection; re-arms while replies keep flowing.
+     * connection; re-arms while replies keep flowing. A wait there is no memory
+     * for ends the link: no command is left without a deadline (Huly QB-1284).
      */
     qb::io::async::task<void>
     deadline_watch(std::size_t gen, std::shared_ptr<bool> alive) {
         if (!*alive)
             co_return; // destroyed before this first ran (Huly QB-202)
         const std::size_t snapshot = _reply_progress;
-        co_await qb::io::async::sleep(_command_timeout);
+        bool              waited   = true;
+        try {
+            co_await qb::io::async::sleep(_command_timeout);
+        } catch (...) { // std::bad_alloc
+            waited = false;
+        }
         if (!*alive || gen != _deadline_gen)
             co_return; // client destroyed, or cancelled/superseded
         _deadline_armed = false;
         if (_command_timeout <= qb::duration::zero() || _replies.empty() || _inflight_blocking > 0)
             co_return; // nothing in flight to time out
+        if (!waited) {
+            end_link_without_deadline_();
+            co_return;
+        }
         if (_reply_progress != snapshot) {
             arm_deadline_or_end_link_(); // replies are flowing — re-arm rather than trip
             co_return;
@@ -3104,6 +3128,11 @@ private:
     /// client down and is failed on the next loop pass; one that destroys the client discards what is left.
     void
     on_down_(const std::string &reason) {
+        fail_held_(reason);
+    }
+
+    void
+    fail_held_(const std::string &reason) {
         const auto alive = this->connector_alive();
         ++_held_gen;
         _held_armed = false;
@@ -3134,6 +3163,12 @@ private:
         ++this->stats_mut_().held;
     }
 
+    void
+    fail_held_without_deadline_() {
+        QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the commands held; failing them");
+        fail_held_(detail::told_text("no memory for the deadline of the commands held"));
+    }
+
     /// Arm the held-deadline watcher if a held command can time out and none is live.
     void
     arm_held_deadline_() {
@@ -3145,7 +3180,8 @@ private:
 
     /**
      * @brief Detached watcher: held commands fail with "command timed out" once they waited the command
-     *        timeout, oldest first, while the client is not ready.
+     *        timeout, oldest first, while the client is not ready. A wait there is no memory for fails them
+     *        all: none is left without a deadline (Huly QB-1284).
      */
     qb::io::async::task<void>
     held_watch_(std::size_t gen, std::shared_ptr<bool> alive) {
@@ -3158,8 +3194,16 @@ private:
             }
             const qb::duration wait = this->held_wait_(_held.front().since, _command_timeout);
             if (wait > qb::duration::zero()) {
-                co_await qb::io::async::sleep(wait);
-                continue;
+                bool waited = true;
+                try {
+                    co_await qb::io::async::sleep(wait);
+                } catch (...) { // std::bad_alloc
+                    waited = false;
+                }
+                if (waited)
+                    continue;
+                fail_held_without_deadline_();
+                co_return;
             }
             auto entry = std::move(_held.front());
             _held.pop_front();
@@ -3645,8 +3689,8 @@ public:
                 return;
             try {
                 arm_held_deadline_();
-            } catch (...) { // told all the same, when the client is ready or down
-                QB_LOG_CRIT("[qbm][redis] no memory for the deadline of the commands held");
+            } catch (...) { // std::bad_alloc
+                fail_held_without_deadline_();
             }
         }
     }

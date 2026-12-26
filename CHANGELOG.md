@@ -324,9 +324,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
   compiler. And a command that is moved moves what it keeps, where it copied it again.
 - **A reply there is no memory for ends the connection, not the program (Huly QB-1284).** Reading what arrived asked for
   memory in functions that throw nothing: refused, `std::terminate`, in 3.3.0 too. The link ends as on a frame that is not
-  valid, and each command in flight is told `disconnected`. So does a command timeout whose watcher there is no memory for:
-  the commands in flight stayed without a deadline. Telling a loss asks for no memory. An `await()` made in a callback of a
-  link that ended returns when a read of the next link is refused its memory: no later wait served that link.
+  valid, and each command in flight is told `disconnected`. So does a command timeout whose watcher there is no memory for,
+  to start it or to let it wait: the commands in flight, and those sent after them, stayed without a deadline. What is held
+  then fails with `no memory for the deadline of the commands held`, and a handshake ends its attempt, where a server that
+  never answered kept both for good. Telling a loss asks for no memory. An `await()` made in a callback of a link that ended
+  returns when a read of the next link is refused its memory: no later wait served that link.
 - **A connect refused its memory is told (Huly QB-1284).** An allocation refused in a connect, a handshake or a
   reconnection left the client `connecting` for good: no verdict, no `on_down`, and what was held never told. It is now an
   attempt that failed: a run makes its next one, and a client with none left is `down`. A `connect()`, a
