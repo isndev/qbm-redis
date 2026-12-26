@@ -589,7 +589,7 @@ struct Scene {
         client.get([&](auto &&reply) { tell(after[1], reply, [](auto const &v) { return v == "it"; }); }, "it");
         qb::redis::oneway_batch sets;
         (void) sets.add("SET", "k", "v");
-        client.send_oneway(std::move(sets), [&](auto &&reply) { tell(batch, reply, [](auto const &) { return true; }); });
+        client.send_oneway([&](auto &&reply) { tell(batch, reply, [](auto const &) { return true; }); }, std::move(sets));
         EXPECT_TRUE(until([&] { return after[0].times && after[1].times && batch.times; }));
         EXPECT_EQ(after[0].right, !in_multi) << after[0].error;
         EXPECT_EQ(after[1].right, !in_multi) << after[1].error;
@@ -721,7 +721,7 @@ asks() {
                     for (int i = 0; i < 3; ++i)
                         (void) sets.add("SET", "key", large);
                 }
-                s.client.send_oneway(std::move(sets), [&told, any](auto &&reply) { tell(told, reply, any); });
+                s.client.send_oneway([&told, any](auto &&reply) { tell(told, reply, any); }, std::move(sets));
             }},
     };
     for (auto &one : all) {

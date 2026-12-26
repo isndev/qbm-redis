@@ -249,7 +249,7 @@ TEST_F(OnewayBatch, LeavesAsOffCommandsOnBetweenTheCommandsAroundItAndEachReplyC
     qb::redis::oneway_batch batch;
     ASSERT_FALSE(batch.add("SET", "k", "v"));
     ASSERT_FALSE(batch.add("INCR", "n"));
-    client.send_oneway(std::move(batch), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), std::move(batch));
     client.get(out.get_sink("get b"), "b");
     EXPECT_EQ(client.pending_reply_count(), 3u) << "the batch waits for one reply: its ON's";
 
@@ -271,7 +271,7 @@ TEST_F(OnewayBatch, AnEmptyBatchSendsNothingAndSucceedsAtOnce) {
     ASSERT_TRUE(peer);
     Outcomes out;
 
-    client.send_oneway(qb::redis::oneway_batch{}, out.oneway_sink("empty"));
+    client.send_oneway(out.oneway_sink("empty"), qb::redis::oneway_batch{});
     EXPECT_EQ(out.seen, (std::vector<std::string>{"empty ok:0"})) << "completed before send_oneway returned";
     EXPECT_EQ(client.pending_reply_count(), 0u);
     EXPECT_TRUE(peer->expect(1, 150ms).empty()) << "nothing was written";
@@ -286,12 +286,12 @@ TEST_F(OnewayBatch, RefusedWhileASubmittedMultiIsNotClosedAndAcceptedOnceItIs) {
 
     client.multi(out.status_sink("multi")); // submitted: its +OK has not arrived, is_in_multi() is still false
     EXPECT_FALSE(client.is_in_multi());
-    client.send_oneway(batch_of({{"k", "1"}}), out.oneway_sink("inside"));
+    client.send_oneway(out.oneway_sink("inside"), batch_of({{"k", "1"}}));
     ASSERT_EQ(out.seen.size(), 1u) << "refused before send_oneway returned";
     EXPECT_EQ(out.seen[0].rfind("inside error:a MULTI is open", 0), 0u) << out.seen[0];
 
     client.discard(out.status_sink("discard"));
-    client.send_oneway(batch_of({{"k", "2"}}), out.oneway_sink("after"));
+    client.send_oneway(out.oneway_sink("after"), batch_of({{"k", "2"}}));
     EXPECT_EQ(peer->expect(5), (std::vector<Command>{{"MULTI"}, {"DISCARD"}, off, {"SET", "k", "2"}, on})) << "the refused batch wrote nothing";
     peer->send("+OK\r\n+OK\r\n+OK\r\n");
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 4; }));
@@ -301,11 +301,11 @@ TEST_F(OnewayBatch, RefusedWhileASubmittedMultiIsNotClosedAndAcceptedOnceItIs) {
 
     // EXEC closes it too.
     client.multi(out.status_sink("multi 2"));
-    client.send_oneway(batch_of({{"k", "3"}}), out.oneway_sink("inside 2"));
+    client.send_oneway(out.oneway_sink("inside 2"), batch_of({{"k", "3"}}));
     EXPECT_EQ(out.seen.back().rfind("inside 2 error:a MULTI is open", 0), 0u) << out.seen.back();
     client.exec<std::string>(
         [&](qb::redis::Reply<std::vector<std::string>> &&r) { out.seen.push_back(r.ok() ? "exec ok" : "exec error:" + r.error()); });
-    client.send_oneway(batch_of({{"k", "4"}}), out.oneway_sink("after exec"));
+    client.send_oneway(out.oneway_sink("after exec"), batch_of({{"k", "4"}}));
     EXPECT_EQ(peer->expect(5), (std::vector<Command>{{"MULTI"}, {"EXEC"}, off, {"SET", "k", "4"}, on}));
     peer->send("+OK\r\n*0\r\n+OK\r\n");
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 8; }));
@@ -331,7 +331,7 @@ TEST_F(OnewayBatch, ALinkLostAfterAMultiClosesItForTheNextConnection) {
     ASSERT_TRUE(second);
     ASSERT_TRUE(run_until([&] { return client.is_connected(); }));
 
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     EXPECT_EQ(second->expect(3), (std::vector<Command>{off, {"SET", "k", "v"}, on})) << "the lost MULTI does not refuse it";
     second->send("+OK\r\n");
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 2; }));
@@ -351,7 +351,7 @@ TEST_F(OnewayBatch, RefusedWhileMonitorOwnsTheConnection) {
     peer->send("+OK\r\n");
     ASSERT_TRUE(run_until([&] { return lines.size() == 1; }));
 
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     ASSERT_EQ(out.seen.size(), 1u);
     EXPECT_EQ(out.seen[0].rfind("batch error:MONITOR owns this connection", 0), 0u) << out.seen[0];
     EXPECT_TRUE(peer->expect(1, 150ms).empty()) << "nothing was written";
@@ -364,7 +364,7 @@ TEST_F(OnewayBatch, AServerThatDoesNotHonourOffDropsTheLinkAndNoReplyOfTheBatchC
     ASSERT_TRUE(peer);
     Outcomes out;
 
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     client.get(out.get_sink("get"), "k");
     EXPECT_EQ(peer->expect(4), (std::vector<Command>{off, {"SET", "k", "v"}, on, {"GET", "k"}}));
     // A server without CLIENT REPLY: OFF and ON are errors, and the SET is answered.
@@ -385,7 +385,7 @@ TEST_F(OnewayBatch, ARawMultiTheClientDoesNotTrackIsCaughtAtTheOnAndDropsTheLink
     Outcomes out;
 
     client.command<qb::redis::status>(out.status_sink("raw multi"), "MULTI"); // the escape hatch: not tracked
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     client.get(out.get_sink("get"), "k");
     EXPECT_EQ(peer->expect(5), (std::vector<Command>{{"MULTI"}, off, {"SET", "k", "v"}, on, {"GET", "k"}}));
     peer->send("+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n"); // what a transaction answers
@@ -402,7 +402,7 @@ TEST_F(OnewayBatch, ALinkLostBeforeTheOnFailsTheBatch) {
     ASSERT_TRUE(peer);
     Outcomes out;
 
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(3).size(), 3u);
     peer->sock.disconnect();
     ASSERT_TRUE(run_until([&] { return !out.seen.empty(); }));
@@ -419,7 +419,7 @@ TEST_F(OnewayBatch, TheCommandTimeoutCoversTheBatch) {
 
     client.set_command_timeout(200ms);
     const auto start = std::chrono::steady_clock::now();
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(3).size(), 3u);
     ASSERT_TRUE(run_until([&] { return !out.seen.empty(); }, 5000ms)) << "a batch the server never closes must not hang";
     EXPECT_EQ(out.seen, (std::vector<std::string>{"batch error:command timed out"}));
@@ -433,7 +433,7 @@ TEST_F(OnewayBatch, HeldWhileConnectingAndSentOnceTheClientIsReady) {
     auto       done = std::make_shared<bool>(false);
     client.connect([done](bool) { *done = true; }, client.uri());
 
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("held")); // connecting: held
+    client.send_oneway(out.oneway_sink("held"), batch_of({{"k", "v"}})); // connecting: held
     EXPECT_EQ(client.stats().held, 1u);
     EXPECT_EQ(client.pending_reply_count(), 1u);
     auto peer = server.accept();
@@ -448,7 +448,7 @@ TEST_F(OnewayBatch, HeldWhileConnectingAndSentOnceTheClientIsReady) {
 TEST_F(OnewayBatch, AnIdleClientFailsTheBatchOnTheNextLoopPass) {
     Client   client{qb::io::uri{"tcp://127.0.0.1:1"}}; // never connected
     Outcomes out;
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("idle"));
+    client.send_oneway(out.oneway_sink("idle"), batch_of({{"k", "v"}}));
     EXPECT_TRUE(out.seen.empty()) << "a failure is never called inside the call that submitted it";
     ASSERT_TRUE(run_until([&] { return !out.seen.empty(); }));
     ASSERT_EQ(out.seen.size(), 1u);
@@ -463,7 +463,7 @@ TEST_F(OnewayBatch, APushDuringTheBatchIsNotTakenForAReply) {
     ASSERT_TRUE(peer);
     Outcomes out;
 
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     client.get(out.get_sink("get"), "k");
     EXPECT_EQ(peer->expect(4).size(), 4u);
     // Redis 8.10 delivers a RESP3 push even with replies off (measured: an invalidation, a pub/sub message).
@@ -498,7 +498,7 @@ TEST_F(OnewayBatch, AMultiThatNeverLeftDoesNotKeepTheGateClosed) {
     Outcomes out;
     client.multi(out.status_sink("multi"));
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 1; }));
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 2; }));
     EXPECT_EQ(out.seen[1].find("a MULTI is open"), std::string::npos) << "refused as idle, not as inside a MULTI: " << out.seen[1];
 }
@@ -514,7 +514,7 @@ TEST_F(OnewayBatch, AMultiTheServerRefusesOpensNoTransaction) {
     EXPECT_EQ(peer->expect(1), (std::vector<Command>{{"MULTI"}}));
     peer->send("-NOAUTH Authentication required.\r\n");
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 1; }));
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(3), (std::vector<Command>{off, {"SET", "k", "v"}, on})) << "the gate is open again";
 }
 
@@ -530,7 +530,7 @@ TEST_F(OnewayBatch, ANestedMultiErrorLeavesTheTransactionOpen) {
     EXPECT_EQ(peer->expect(2).size(), 2u);
     peer->send("+OK\r\n-ERR MULTI calls can not be nested\r\n");
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 2; }));
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("inside"));
+    client.send_oneway(out.oneway_sink("inside"), batch_of({{"k", "v"}}));
     ASSERT_EQ(out.seen.size(), 3u);
     EXPECT_EQ(out.seen[2].rfind("inside error:a MULTI is open", 0), 0u) << "the first MULTI is still open: " << out.seen[2];
 }
@@ -544,7 +544,7 @@ TEST_F(OnewayBatch, AResetClosesAMulti) {
 
     client.multi(out.status_sink("multi"));
     client.reset(out.status_sink("reset"));
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("after"));
+    client.send_oneway(out.oneway_sink("after"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(5), (std::vector<Command>{{"MULTI"}, {"RESET"}, off, {"SET", "k", "v"}, on}))
         << "RESET discards the transaction: the batch goes behind it";
 }
@@ -567,7 +567,7 @@ TEST_F(OnewayBatch, AMultiHeldForTheNextLinkKeepsTheGateClosed) {
     EXPECT_EQ(first->expect(1).size(), 1u);
     first->sock.disconnect();
     ASSERT_TRUE(run_until([&] { return !out.seen.empty(); }));
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     ASSERT_EQ(out.seen.size(), 2u);
     EXPECT_EQ(out.seen[1].rfind("batch error:a MULTI is open", 0), 0u) << "the held MULTI goes first on the next link: " << out.seen[1];
 }
@@ -585,7 +585,7 @@ TEST_F(OnewayBatch, AnEarlierMultisFailureDoesNotCloseALaterOne) {
     EXPECT_EQ(peer->expect(3).size(), 3u);
     peer->send("-NOAUTH Authentication required.\r\n-ERR DISCARD without MULTI\r\n+OK\r\n");
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 3; }));
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("inside"));
+    client.send_oneway(out.oneway_sink("inside"), batch_of({{"k", "v"}}));
     ASSERT_EQ(out.seen.size(), 4u);
     EXPECT_EQ(out.seen[3].rfind("inside error:a MULTI is open", 0), 0u) << "the second MULTI is open: " << out.seen[3];
 }
@@ -612,7 +612,7 @@ TEST_F(OnewayBatch, AHandshakeLinkLostWhileAMultiIsHeldKeepsTheGateClosed) {
     EXPECT_EQ(second->expect(1), (std::vector<Command>{{"AUTH", "s3cret"}}));
     second->sock.disconnect(); // that link is lost in its handshake: the MULTI never left, it is still held
     run_until([] { return false; }, 30ms);
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("batch"));
+    client.send_oneway(out.oneway_sink("batch"), batch_of({{"k", "v"}}));
     ASSERT_FALSE(out.seen.empty());
     EXPECT_EQ(out.seen.back().rfind("batch error:a MULTI is open", 0), 0u) << "the held MULTI goes first on a later link: " << out.seen.back();
 }
@@ -629,12 +629,12 @@ TEST_F(OnewayBatch, AResetThroughAViewClosesAMulti) {
 
     client.multi(out.status_sink("multi"));
     client.retrying().reset(out.status_sink("reset"));
-    client.send_oneway(batch_of({{"k", "v"}}), out.oneway_sink("after"));
+    client.send_oneway(out.oneway_sink("after"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(5), (std::vector<Command>{{"MULTI"}, {"RESET"}, off, {"SET", "k", "v"}, on}));
 
     client.multi(out.status_sink("multi 2"));
     client.following_redirects(nodes).reset(out.status_sink("reset 2"));
-    client.send_oneway(batch_of({{"k", "w"}}), out.oneway_sink("after 2"));
+    client.send_oneway(out.oneway_sink("after 2"), batch_of({{"k", "w"}}));
     EXPECT_EQ(peer->expect(5), (std::vector<Command>{{"MULTI"}, {"RESET"}, off, {"SET", "k", "w"}, on}));
 }
 
@@ -669,20 +669,20 @@ TEST_F(OnewayBatch, ABatchRefusedOrFailedOnAClientThatIsNotConnectedMayBeSentAga
     Client     client{server.uri()};
     Verdicts   told;
 
-    client.send_oneway(batch_of({{"k", "v"}}), told.sink("idle"));
+    client.send_oneway(told.sink("idle"), batch_of({{"k", "v"}}));
     ASSERT_TRUE(run_until([&] { return told.seen.size() == 1; }));
     EXPECT_EQ(told.seen[0], "idle error:not connected [never left]");
 
     auto peer = connect(client, server);
     ASSERT_TRUE(peer);
     client.multi([](auto &&) {});
-    client.send_oneway(batch_of({{"k", "v"}}), told.sink("in a multi"));
+    client.send_oneway(told.sink("in a multi"), batch_of({{"k", "v"}}));
     ASSERT_EQ(told.seen.size(), 2u);
     EXPECT_EQ(told.seen[1].rfind("in a multi error:a MULTI is open", 0), 0u) << told.seen[1];
     EXPECT_NE(told.seen[1].find(" [never left]"), std::string::npos) << told.seen[1];
 
     client.disconnect();
-    client.send_oneway(batch_of({{"k", "v"}}), told.sink("down"));
+    client.send_oneway(told.sink("down"), batch_of({{"k", "v"}}));
     ASSERT_TRUE(run_until([&] { return told.seen.size() == 3; }));
     EXPECT_EQ(told.seen[2], "down error:disconnected [never left]");
 }
@@ -699,7 +699,7 @@ TEST_F(OnewayBatch, ABatchRefusedUnderMonitorMayBeSentAgain) {
     EXPECT_EQ(peer->expect(1), (std::vector<Command>{{"MONITOR"}}));
     peer->send("+OK\r\n");
     ASSERT_TRUE(run_until([&] { return lines == 1; }));
-    client.send_oneway(batch_of({{"k", "v"}}), told.sink("monitor"));
+    client.send_oneway(told.sink("monitor"), batch_of({{"k", "v"}}));
     ASSERT_EQ(told.seen.size(), 1u);
     EXPECT_NE(told.seen[0].find(" [never left]"), std::string::npos) << told.seen[0];
 }
@@ -722,7 +722,7 @@ TEST_F(OnewayBatch, TheCommandTimeoutOfABatchHeldAndOfABatchSentReadTheSameAndOn
     auto waiting = server.accept();
     ASSERT_TRUE(waiting);
     ASSERT_TRUE(run_until([&] { return held.state() == qb::io::connection_state::handshaking; }));
-    held.send_oneway(batch_of({{"k", "v"}}), told.sink("held"));
+    held.send_oneway(told.sink("held"), batch_of({{"k", "v"}}));
     ASSERT_TRUE(run_until([&] { return told.seen.size() == 1; }));
     EXPECT_EQ(told.seen[0], "held error:command timed out [never left]");
     EXPECT_TRUE(waiting->expect(1, 100ms).empty()) << "nothing of it was written";
@@ -733,7 +733,7 @@ TEST_F(OnewayBatch, TheCommandTimeoutOfABatchHeldAndOfABatchSentReadTheSameAndOn
     auto   peer = connect(sent, server);
     ASSERT_TRUE(peer);
     sent.set_command_timeout(100ms);
-    sent.send_oneway(batch_of({{"k", "v"}}), told.sink("sent"));
+    sent.send_oneway(told.sink("sent"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(3).size(), 3u);
     ASSERT_TRUE(run_until([&] { return told.seen.size() == 2; }, 5000ms));
     EXPECT_EQ(told.seen[1], "sent error:command timed out [may have run]");
@@ -746,7 +746,7 @@ TEST_F(OnewayBatch, DisconnectedIsSaidOfABatchHeldAndOfABatchSentAndOnlyTheFirst
 
     Client held{server.uri()};
     held.connect([](bool) {}, held.uri());
-    held.send_oneway(batch_of({{"k", "v"}}), told.sink("held")); // connecting: held
+    held.send_oneway(told.sink("held"), batch_of({{"k", "v"}})); // connecting: held
     EXPECT_EQ(held.stats().held, 1u);
     held.disconnect();
     ASSERT_EQ(told.seen.size(), 1u) << "what was held fails inside disconnect()";
@@ -755,7 +755,7 @@ TEST_F(OnewayBatch, DisconnectedIsSaidOfABatchHeldAndOfABatchSentAndOnlyTheFirst
     Client sent{server.uri()};
     auto   peer = connect(sent, server);
     ASSERT_TRUE(peer);
-    sent.send_oneway(batch_of({{"k", "v"}}), told.sink("sent"));
+    sent.send_oneway(told.sink("sent"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(3).size(), 3u);
     peer->sock.disconnect();
     ASSERT_TRUE(run_until([&] { return told.seen.size() == 2; }));
@@ -769,17 +769,17 @@ TEST_F(OnewayBatch, ABatchTheServerAnsweredIsNeverSafeToSendAgain) {
     ASSERT_TRUE(peer);
     Verdicts told;
 
-    client.send_oneway(batch_of({{"k", "v"}}), told.sink("confirmed"));
+    client.send_oneway(told.sink("confirmed"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(3).size(), 3u);
     peer->send("+OK\r\n");
     ASSERT_TRUE(run_until([&] { return told.seen.size() == 1; }));
     EXPECT_EQ(told.seen[0], "confirmed ok [may have run]");
 
-    client.send_oneway(qb::redis::oneway_batch{}, told.sink("empty"));
+    client.send_oneway(told.sink("empty"), qb::redis::oneway_batch{});
     ASSERT_EQ(told.seen.size(), 2u);
     EXPECT_EQ(told.seen[1], "empty ok [may have run]") << "nothing failed: nothing to send again";
 
-    client.send_oneway(batch_of({{"k", "v"}}), told.sink("not honoured"));
+    client.send_oneway(told.sink("not honoured"), batch_of({{"k", "v"}}));
     EXPECT_EQ(peer->expect(3).size(), 3u);
     peer->send("-ERR unknown subcommand\r\n");
     ASSERT_TRUE(run_until([&] { return told.seen.size() == 3; }));

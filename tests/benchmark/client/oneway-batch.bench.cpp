@@ -388,11 +388,13 @@ public:
                     fail("a SET was refused by the batch");
                     return false;
                 }
-            _client->send_oneway(std::move(batch), [this](qb::redis::Reply<qb::redis::oneway_result> &&reply) {
-                ++_callbacks;
-                if (!reply.ok() || reply.result().commands != _commands)
-                    ++_failures;
-            });
+            _client->send_oneway(
+                [this](qb::redis::Reply<qb::redis::oneway_result> &&reply) {
+                    ++_callbacks;
+                    if (!reply.ok() || reply.result().commands != _commands)
+                        ++_failures;
+                },
+                std::move(batch));
         } else {
             for (auto const &key : _keys)
                 _client->set(

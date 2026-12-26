@@ -3822,9 +3822,9 @@ public:
     /**
      * @brief Send a one-way batch: its commands without their replies (Huly QB-902).
      *
-     * Writes `CLIENT REPLY OFF`, the batch's commands and `CLIENT REPLY ON` in one piece, behind every command sent
-     * before and ahead of every command sent after, so no other command's reply is ever suppressed; then @p func
-     * receives one `Reply<oneway_result>`:
+     * `redis.send_oneway(callback, std::move(batch))`. Writes `CLIENT REPLY OFF`, the batch's commands and `CLIENT REPLY
+     * ON` in one piece, behind every command sent before and ahead of every command sent after, so no other command's
+     * reply is ever suppressed; then @p func receives one `Reply<oneway_result>`:
      *   - `ok()` at the server's `+OK` to the ON: the server processed every command of the batch -- ran it or
      *     rejected it. Their replies were never sent, errors included -- a command of the batch that fails, fails
      *     silently;
@@ -3846,16 +3846,16 @@ public:
      * and only the watchdog recovers the silent link. A proxy that answers OFF with `+OK` without suppressing the
      * replies cannot be detected.
      *
+     * @param func  Called once with `Reply<oneway_result>&&`: first, as the callback of every command of the client. Kept
+     *              until then as a command keeps its callback (`detail::kept_callable_t`): a temporary is moved in, one
+     *              given by name is copied, and `std::ref` shares the caller's.
      * @param batch The commands (see `oneway_batch` for what it refuses).
-     * @param func  Called once with `Reply<oneway_result>&&`; kept until then as a command keeps its callback
-     *              (`detail::kept_callable_t`): a temporary is moved in, one given by name is copied, and `std::ref`
-     *              shares the caller's.
      * @return *this, for fluent chaining.
      */
     template <typename Func>
     requires std::invocable<Func, Reply<oneway_result> &&>
     Redis &
-    send_oneway(oneway_batch batch, Func &&func) {
+    send_oneway(Func &&func, oneway_batch batch) {
         if (batch.empty()) {
             std::forward<Func>(func)(Reply<oneway_result>{true, oneway_result{0}, nullptr, {}});
             return *this;
@@ -3874,7 +3874,7 @@ public:
     [[nodiscard]] auto
     send_oneway(oneway_batch batch) {
         return make_coro_command<oneway_result>(
-            [this, batch = std::move(batch)](auto &&callback) mutable { this->send_oneway(std::move(batch), std::move(callback)); });
+            [this, batch = std::move(batch)](auto &&callback) mutable { this->send_oneway(std::move(callback), std::move(batch)); });
     }
 
     /**

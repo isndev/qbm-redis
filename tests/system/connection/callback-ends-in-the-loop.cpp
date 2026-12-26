@@ -445,7 +445,7 @@ cases() {
     add(all, "HvalsOfSeveral", GIVEN(Client, true, Told<std::vector<std::string>>, c.hvals(CB, std::vector<std::string>{"a", "b"})));
     add(all, "ConfigGet", GIVEN(Client, true, Told<Pairs>, c.config_get(CB, "maxmemory")));
     add(all, "Role", GIVEN(Client, true, Told<qb::json>, c.role(CB)));
-    add(all, "SendOneway", GIVEN(Client, true, Told<qb::redis::oneway_result>, c.send_oneway(one_command(), CB)));
+    add(all, "SendOneway", GIVEN(Client, true, Told<qb::redis::oneway_result>, c.send_oneway(CB, one_command())));
     add(all, "Pipeline",
         GIVEN(Client, true, Told<std::string>, qb::redis::tcp::pipeline{c}.template command<std::string>(CB, std::string("PING"))));
     add(all, "RetryingGet", GIVEN(Client, true, Told<Text>, c.retrying().get(CB, "k")));

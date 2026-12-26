@@ -104,7 +104,7 @@ ways() {
             [](Scene &s, auto &&cb) {
                 qb::redis::oneway_batch batch;
                 EXPECT_FALSE(batch.add("SET", "k", "v"));
-                s.client.send_oneway(std::move(batch), FWD(cb));
+                s.client.send_oneway(FWD(cb), std::move(batch));
             }},
         Way{"Redirected", [](Scene &s, auto &&cb) { s.client.following_redirects(s.nodes).get(FWD(cb), "k"); }},
         Way{"RedirectedRawCommand",

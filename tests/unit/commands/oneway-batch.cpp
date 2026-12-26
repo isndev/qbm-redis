@@ -45,9 +45,25 @@ frame(Args &&...args) {
     return {out.begin(), out.size()};
 }
 
+/// The callback of a batch, and whether `send_oneway(first, second)` is a call the client takes.
+using Told = void (*)(qb::redis::Reply<qb::redis::oneway_result> &&);
+template <typename First, typename Second>
+concept sends_oneway =
+    requires(qb::redis::tcp::client &client, First first, Second second) { client.send_oneway(std::move(first), std::move(second)); };
+
 } // namespace oneway_batch_unit_test
 
 using namespace oneway_batch_unit_test;
+
+// Huly QB-1284: the callback of a one-way batch comes first, as the callback of every command of the client, and the order
+// it had -- the batch first -- is not kept beside it.
+TEST(OnewayBatch, ItsCallbackComesFirstAsEveryCommands) {
+    EXPECT_TRUE((sends_oneway<Told, qb::redis::oneway_batch>) ) << "send_oneway(callback, batch) is not taken";
+    EXPECT_FALSE((sends_oneway<qb::redis::oneway_batch, Told>) ) << "send_oneway(batch, callback) is still taken";
+    EXPECT_TRUE((requires(qb::redis::tcp::client &client, qb::redis::oneway_batch batch) {
+        client.send_oneway(std::move(batch)).await_ready();
+    })) << "the awaitable form takes the batch alone";
+}
 
 TEST(OnewayBatch, CommandsJoinInOrderAsTheClientWouldSerializeThem) {
     qb::redis::oneway_batch batch;

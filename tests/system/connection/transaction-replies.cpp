@@ -113,7 +113,7 @@ protected:
         std::string             refused;
         qb::redis::oneway_batch sets;
         (void) sets.add("SET", "k", "v");
-        _client.send_oneway(std::move(sets), [&](auto &&reply) { refused = reply.error(); });
+        _client.send_oneway([&](auto &&reply) { refused = reply.error(); }, std::move(sets));
         return refused;
     }
 

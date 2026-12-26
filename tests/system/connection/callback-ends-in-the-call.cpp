@@ -409,7 +409,7 @@ cases() {
     add(all, "Command", Any{}, GIVEN(Client, Told<std::string>, c.template command<std::string>(CB, std::string("PING"))));
     add(all, "Get", Any{}, GIVEN(Client, Told<std::optional<std::string>>, c.get(CB, "k")));
     add(all, "Monitor", Any{}, GIVEN(Client, Told<std::string>, c.monitor(CB)));
-    add(all, "SendOneway", Any{}, GIVEN(Client, Told<qb::redis::oneway_result>, c.send_oneway(one_command(), CB)));
+    add(all, "SendOneway", Any{}, GIVEN(Client, Told<qb::redis::oneway_result>, c.send_oneway(CB, one_command())));
     add(all, "Pipeline", Any{},
         GIVEN(Client, Told<std::string>, qb::redis::tcp::pipeline{c}.template command<std::string>(CB, std::string("PING"))));
     add(all, "Reset", Any{}, GIVEN(Client, Told<qb::redis::status>, c.reset(CB)));

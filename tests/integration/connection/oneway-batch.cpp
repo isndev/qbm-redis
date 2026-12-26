@@ -158,7 +158,7 @@ TEST_P(OnewayBatchIntegration, TheBatchRunsAndEveryReplyAroundItIsAttributedOnce
     ASSERT_FALSE(batch.add("INCR", key + ":s"));     // the server rejects it: not an integer
     ASSERT_FALSE(batch.add("SET", key + ":lonely")); // the server rejects it: wrong arity
     ASSERT_FALSE(batch.add("RPUSH", key + ":l", "a", "b"));
-    redis.send_oneway(std::move(batch), seen.oneway("batch"));
+    redis.send_oneway(seen.oneway("batch"), std::move(batch));
     redis.get(seen.get("get n"), key + ":n");
     redis.get(seen.get("get s"), key + ":s");
     redis.llen(seen.integer("llen"), key + ":l");
@@ -188,7 +188,7 @@ TEST_P(OnewayBatchIntegration, TheSameCommandsSentTheUsualWayLeaveTheSameData) {
     }
     redis.hset(seen.integer("hset"), typed + ":h", "f", "1");
     ASSERT_FALSE(batch.add("HSET", oneway + ":h", "f", "1"));
-    redis.send_oneway(std::move(batch), seen.oneway("batch"));
+    redis.send_oneway(seen.oneway("batch"), std::move(batch));
     redis.await();
     ASSERT_EQ(seen.outcomes.back(), "batch ok:101");
 
@@ -220,12 +220,12 @@ TEST_P(OnewayBatchIntegration, ABatchBetweenAMultiAndItsExecIsRefusedAndAccepted
     ASSERT_FALSE(after.add("SET", key + ":after", "yes"));
 
     redis.multi(seen.status("multi"));
-    redis.send_oneway(std::move(inside), seen.oneway("inside"));
+    redis.send_oneway(seen.oneway("inside"), std::move(inside));
     redis.set(seen.status("set queued"), key + ":queued", "q");
     redis.exec<qb::redis::status>([&](qb::redis::Reply<std::vector<qb::redis::status>> &&r) {
         seen.outcomes.push_back(r.ok() ? "exec ok:" + std::to_string(r.result().size()) : "exec error:" + r.error());
     });
-    redis.send_oneway(std::move(after), seen.oneway("after"));
+    redis.send_oneway(seen.oneway("after"), std::move(after));
     redis.await();
 
     ASSERT_EQ(seen.outcomes.size(), 5u);
@@ -287,7 +287,7 @@ TEST_F(OnewayBatchResp3, AnInvalidationPushedWhileRepliesAreOffIsNotTakenForARep
     Seen                    seen;
     qb::redis::oneway_batch batch;
     ASSERT_FALSE(batch.add("SET", key, "new")); // invalidates the tracked key: pushed while replies are off
-    redis.send_oneway(std::move(batch), seen.oneway("batch"));
+    redis.send_oneway(seen.oneway("batch"), std::move(batch));
     redis.get(seen.get("get"), key);
     redis.await();
     EXPECT_EQ(seen.outcomes, (std::vector<std::string>{"batch ok:1", "get ok:new"}));
