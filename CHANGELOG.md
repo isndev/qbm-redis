@@ -209,6 +209,12 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 ### Fixed
 
+- **A coroutine type of the program may be destroyed at any moment of a command or of a `connect()`, its wake queued too (Huly
+  QB-1292).** The module wakes the coroutine that waits by queuing it, and the loop resumes it later. Destroyed in between,
+  a `qb::io::async::task` leaves the queue; a coroutine of another type stayed there and the loop resumed freed memory; in
+  3.3.0 too. The wait now takes back the wake it queued, and only that one: a coroutine that goes on after it and queues
+  itself keeps its own. Witnessed in `qbm-redis-test-system-queued-wake-teardown`.
+
 - **Wire lengths and counts are checked before conversion to the host size (Huly QB-1284).** For a
   nonnegative declaration the parser checks the configured limit, the space left in the reply for
   a bulk including its CRLF, and representability in `std::size_t`, all in `int64_t`. Only then does

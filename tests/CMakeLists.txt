@@ -227,6 +227,13 @@ qredis_test(system callback-ends-in-the-loop system/connection/callback-ends-in-
 # is told once, and the replies keep their commands (Huly QB-1284). A loopback peer on the same thread, no daemon.
 qredis_test(system refused-allocations system/connection/refused-allocations.cpp EXTRA_LABELS commands coroutine)
 
+# SYSTEM -- a coroutine of the program's own type destroyed at any step of a command or of a connect(), its wake queued included
+# (Huly QB-1292). The steps are driven by qb's qb_test_queued_wake.h. No daemon.
+qredis_test(system queued-wake-teardown system/connection/queued-wake-teardown.cpp EXTRA_LABELS commands coroutine)
+if (TARGET qbm-redis-test-system-queued-wake-teardown)
+    target_include_directories(qbm-redis-test-system-queued-wake-teardown PRIVATE "${QB_ROOT_DIR}/tests/shared")
+endif ()
+
 # UNIT, SYSTEM, INTEGRATION -- one-way batches: CLIENT REPLY OFF, the commands, ON, completed at the ON's +OK
 # (Huly QB-902). What a batch refuses; the client's side against a scripted loopback server; the real server.
 qredis_test(unit oneway-batch unit/commands/oneway-batch.cpp EXTRA_LABELS commands)

@@ -1916,6 +1916,7 @@ public:
         connector                          &_client;
         qb::duration                        _timeout;
         std::shared_ptr<connect_completion> _done;
+        qb::io::async::detail::foreign_wait _wake{}; ///< of a coroutine type of the program: its wake's place, and its wake
 
         explicit connect_awaiter(connector &client, qb::duration timeout = std::chrono::seconds(3))
             : _client(client)
@@ -1935,9 +1936,11 @@ public:
             return false;
         }
 
+        template <typename Promise>
         bool
-        await_suspend(std::coroutine_handle<> h) {
+        await_suspend(std::coroutine_handle<Promise> h) {
             qb::io::async::track_suspension(h, "redis connect");
+            _wake.prepare(h);
             _done         = std::make_shared<connect_completion>();
             _done->waiter = h;
             if (_client.begin_connect_(_timeout, _done))
@@ -1947,7 +1950,8 @@ public:
         }
 
         bool
-        await_resume() const noexcept {
+        await_resume() noexcept {
+            _wake.resumed();
             return _done && _done->ok;
         }
     };
@@ -2378,10 +2382,11 @@ template <typename T, typename Operation>
 class redis_awaiter {
     friend struct awaited_reply<redis_awaiter, T>;
 
-    Reply<T>                result_;
-    std::coroutine_handle<> handle_;
-    std::shared_ptr<bool>   valid_{std::make_shared<bool>(true)};
-    Operation               operation_;
+    Reply<T>                            result_;
+    std::coroutine_handle<>             handle_;
+    std::shared_ptr<bool>               valid_{std::make_shared<bool>(true)};
+    qb::io::async::detail::foreign_wait wake_{}; ///< of a coroutine type of the program: its wake's place, and its wake
+    Operation                           operation_;
 
 public:
     explicit redis_awaiter(Operation &&op)
@@ -2399,9 +2404,11 @@ public:
 
     /// `true`: suspended. Not `void`: what the operation throws leaves here, and MSVC, optimising, then destroys, as it
     /// unwinds the awaiting coroutine, objects declared after its `co_await`, which nothing has constructed (Huly QB-1284).
+    template <typename Promise>
     bool
-    await_suspend(std::coroutine_handle<> h) {
+    await_suspend(std::coroutine_handle<Promise> h) {
         qb::io::async::track_suspension(h, "redis");
+        wake_.prepare(h);
         handle_ = h;
         operation_(awaited_reply<redis_awaiter, T>{this, valid_});
         return true;
@@ -2409,6 +2416,7 @@ public:
 
     [[nodiscard]] Reply<T>
     await_resume() {
+        wake_.resumed();
         return std::move(result_);
     }
 };
