@@ -515,11 +515,9 @@ TEST(AllocationCount, SeesThisBinaryWhereverItIsCompiled) {
 
 class EachElementIsBuiltOnce : public ::testing::TestWithParam<std::tuple<std::size_t, std::size_t, Drive>> {};
 
+// Where nothing is counted (a sanitizer's runtime defines operator new), the reply read in pieces is still compared.
 TEST_P(EachElementIsBuiltOnce, AtEveryReadSize) {
-    if (!counter_is_live()) {
-        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
-                        "defines operator new)";
-    }
+    const bool counting                         = counter_is_live();
     const auto &[shape_index, read_size, drive] = GetParam();
     const Shape &shape                          = shapes()[shape_index];
     ASSERT_GT(shape.wire.size(), std::size_t{65536}) << "a 64 KiB read must split the reply";
@@ -559,7 +557,7 @@ TEST_P(EachElementIsBuiltOnce, AtEveryReadSize) {
         }
     }
     ASSERT_FALSE(parser.has_error());
-    EXPECT_EQ(built, budget) << shape.name << ": each element built once";
+    EXPECT_EQ(built, counting ? budget : 0) << shape.name << ": each element built once";
     ASSERT_EQ(delivered.size(), 1u);
     EXPECT_TRUE(static_cast<const ValueBase &>(delivered.front()) == static_cast<const ValueBase &>(*whole))
         << shape.name << ": the reply read in pieces differs from the reply read whole\nin pieces: " << dump(delivered.front()).substr(0, 400)
@@ -2705,11 +2703,8 @@ TEST(ProtocolErrorBetweenReads, HasCompleteValueAnswersOnceTheBytesHoldTheError)
 // where the read makes a few (3 with a release STL, a dozen with MSVC's debug STL, its bookkeeping included).
 // parse() returns the error and state() reads READY, parse_all() faults on it and state() reads FAULT; the question
 // faults nothing.
+// Where nothing is counted (a sanitizer's runtime defines operator new), the answers and the states are still held.
 TEST(ProtocolErrorBetweenReads, AnErrorTheQuestionFoundIsHandedOutWithoutASecondDecode) {
-    if (!counter_is_live()) {
-        GTEST_SKIP() << "the operator new replacement does not see this binary's allocations (a sanitizer's runtime "
-                        "defines operator new): nothing can be counted";
-    }
     constexpr std::size_t elements = 10000;
     std::string           wire     = "*10001\r\n";
     for (std::size_t i = 0; i < elements; ++i)
