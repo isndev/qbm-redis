@@ -49,7 +49,7 @@ below are the correct way to express expiry.)
 | `std::vector<std::optional<std::string>>` | sorted elements a `GET` may find missing | `sortKeyGet`, `sortKeyRoGet`                                                                      |
 | `qb::redis::scan<>`          | one SCAN round-trip: `{cursor, items}` | `scan`                                                                                                            |
 
-`qb::redis::Reply<T>` (`reply.h:1351`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
+`qb::redis::Reply<T>` (`reply.h:1355`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
 an explicit `operator bool()`. Reads of TTL/count replies go through `reply.result()`; optional replies are tested with
 `reply.result().has_value()`. See [Command API model](./commands_overview.md) for the full reply surface.
 
@@ -67,13 +67,13 @@ the cursor yourself (see [`scan`](#scan) below).
 The coroutine `exists`, `touch` and `unlink` wrappers accept literal key arguments as well as strings and containers.
 The awaitable keeps its keys by value, the text behind a C string or a `std::string_view` included: the caller's may go
 before the command is awaited.
-<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:191-198,635-642,706-713 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/key_commands.h:191-198,644-651,717-724 -->
 
 ### Method-name renames
 
-Three Redis verbs are renamed to avoid clashing with the standard library: `COPY` → `copyKey` (`key_commands.h:791`),
-`SORT` → `sortKey`/`sortKeyStore`/`sortKeyRo` (`key_commands.h:1000`, `:1026`, `:1055`). Note that `move()` is the Redis
-`MOVE` command (`key_commands.h:345-346`) and does not collide with the `std::move` you use in callbacks. Every other method
+Three Redis verbs are renamed to avoid clashing with the standard library: `COPY` → `copyKey` (`key_commands.h:802`),
+`SORT` → `sortKey`/`sortKeyStore`/`sortKeyRo` (`key_commands.h:1012`, `:1040`, `:1069`). Note that `move()` is the Redis
+`MOVE` command (`key_commands.h:346-347`) and does not collide with the `std::move` you use in callbacks. Every other method
 matches its Redis verb in lowercase.
 
 ## Setup for the examples
@@ -171,9 +171,9 @@ auto r = co_await redis.touch("k1", "k2", "k3");
 > **Unit boundary.** `EXPIRE`/`EXPIREAT` work in **seconds**; `PEXPIRE`/`PEXPIREAT` work in **milliseconds**. The chrono
 > overloads enforce this at the type level, and the *relative* and *absolute* commands take different shapes: `expire`
 > takes a `std::chrono::seconds` **duration** and `pexpire` a `std::chrono::milliseconds` one, each forwarding
-> `.count()` to the `long long` form (`key_commands.h:245-246`, `key_commands.h:401-402`); `expireat` and `pexpireat`
+> `.count()` to the `long long` form (`key_commands.h:245-246`, `key_commands.h:403-404`); `expireat` and `pexpireat`
 > take a `std::chrono::time_point<std::chrono::system_clock, …>` at the matching precision and forward
-> `.time_since_epoch().count()` (`key_commands.h:290-291`, `key_commands.h:446-447`). The raw `long long` overloads
+> `.time_since_epoch().count()` (`key_commands.h:290-291`, `key_commands.h:448-449`). The raw `long long` overloads
 > bypass the check, so prefer the chrono overloads for self-documenting code. These are `std::chrono` protocol values,
 > **not** `qb::duration`.
 
@@ -423,9 +423,9 @@ do {
 
 > **Pitfalls for the auto-iterating callback overload `scan(func, pattern)`.** It accumulates the **entire** matched
 > keyspace in memory and invokes `func` once when the cursor returns to `0` or a page fails (`key_commands.h:99-118`,
-`key_commands.h:618-627`) —
+`key_commands.h:627-636`) —
 > it is not a per-batch stream. Its internal SCAN calls use `MATCH` only, with no `COUNT` hint (`key_commands.h:88-90`,
-`key_commands.h:108-110`) — unlike the single-iteration overload, which does pass `COUNT` (`key_commands.h:610-611`). And if
+`key_commands.h:108-110`) — unlike the single-iteration overload, which does pass `COUNT` (`key_commands.h:619-620`). And if
 your callback throws, the scanner catches `std::exception` and only logs a warning (
 `key_commands.h:114-115`) — the exception does not surface to the caller. For large keyspaces and for back-pressure, prefer
 > the explicit-cursor loop above.

@@ -237,7 +237,10 @@ The queue holds `DEFAULT_MSG_CAPACITY` (8192) messages by default. Pass a larger
 `on_message_dropped(cb)` (a `void(qb::redis::message&&)` callback) to observe drops when the queue is full; otherwise a
 full queue logs a warning and discards. Either way the stream says so in band: the next item is a gap marker
 (`is_gap()`, `gap.reason == qb::io::gap_reason::overflow`, `gap.lost` the count), queued as soon as there is room for it
-and the message behind it.
+and the message behind it. A stream that ends before that -- the consumer went down with messages dropped and none
+received after -- gives the marker all the same: once, after what was queued and before the first `std::nullopt`
+(since 3.4; such a stream ended on a clean `std::nullopt`). It is the last item of a stream that lost something, so a
+reader that counts `gap.lost` has the whole count when the loop ends.
 
 ---
 
@@ -282,7 +285,7 @@ remain active.
 After a successful connection-level `RESET`, the consumer's predicted channel and pattern sets are empty too;
 `unsubscribe("")` or `punsubscribe("")` therefore waits for one empty-state confirmation. Pub/Sub calls made before
 `RESET` answers fail locally; await it first. See [Connection commands](./connection_commands.md#reset--reset-connection-state).
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4146-4192,4204-4231,4246-4259 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4480-4526,4538-4565,4580-4593 -->
 
 - **Coroutine, single/all:** `auto unsubscribe(const std::string &channel = "")`
 - **Coroutine, multiple:** `auto unsubscribe(const std::vector<std::string> &channels)`
@@ -428,7 +431,7 @@ qb::io::async::task<void> watch_keys(qb::redis::tcp::client &client, qb::redis::
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:315 (config_set), qbm/redis/src/qbm/redis/commands/subscription_commands.h:210 (psubscribe) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:320 (config_set), qbm/redis/src/qbm/redis/commands/subscription_commands.h:210 (psubscribe) -->
 
 A pattern match reaches `on_message` with `pattern` set — `pmessage` adds no field — so both consumers keep the pattern
 that matched. Three things to know before relying on it:
@@ -455,7 +458,8 @@ that matched. Three things to know before relying on it:
   `channel.has_value()` before dereferencing. There is no `channel_or_pattern` or `num_subscriptions`.
 - **A `co_consumer` queue can overflow.** The default capacity is 8192 messages. If `receive()` cannot keep up, messages
   are dropped (logged, or routed to `on_message_dropped`), and ONE gap marker carrying the count (`gap.lost`) sits
-  where they were lost. Size the queue for your burst profile via the URI constructor.
+  where they were lost -- at the end of the stream when the consumer went down before another message came. Size the
+  queue for your burst profile via the URI constructor.
 - **`receive()` yielding `std::nullopt` means down, not "no message yet."** It suspends until a message arrives;
   `std::nullopt` signals the consumer reached its terminal state -- `down_reason()` says why. Treat it as the loop's
   exit condition, and `is_gap()` as the signal to resynchronise.

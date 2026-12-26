@@ -36,7 +36,7 @@ Every method in this group exists in two forms, like the rest of the client:
 The client also exposes `is_in_multi()`, a **client-side** boolean it sets on a successful `MULTI` and clears on `EXEC`/
 `DISCARD`. It is a local hint, not a server query — see [Client-side MULTI state](#client-side-multi-state).
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:261-478 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:261-484 -->
 
 ---
 
@@ -100,7 +100,7 @@ For `exec<Result>`, you pick `Result` to match what your queued commands return.
 status strings, so `exec<std::string>()` yields a `std::vector<std::string>` of `"OK"` values — one element per queued
 command, in order.
 
-<!-- src: qbm/redis/src/qbm/redis/types.h:564-615, qbm/redis/src/qbm/redis/reply.h:1344-1602 -->
+<!-- src: qbm/redis/src/qbm/redis/types.h:564-615, qbm/redis/src/qbm/redis/reply.h:1344-1674 -->
 
 > **Time units:** No method in this group takes a time argument. Connect and command timeouts and the `RetryPolicy`
 > delays are `qb::duration` and live on the client, not here. Redis command arguments that *do* carry time (for example
@@ -128,7 +128,7 @@ template <typename Func> Derived &multi(Func &&func);
 A successful `multi()` sets the client-side `is_in_multi()` flag. The callback overload sets the flag from `reply.ok()`
 *before* invoking your callback.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:270-289 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:270-290 -->
 
 ### `EXEC`
 
@@ -252,7 +252,7 @@ auto bad = co_await redis.watch("");
 // bad.ok() == false; bad.error() == "Key cannot be empty"
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:356-426, qbm/redis/tests/integration/transaction/transaction-multi-exec.cpp:149-193 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:359-431, qbm/redis/tests/integration/transaction/transaction-multi-exec.cpp:149-193 -->
 
 The full CAS loop — watch, read, transact, retry on abort:
 
@@ -291,7 +291,7 @@ auto w = co_await redis.watch("balance");
 auto u = co_await redis.unwatch();             // Reply<status>; "balance" no longer watched
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:428-453, qbm/redis/tests/integration/transaction/transaction-multi-exec.cpp:293-342 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:433-459, qbm/redis/tests/integration/transaction/transaction-multi-exec.cpp:293-342 -->
 
 ### Callback form
 
@@ -313,7 +313,7 @@ redis.exec<std::string>([](qb::redis::Reply<std::vector<std::string>> &&r) {
 redis.await();   // main/test/script only: spins the loop until every handler has fired
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:282-289,316-323 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:283-290,318-325 -->
 
 ---
 
@@ -342,9 +342,9 @@ not, and `is_in_multi()` says so, in that callback already (3.4, Huly QB-1284). 
 
 > `reset_transaction_state()` is one of three same-named `reset` surfaces in the client; do not confuse it with the
 > others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:226-229`) and the server-facing `RESET` command
-> in [connection.md](./connection.md) (`connection_commands.h:304-328`). This one only clears the client-side MULTI flag.
+> in [connection.md](./connection.md) (`connection_commands.h:308-333`). This one only clears the client-side MULTI flag.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:248-258,466-478, qbm/redis/src/qbm/redis/redis.h:3033-3034 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:248-258,472-484, qbm/redis/src/qbm/redis/redis.h:3350-3351 -->
 
 ---
 

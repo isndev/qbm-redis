@@ -98,8 +98,11 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `parse<T>` facade unwraps it for any other target type, a user's `ParseTag` overload included;
   decorated errors keep the server message. `raw()` owns the complete original value,
   and `attributes()` borrows its outermost `const parser::Map *` (null when absent).
+  `result()`, `value()` and `error()` return references of a NAMED reply and the value itself
+  of a temporary one (`(co_await redis.get(k)).result()` is a `T`, moved out): binding
+  `auto const &` to it, or a range-for over it, is safe; a non-const `T &` is not accepted.
   Metadata blocks are not merged; moving or releasing `raw()` transfers their lifetime
-  (`src/qbm/redis/reply.h:1409-1423`).
+  (`src/qbm/redis/reply.h:1431-1445`).
 - **Command groups are CRTP mixins** (`key_commands<Derived>`,
   `string_commands<Derived>`, …) composed into the client. You never
   instantiate them directly. Method names are lowercase Redis verbs, with
@@ -133,7 +136,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `Reply` that owns their raw data. Custom parse-result types carry their own ownership
   responsibility. Terminal page errors survive aggregation; ordinary page setup or merge
   exceptions fail the automatic scan once. Completion callback exceptions are logged and
-  cannot trigger a second completion (`hash_commands.h:50-63`, `:89-102`, `:132-183`, `:684-693`).
+  cannot trigger a second completion (`hash_commands.h:50-63`, `:89-102`, `:132-183`, `:687-696`).
 - **Automatic scan failures retain their reason and partial items.** SCAN, SSCAN,
   HSCAN and ZSCAN deliver a failed terminal page as `ok()==false` with its `error()`;
   earlier successful pages remain in the result. Aggregated replies have no single
@@ -184,9 +187,11 @@ qb::redis::tcp::client redis{qb::io::uri{"tcp://127.0.0.1:6379"}};
 // URI is endpoint-only: credentials and DB are NOT parsed from it;
 // call co_await redis.auth(...) / redis.select(n) after connect.
 
-// coroutine: the connect awaiter yields bool
+// coroutine: the connect awaiter yields bool -- true at once on a client that is already ready
 if (!co_await redis.connect())               // or redis.connect(qb::io::uri{...})
     co_return;                               // optional qb::duration timeout arg
+// why it failed, on a named awaiter: message() in words, error() the transport's std::error_code (may be empty)
+// auto connecting = redis.connect(); if (!co_await connecting) log(connecting.message());
 
 // callback form: connect(func, uri = current, timeout = 3s); func takes bool
 redis.connect([](bool ok) { /* ... */ });
@@ -290,7 +295,8 @@ when the consumer is DOWN: `receive()` yields what was queued, then `std::nullop
 the subscriptions the server confirmed (RESET forgets them), and ONE gap marker -- `is_gap()`, an
 empty channel, `gap.reason` reconnect -- is queued before the new connection's first message. A full
 queue is a gap too: `on_message_dropped(cb)` fires for each loss (or a warning logs) and one marker
-carries the count (`gap.reason` overflow, `gap.lost`). `cb_consumer` delivers the same marker through
+carries the count (`gap.reason` overflow, `gap.lost`) -- the last item before `std::nullopt` when the
+consumer went down before a message followed the drops. `cb_consumer` delivers the same marker through
 `on_message`; `on_gap(cb)` is told on both: just before `on_message`, or once the queue has taken the marker. A
 `disconnect()` made by `on_gap`, or by the callback given the marker, is the last told of that link: no message
 behind the marker, and no marker for a `cb_consumer` -- a `co_consumer` still receives the one it had queued.
@@ -412,7 +418,10 @@ if (!r.ok()) {
   link, installs its link once that handler has returned. `await()` called there ends
   the old link itself (in-flight failures, then the hook, each once), then serves the
   next one until its work is done; any other synchronous wait there (`run_sync`, a loop
-  run by hand) never sees that link, and no timeout bounds it. A consumer drops the
+  run by hand) never sees that link, and the attempt's deadline ends it: the connect is told
+  `false` (`connect timed out: the last link's teardown was not over ...`). The connect
+  timeout -- `connect(timeout)`, `RetryPolicy::connect_timeout` -- is ONE clock for the whole
+  attempt, transport, that wait and handshake, never restarted for a step. A consumer drops the
   frames of a link whose teardown has begun. `on_connected` / `on_disconnected(reason)`
   strictly alternate; `on_disconnected` runs after the in-flight work failed and
   before the reconnection decision, so disarming the policy there prevents the run.
@@ -428,7 +437,9 @@ if (!r.ok()) {
   non-idempotent writes, SET NX/XX/GET, ZADD INCR, blocking commands, anything inside
   MULTI (what was submitted: a retry waiting when a `multi()` is submitted is not issued,
   its last failure the outcome), a client that is down. Never wrap commands in `qb::io::async::with_retry`: a
-  `Reply` failure is a value, not an exception, so it never retries.
+  `Reply` failure is a value, not an exception, so it never retries. An awaitable made through a
+  view (`retrying()`, `following_redirects()`) keeps a copy of the view: it may be awaited in a
+  later statement, while the client -- and the node pool -- lives.
 - **Cluster redirections** (Huly QB-129): `qb::redis::node_pool<qb::redis::tcp::client>
   nodes{configure};` then `co_await seed.following_redirects(nodes).get(k)` -- MOVED re-sent
   to the node it names, ASK there after `ASKING`, every command (a redirection means it did
@@ -441,7 +452,9 @@ if (!r.ok()) {
 - **Commands without their replies** (Huly QB-902): `qb::redis::oneway_batch b; b.add("INCRBY",
   k, n);` (returns why a command is refused) then `co_await redis.send_oneway(std::move(b))`
   -- `CLIENT REPLY OFF`, the batch, `ON`, in one piece; `ok()` at the ON's `+OK` means the
-  server ran every command, and their errors were never sent. Never `client_reply("OFF")` (it
+  server ran every command, and their errors were never sent. A failed batch may be sent again
+  only when `result().safe_to_send_again` (no octet of it left the client): never decide it
+  from `error()`, which reads the same for a batch that left. Never `client_reply("OFF")` (it
   fails locally) nor a raw `command("CLIENT", "REPLY", ...)`: the replies would desync. Refused:
   connection-state verbs (HELLO, AUTH, SELECT, RESET, QUIT, CLIENT, ...), MULTI/EXEC/WATCH,
   subscriptions, blocking commands, ACL; a batch while a submitted `multi()` is open, and under
@@ -500,7 +513,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1609-1634,1637-1642,1646-1679; src/qbm/redis/reply.cpp:68-77)_
+  _(src/qbm/redis/reply.h:1681-1706,1709-1714,1718-1751; src/qbm/redis/reply.cpp:68-77)_
 
 ---
 
@@ -514,10 +527,11 @@ if (!r.ok()) {
   captures are fine). One given by NAME is copied, so its scope may end before the reply; its own
   state is then the copy's. `std::ref` shares the caller's object. Two kinds of name are kept by
   reference instead -- a type that cannot be copied, a class that is polymorphic and not `final`:
-  keep it alive until it has been called, or move it. Not so for the calls that always copy
-  (scanners, multi-key `hvals`, `multi` / `exec` / `discard`, `connect(cb)`, `send_oneway`,
-  `following_redirects()`, a command `retrying()` may send again): there, and in any command of
-  `retrying()`, a type that cannot be copied does not compile.
+  keep it alive until it has been called, or move it. Not so for the calls that always copy, as in
+  3.3.0 (scanners, multi-key `hvals`, `multi` / `exec` / `discard`, `connect(cb)`, a command
+  `retrying()` may send again): there, and in any command of `retrying()`, a type that cannot be
+  copied does not compile. `send_oneway` and a command through `following_redirects()` keep a
+  callback as every plain command does.
 - **Auto-iterating scanners and multi-key `hvals` are callback-only.** The
   no-cursor `sscan`/`zscan`/`hscan` and fan-out `hvals` buffer the whole result
   and fire once; **no coroutine form**, and a throwing callback is caught/logged,

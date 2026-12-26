@@ -59,7 +59,7 @@ seconds-versus-milliseconds boundary documented for key-expiry commands does not
 ### Where these methods come from
 
 `module_commands<Derived>` is a header-only CRTP mixin (`module_commands.h:35`). It is one of the bases of
-`qb::redis::detail::Redis<QB_IO_>` (`redis.h:2477`), so `qb::redis::tcp::client` and `qb::redis::tcp::ssl::client` expose
+`qb::redis::detail::Redis<QB_IO_>` (`redis.h:2794`), so `qb::redis::tcp::client` and `qb::redis::tcp::ssl::client` expose
 these four methods directly. The pub/sub consumers (`tcp::cb_consumer` / `tcp::co_consumer`) do **not** — they inherit
 only `connection_commands` and `subscription_commands`. Each method forwards to the inherited command machinery:
 
@@ -71,11 +71,11 @@ The reply type `T` differs per command (`qb::json`, `status`, `std::vector<std::
 
 Variadic coroutine `module_load` accepts literal arguments. The awaitable keeps its arguments by value, the text behind
 a C string or a `std::string_view` included: the caller's may go before the command is awaited.
-<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:86-93 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:87-93 -->
 
 ### Reading a `Reply<T>`
 
-Every command resolves to `qb::redis::Reply<T>` (`reply.h:1351`):
+Every command resolves to `qb::redis::Reply<T>` (`reply.h:1355`):
 
 - `reply.ok()` / `explicit operator bool` — `true` when the command round-tripped successfully.
 - `reply.result()` (or its alias `reply.value()`) — the typed payload `T`.
@@ -135,7 +135,7 @@ callable accepts the matching `Reply<T> &&`.
 // Coroutine — module_commands.h:58
 auto module_list();                                // -> redis_awaiter yielding Reply<qb::json>
 
-// Callback — module_commands.h:71
+// Callback — module_commands.h:72
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<qb::json> &&>, Derived &>
 module_list(Func &&func);
@@ -170,12 +170,12 @@ redis.module_list([](qb::redis::Reply<qb::json> &&reply) {
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:69-73 (derived) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:70-74 (derived) -->
 
 ### `module_load` — load a module
 
 ```cpp
-// Coroutine — module_commands.h:88
+// Coroutine — module_commands.h:89
 template <typename... Args>
 auto module_load(const std::string &path, Args&&... args);
                                                    // -> redis_awaiter yielding Reply<status>
@@ -216,7 +216,7 @@ auto r2 = co_await redis.module_load(
     "/opt/redis/modules/redisearch.so", "MAXSEARCHRESULTS", "100000");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:86-93 (derived) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/module_commands.h:87-93 (derived) -->
 
 > `module_load` runs untrusted native code in the server process. See the security note above.
 
@@ -296,7 +296,7 @@ see [connection.md](./connection.md)).
 
 - **`MODULE` may be unsupported.** A server compiled without the modules API rejects the whole family with an
   `unknown command 'MODULE'` error. That surfaces as `!reply.ok()` with the server text in `reply.error()`: the reply
-  dispatcher turns a RESP error frame into a failed `Reply` and never throws it at your call site (`reply.h:1624-1629`),
+  dispatcher turns a RESP error frame into a failed `Reply` and never throws it at your call site (`reply.h:1696-1701`),
   so there is nothing to `catch`. Always handle the not-supported branch the way the tests do — by asserting
   `!reply.ok()` and matching the error text (`integration/admin/module-commands.cpp:90-106`).
 - **Two-layer success check for `status` replies.** For `module_load`/`module_unload`, `reply.ok()` only tells you the
@@ -325,4 +325,4 @@ see [connection.md](./connection.md)).
 - [connection.md](./connection.md) — opening a connection, `qb_load_modules`, linking `qbm::redis`, and the
   `qb::duration` connect/command deadlines.
 
-<!-- Verified-against: qbm/redis/src/qbm/redis/commands/module_commands.h, qbm/redis/src/qbm/redis/types.h:564 (status), qbm/redis/src/qbm/redis/reply.h:1351 (Reply), qbm/redis/tests/integration/admin/module-commands.cpp; FACTBOOK.json module_commands @ qb 3.3.0 -->
+<!-- Verified-against: qbm/redis/src/qbm/redis/commands/module_commands.h, qbm/redis/src/qbm/redis/types.h:564 (status), qbm/redis/src/qbm/redis/reply.h:1355 (Reply), qbm/redis/tests/integration/admin/module-commands.cpp; FACTBOOK.json module_commands @ qb 3.3.0 -->

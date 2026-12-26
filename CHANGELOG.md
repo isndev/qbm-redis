@@ -24,8 +24,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `co_await redis.following_redirects(pool).get("k")`. A command answered `MOVED` is sent to the node it names, and
   one answered `ASK` is sent there with `ASKING` before it. The node that redirects a command did not run it, so
   writes and blocking commands are followed too. The view has the commands that `retrying()` has, in the coroutine and
-  the callback form. Call the transaction commands, `monitor()` and `send_oneway()` on the client itself. When you
-  keep an awaitable to await it later, keep the view it came from until then. See `readme/error_handling.md`.
+  the callback form. Call the transaction commands, `monitor()` and `send_oneway()` on the client itself.
+  See `readme/error_handling.md`.
 
 - **`redirect_policy::max_redirects` bounds the redirections of one command, 5 by default (Huly QB-129).** Past it,
   the last redirection is the command's error. A bound of zero or less follows none. Set it with
@@ -66,7 +66,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
 - **Commands sent without their replies: `qb::redis::oneway_batch` and `redis.send_oneway(std::move(batch))` (Huly
   QB-902).** `client_reply("OFF")` and `client_reply("SKIP")` fail locally since 3.3.0, because Redis answers nothing
   to them. A batch collects commands with `add(verb, args...)`. Send it with
-  `co_await redis.send_oneway(std::move(batch))` or `redis.send_oneway(std::move(batch), callback)`. The first form
+  `co_await redis.send_oneway(std::move(batch))` or `redis.send_oneway(callback, std::move(batch))`. The first form
   sends nothing until it is awaited. The client writes `CLIENT REPLY OFF`, the batch and `CLIENT REPLY ON` in one
   piece, behind the commands submitted before and ahead of those after. The `Reply<oneway_result>` comes at the
   server's answer to `ON`. `ok()` then says that the server processed every command, and `result().commands` how many
@@ -80,6 +80,22 @@ All notable changes to the qbm-redis module are documented here. The format is b
   blocking command, an empty verb, and an argument that cannot be serialized. `XREAD` and `XREADGROUP` are refused
   even without `BLOCK`. A verb the client does not know, such as a module's, is accepted: check yourself that it
   neither blocks nor changes the state of the connection.
+
+- **A one-way batch that fails says whether it may be sent again: `oneway_result::safe_to_send_again` (Huly
+  QB-1284).** It is a `bool`, `true` only when no octet of the batch left the client: refused (MONITOR, an open
+  `multi()`), the client idle or down, or the batch held and failed while it waited. It is `false` once a link took the
+  batch: lost or timed out there, how much of it ran is unknown, and sending it again may run an `INCR` twice. It is
+  `false` too when the `ON` was answered otherwise than `+OK`, and on success. Read it, not the text of the error, which
+  can be the same in both cases. `IReply` gains `fail_unsent()`, which calls `fail()` unless overridden.
+
+- **A connect awaiter says why it answered `false`: `error()` and `message()` (Huly QB-1284).** `co_await
+  redis.connect()` gave a `bool`, and the cause was to be read on the client, which may describe another attempt by
+  then. A named awaiter now keeps it, as `qb::io::async::tcp::connect`'s does: `auto connecting = redis.connect(); if
+  (!co_await connecting) log(connecting.message());`. `message()` is what the work the client held fails with --
+  `connect failed -- the attempt: ...`, `handshake refused: ...`, `disconnected` after a `disconnect()` --, with
+  OpenSSL's or the resolver's reason behind it when there is one, or why the call was refused at once. `error()` is the
+  transport's own `std::error_code` when the transport is what failed, and empty otherwise: a handshake refused or
+  timed out, a refusal of the call itself. Both are empty after `true`.
 
 - **When a one-way batch is refused, held or failed (Huly QB-902).** This is for a batch that holds a command. It is
   refused while a `MONITOR` owns the connection, and after a `multi()` whose `exec()`, `discard()` or `reset()` is not
@@ -211,16 +227,44 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `final`. Keep it alive until it has been called, or move it in as its own type: moved through a reference to its
   base class, only the base is kept. Some calls copy a callback given by name whatever its class. They are
   `connect()`, `multi()`, `exec()`, `discard()`, `config_get()`, the scans that ask for every page by themselves,
-  `hvals()` with several keys, and a command that `retrying()` may send again, all as in 3.3.0, then `send_oneway()`
-  and the commands of `following_redirects()`. To share the object there, give `std::ref(callback)`, and keep the
-  object alive until it has been called.
+  `hvals()` with several keys, and a command that `retrying()` may send again, all as in 3.3.0. To share the object there, give
+  `std::ref(callback)`, and keep the object alive until it has been called.
 
-- **`enable_auto_reconnect()` is not `noexcept`, and a setter of a hook may throw (Huly QB-1284).**
-  `enable_auto_reconnect()` now asks for memory to keep the policy. When that is refused, it throws `std::bad_alloc`
-  and the policy set before stays. In 3.3.0 it moved the policy into the client and asked for none. The same holds for
-  the setters `on_connected()`, `on_disconnected()`, `on_down()`, `set_handshake()` and `on_command_complete()`, and
-  for a consumer's `on_message()`, `on_error()`, `on_gap()` and `on_message_dropped()`. A program that calls one of
-  them from a `noexcept` function must catch there.
+- **The connect timeout bounds one attempt whole, from its beginning to ready (Huly QB-1284).**
+  `RetryPolicy::connect_timeout`, and the timeout of `connect()`, was given whole to the transport, then whole again
+  to the handshake, with an unbounded wait between them while the previous link's teardown was owed: an attempt
+  bounded by 2 s could take more than 4. One clock now runs an attempt, from the moment it is accepted -- the
+  transport, that wait, the handshake --, and each later attempt of a run starts its own after the back-off. A
+  handler that ends its link, connects and runs the loop past that deadline is told `false`, what was held failing
+  with `connect failed -- the attempt: connect timed out: ...`; it waited without bound. `setup_connection()` has
+  its 3 s the same way. Zero or less still means the 3 s of `connect()`.
+
+- **`connect()` on a client that is already ready answers `true`, and one given another address is refused (Huly
+  QB-1284).** A ready client answered `false` to every connect form, as of a connection that failed: `if (!co_await
+  redis.connect()) redis.disconnect();` dropped a healthy session. `connect()`, `connect(timeout)`,
+  `connect(callback)` and `connect_with_retry()` now answer `true` there and start nothing. A form given an address
+  answers `true` only when it is the one the session was made for -- its host and port, or its Unix socket --, else
+  `false`, logged, the session left as it is. That form is judged when it is made: while an attempt is in progress it is
+  refused whenever it is awaited, and on a client idle or down the address becomes the client's when its attempt
+  begins, where `connect(uri)` moved `uri()` at the call. The awaitable forms are `[[nodiscard]]`. As qbm-pgsql
+  answers.
+
+- **A reply that is a temporary gives its error and its result by value (Huly QB-1284).** `auto const &why =
+  (co_await redis.get(k)).error();` and `for (auto const &m : (co_await redis.smembers(k)).result())` kept a reference
+  into a reply destroyed with the statement. `error()`, `result()` and `value()` return a reference only of a reply
+  that has a name; of a temporary one they return the `std::string` or the `T` itself, moved out of it -- copied from a
+  const one --, as qbm-pgsql's `Reply::error() &&` does. Three things a program written for 3.3.0 can see: `auto v =
+  (co_await redis.get(k)).result();` moves where it copied; a non-const reference bound to such a call --
+  `std::string &e = f().error();`, a `T &` parameter -- no longer compiles: name the reply first; and the type of a
+  pointer to these members has changed.
+
+- **The setter of a hook may throw, `enable_auto_reconnect()` may not (Huly QB-1284).** `on_connected()`,
+  `on_disconnected()`, `on_down()`, `set_handshake()` and `on_command_complete()` now ask for memory to keep the hook,
+  and so do a consumer's `on_message()`, `on_error()`, `on_gap()` and `on_message_dropped()`. When that is refused, they
+  throw `std::bad_alloc` and the hook set before stays. A program that calls one of them from a `noexcept` function must
+  catch there. `enable_auto_reconnect()` is `noexcept`, as in 3.3.0, and asks for no memory. The policy that it replaces,
+  or that `disable_auto_reconnect()` removes, ends with the call, or once the read is over when a callback of that read
+  made the call. Its `on_retry` may own the last reference to the client.
 
 - **What no longer compiles from 3.3.0 (Huly QB-129, QB-902, QB-1284, QB-1292).** `co_await` and the calls of a
   command are written as before. These do not compile any more:
@@ -276,8 +320,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
   3.3.0 the new link was installed before the teardown of the old one, which then never ran: the command in flight was
   never failed, and `on_disconnected` never fired. A failure callback of a link that the server closed, when it
   connected again and ran the loop, installed the new link inside that teardown. No link is installed now while the last
-  link's teardown is owed or running. The attempt waits for its end, and then looks again at who owns the client. See
-  `readme/connection.md`.
+  link's teardown is owed or running. The attempt waits for its end, within its one deadline (see Changed),
+  and then looks again at who owns the client. See `readme/connection.md`.
 
 - **`setup_connection()` called from a handler that has ended its link keeps the socket (Huly QB-1278).** The call
   returns `true`, the client reads `connecting`, and the link is installed from the loop once the teardown is over. A
@@ -494,6 +538,24 @@ All notable changes to the qbm-redis module are documented here. The format is b
   nothing had constructed. It now reaches the coroutine that awaits the command, and nothing else is destroyed. The
   wait of a connection for its transport is corrected in the same way: an exception there is an attempt that failed. A
   program changes nothing.
+
+- **An operation made on a view and awaited in a later statement goes through its own copy of the view (Huly QB-1284).**
+  `auto get = redis.following_redirects(nodes).get("k");` then `co_await get;` wrote through the view, which had ended
+  with the first statement: the command read an object that was gone. The awaitable form of every command group, and
+  `command<T>(name, ...)`, now keeps a copy of what it is made on when that stands for a client -- a redirect-following
+  view, with its resolver and its bound; a retrying view, the same in 3.3.0; a handshake's handle, whose awaitable
+  awaited once the hook is over fails with `handshake over` -- and writes through that copy. The client, and the pool
+  or the clients of one's own resolver, must still live when it is awaited. On the client itself an awaitable keeps
+  the client's address, as before.
+
+- **A `co_consumer` stream that ends on dropped messages says so before it ends (Huly QB-1284).** A full queue drops
+  messages and tells them by a gap marker, queued when there is room and a message follows. A consumer that went
+  down first -- `disconnect()`, a lost link -- never queued it: `receive()` gave what was queued, then `std::nullopt`,
+  and a reader that counts its losses from the markers saw a clean end; in 3.3.0 too. `receive()` now gives that
+  marker once, after what was queued and before the first `std::nullopt`: `gap.reason` overflow and `gap.lost`, or
+  `reconnect` for a reconnection the queue had no room to tell; `on_gap` is told and `stats().gaps` counts it then.
+  It needs no place in the queue. A stream that dropped nothing ends as before, and the loss it ended on is still
+  told at the next connection's ready.
 
 ## [3.3.0] - 2026-10-26
 

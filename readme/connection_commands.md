@@ -115,7 +115,7 @@ callable accepts the matching `Reply<T> &&`.
 // Coroutine — connection_commands.h:53
 auto hello(int version = 3);                       // -> redis_awaiter yielding Reply<qb::json>
 
-// Callback — connection_commands.h:68
+// Callback — connection_commands.h:69
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<qb::json> &&>, Derived &>
 hello(Func &&func, int version = 3);
@@ -145,13 +145,13 @@ if (resp2.ok() && resp2.result().is_object())
 ### `auth` — authentication
 
 ```cpp
-// Legacy password-only (the "default" user) — connection_commands.h:80 / :95
+// Legacy password-only (the "default" user) — connection_commands.h:81 / :96
 auto auth(const std::string &password);            // -> Reply<status>
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 auth(Func &&func, const std::string &password);
 
-// ACL user + password (Redis 6+) — connection_commands.h:109 / :125
+// ACL user + password (Redis 6+) — connection_commands.h:110 / :126
 auto auth(const std::string &user, const std::string &password);   // -> Reply<status>
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
@@ -180,10 +180,10 @@ if (!a)
 ### `echo` — round-trip check
 
 ```cpp
-// Coroutine — connection_commands.h:138
+// Coroutine — connection_commands.h:139
 auto echo(const std::string &message);             // -> Reply<std::string>
 
-// Callback — connection_commands.h:154
+// Callback — connection_commands.h:155
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::string> &&>, Derived &>
 echo(Func &&func, const std::string &message);
@@ -202,13 +202,13 @@ if (r.ok())
 ### `ping` — liveness probe
 
 ```cpp
-// No payload — connection_commands.h:165 / :178
+// No payload — connection_commands.h:166 / :180
 auto ping();                                       // -> Reply<std::string> ("PONG")
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::string> &&>, Derived &>
 ping(Func &&func);
 
-// Custom payload — connection_commands.h:191 / :206
+// Custom payload — connection_commands.h:193 / :208
 auto ping(const std::string &message);             // -> Reply<std::string> (echoes message)
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::string> &&>, Derived &>
@@ -236,15 +236,15 @@ redis.ping([](qb::redis::Reply<std::string> &&reply) {
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:177-181 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:179-183 -->
 
 ### `quit` — close the connection
 
 ```cpp
-// Coroutine — connection_commands.h:218
+// Coroutine — connection_commands.h:220
 auto quit();                                       // -> Reply<status>
 
-// Callback — connection_commands.h:232
+// Callback — connection_commands.h:235
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 quit(Func &&func);
@@ -259,15 +259,15 @@ auto r = co_await redis.quit();
 // r.ok() && r.result().ok(); the server closes the link afterward.
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:217-234 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:219-237 -->
 
 ### `select` — switch logical database
 
 ```cpp
-// Coroutine — connection_commands.h:244
+// Coroutine — connection_commands.h:247
 auto select(long long index);                      // -> Reply<status>
 
-// Callback — connection_commands.h:259
+// Callback — connection_commands.h:263
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 select(Func &&func, long long index);
@@ -287,10 +287,10 @@ assert(r.ok() && r.result().ok());
 ### `swapdb` — swap two databases
 
 ```cpp
-// Coroutine — connection_commands.h:272
+// Coroutine — connection_commands.h:276
 auto swapdb(long long index1, long long index2);   // -> Reply<status>
 
-// Callback — connection_commands.h:289
+// Callback — connection_commands.h:293
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 swapdb(Func &&func, long long index1, long long index2);
@@ -309,10 +309,10 @@ assert(r.ok() && r.result().ok());
 ### `reset` — reset connection state
 
 ```cpp
-// Coroutine — connection_commands.h:304
+// Coroutine — connection_commands.h:308
 auto reset();                                      // -> Reply<status>
 
-// Callback — connection_commands.h:318
+// Callback — connection_commands.h:323
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<status> &&>, Derived &>
 reset(Func &&func);
@@ -339,12 +339,12 @@ instead of guessing how many confirmations the server will send. Await `reset()`
 After success, an unsubscribe-all from the empty state resolves on Redis's single empty-state confirmation; re-authenticate
 if the server requires it, and call `hello(3)` again to regain RESP3. The connection itself remains open. The live
 RESP2/RESP3 tests cover channels, patterns, a pipelined command after the barrier and a command rejected during it.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4146-4192,4246-4259; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4480-4526,4580-4593; qbm/redis/tests/integration/pubsub/pubsub-pipeline-desync.cpp:196-292 -->
 
 
 
 > Three unrelated APIs share the name `reset`/`reset_*` in this module — the protocol parser's `redis<IO_>::reset()` (
-`redis.h:227`), the transaction mixin's internal `reset_transaction_state()` (`transaction_commands.h:472`), and this user-facing
+`redis.h:227`), the transaction mixin's internal `reset_transaction_state()` (`transaction_commands.h:478`), and this user-facing
 `RESET` command. This page documents only the last one.
 
 ---
@@ -396,7 +396,7 @@ redis.connect([&redis](bool connected) {
 });
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:177-181 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h:179-183 -->
 
 ---
 

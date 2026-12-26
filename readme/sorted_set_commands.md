@@ -32,7 +32,7 @@ the client inherits, so you call them directly on a connected `qb::redis::tcp::c
 selects the calling style. Calling the mixin in isolation is not supported; it relies on the host client supplying
 `command<T>(...)` and `make_coro_command<T>(...)`.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:39-40,262,574-575 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:39-40,262,580-581 -->
 
 Each command exposes two overloads:
 
@@ -42,7 +42,7 @@ Each command exposes two overloads:
   must accept exactly `Reply<T>&&` for the command's `T`; the callback overload is SFINAE-gated on
   `std::is_invocable_v<Func, Reply<T>&&>`.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:259-263, 277-289 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:260-266, 278-290 -->
 
 One operation is **callback-only** with no coroutine form: the pattern-only auto-iterating `zscan(func, key, pattern)`.
 It is covered below alongside the cursor form.
@@ -102,7 +102,7 @@ the wire `LIMIT offset count` clause is emitted only when `offset >= 0`, and a n
 `offset == 0`, so `LIMIT 0 -1` — offset 0 with `count == -1`, meaning *all* — **is** emitted by default; pass a negative
 offset to suppress the clause. The reverse variants differ from their forward siblings only in bound order on the wire.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:615, 662, 887, 928 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:621, 668, 900, 941 -->
 
 ### `UpdateType` — the NX/XX flag for `zadd`
 
@@ -115,7 +115,7 @@ enum class UpdateType { EXIST, NOT_EXIST, ALWAYS };
 only add new members), `ALWAYS` (the default) → no flag. There is **no GT/LT or INCR option** on this `zadd` overload —
 use `zincrby` to add-or-increment a single member.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.cpp:328-338; qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:281-288 -->
+<!-- src: qbm/redis/src/qbm/redis/redis.cpp:328-338; qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:282-289 -->
 
 ### `Aggregation` — score combination for store/intersect commands
 
@@ -144,13 +144,13 @@ redis.bzpopmax(keys, 0);                          // block forever
 Scores and increments stay native (`double`); ranks, counts, and cardinalities are integers (`long long`). Connect and
 command deadlines remain `qb::duration` at the client level — see [connection.md](./connection.md).
 
-<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:145-146,174-175,202-203,231-232,1460-1461 (bzpopmax raw then chrono, bzpopmin raw then chrono, bzmpop raw long long only) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:145-146,174-175,202-203,231-232,1484-1485 (bzpopmax raw then chrono, bzpopmin raw then chrono, bzmpop raw long long only) -->
 
 ---
 
 ## Reply types at a glance
 
-`Reply<T>` is the uniform envelope (`qbm/redis/src/qbm/redis/reply.h:1344-1426`): `reply.ok()` reports success,
+`Reply<T>` is the uniform envelope (`qbm/redis/src/qbm/redis/reply.h:1344-1466`): `reply.ok()` reports success,
 `reply.result()` (alias `reply.value()`) holds the parsed payload, `reply.error()` holds the server error string, and
 `Reply<T>` is contextually convertible to `bool` (explicit). In this group the payloads are standard-library types
 (`std::vector`, `std::optional`, `std::pair`, `std::tuple`); the one exception is `zscan`, whose `scan<...>.items` is a
@@ -174,10 +174,10 @@ Seven of the score-bearing reads return `std::vector<score_member>` because the 
 the wire command unconditionally: `zrange`, `zrangebyscore`, `zrevrange`, `zrevrangebyscore`, `zdiffWithScores`,
 `zinterWithScores`, `zrandmemberWithScores`. **`zpopmax`/`zpopmin` are not among them** — they decode to the same
 `std::vector<score_member>` while sending only `key` and `count`, because `ZPOPMAX`/`ZPOPMIN` return member/score pairs
-natively (`sorted_set_commands.h:516`, `:544`). The non-scored siblings (`zrangebylex`, `zinter`, `zdiff`,
+natively (`sorted_set_commands.h:520`, `:548`). The non-scored siblings (`zrangebylex`, `zinter`, `zdiff`,
 `zrandmemberCount`) deliberately omit `WITHSCORES` and return `std::vector<std::string>`.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:574-575, 666-668, 848-849, 933, 1110-1111, 1221, 1404-1405; qbm/redis/src/qbm/redis/types.h:408 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:580-581, 672-674, 861-862, 946, 1125-1126, 1241, 1428-1429; qbm/redis/src/qbm/redis/types.h:408 -->
 
 ---
 
@@ -201,7 +201,7 @@ of members **added or updated** instead (the `CH` flag).
 auto zadd(const std::string &key, const std::vector<score_member> &members,
           UpdateType type = UpdateType::ALWAYS, bool changed = false);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:278-280
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:279-281
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zadd(Func &&func, const std::string &key, const std::vector<score_member> &members,
@@ -229,10 +229,10 @@ redis.zadd([](qb::redis::Reply<long long> &&r) {
 Returns the number of members in the sorted set (`0` for a missing key).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:298-299
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:299-300
 auto zcard(const std::string &key);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:311-313
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:313-315
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zcard(Func &&func, const std::string &key);
@@ -250,11 +250,11 @@ if (r.ok()) qb::io::cout() << r.result() << " members\n";
 Counts members whose score falls inside a score interval.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:326-328
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:328-330
 template <typename Interval>
 auto zcount(const std::string &key, const Interval &interval);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:343-345
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:345-347
 template <typename Func, typename Interval>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zcount(Func &&func, const std::string &key, const Interval &interval);
@@ -270,11 +270,11 @@ auto r = co_await redis.zcount("board", i);
 Counts members within a lexicographical interval. Use only when all members share the same score.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:467-469
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:471-473
 template <typename Interval>
 auto zlexcount(const std::string &key, const Interval &interval);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:484-486
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:488-490
 template <typename Func, typename Interval>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zlexcount(Func &&func, const std::string &key, const Interval &interval);
@@ -292,10 +292,10 @@ auto r = co_await redis.zlexcount("board", i);
 Returns the score of `member`, or an empty optional when the member or key is absent.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1037-1038
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1052-1053
 auto zscore(const std::string &key, const std::string &member);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1052-1054
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1067-1069
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::optional<double>> &&>, Derived &>
 zscore(Func &&func, const std::string &key, const std::string &member);
@@ -315,10 +315,10 @@ Returns one optional score per requested member, in request order. Missing membe
 length always matches the member count.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1312-1313
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1332-1333
 auto zmscore(const std::string &key, const std::vector<std::string> &members);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1327-1329
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1349-1351
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::optional<double>>> &&>, Derived &>
 zmscore(Func &&func, const std::string &key, const std::vector<std::string> &members);
@@ -337,10 +337,10 @@ Adds `increment` (may be negative) to the score of `member`, creating the member
 the new score.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:357-358
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:359-360
 auto zincrby(const std::string &key, double increment, const std::string &member);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:373-375
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:377-379
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<double> &&>, Derived &>
 zincrby(Func &&func, const std::string &key, double increment, const std::string &member);
@@ -359,11 +359,11 @@ Returns the 0-based rank of `member`: `zrank` orders low score → high, `zrevra
 when the member is absent.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:678-679 / :944-945
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:684-685 / :957-958
 auto zrank(const std::string &key, const std::string &member);
 auto zrevrank(const std::string &key, const std::string &member);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:693-695 / :959-961
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:699-701 / :974-976
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::optional<long long>> &&>, Derived &>
 zrank(Func &&func, const std::string &key, const std::string &member);
@@ -384,11 +384,11 @@ Returns members by **index** range (`start`/`stop` are 0-based, negatives count 
 high → low.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:555-556 / :829-830
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:559-560 / :840-841
 auto zrange(const std::string &key, long long start, long long stop);
 auto zrevrange(const std::string &key, long long start, long long stop);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:571-573 / :845-847
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:577-579 / :858-860
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<score_member>> &&>, Derived &>
 zrange(Func &&func, const std::string &key, long long start, long long stop);
@@ -409,14 +409,14 @@ Returns members within a **score** interval, with scores. `zrevrangebyscore` wal
 `upper()`/`lower()` are swapped on the wire for the reverse form, so pass the interval in natural low→high order).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:633-635 / :904-906
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:639-641 / :917-919
 template <typename Interval>
 auto zrangebyscore(const std::string &key, Interval const &interval,
                    const LimitOptions &opts = {});
 auto zrevrangebyscore(const std::string &key, Interval const &interval,
                       const LimitOptions &opt = {});
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:657-659 / :924-926
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:663-665 / :937-939
 template <typename Func, typename Interval>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<score_member>> &&>, Derived &>
 zrangebyscore(Func &&func, const std::string &key, Interval const &interval,
@@ -437,14 +437,14 @@ Returns members within a **lexicographical** interval, **without** scores (`std:
 all members share one score.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:587-589 / :862-864
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:593-595 / :875-877
 template <typename Interval>
 auto zrangebylex(const std::string &key, Interval const &interval,
                  const LimitOptions &opts = {});
 auto zrevrangebylex(const std::string &key, Interval const &interval,
                     const LimitOptions &opt = {});
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:607-609 / :882-884
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:613-615 / :895-897
 template <typename Func, typename Interval>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<std::string>> &&>, Derived &>
 zrangebylex(Func &&func, const std::string &key, Interval const &interval,
@@ -465,12 +465,12 @@ Stores the result of a range query from `src` into `dst`. Bounds and trailing op
 number of members stored.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1420-1421
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1444-1445
 auto zrangestore(const std::string &dst, const std::string &src,
                  const std::string &min, const std::string &max,
                  const std::vector<std::string> &options = {});
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1441-1443
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1465-1467
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zrangestore(Func &&func, const std::string &dst, const std::string &src,
@@ -489,10 +489,10 @@ auto r = co_await redis.zrangestore("dst", "src", "1", "3", {"BYSCORE"});
 Removes the listed members. Returns the number actually removed.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:706-707
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:712-713
 auto zrem(const std::string &key, const std::vector<std::string> &members);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:721-723
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:727-729
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zrem(Func &&func, const std::string &key, const std::vector<std::string> &members);
@@ -509,14 +509,14 @@ auto r = co_await redis.zrem("board", {"b", "d"});
 Bulk-remove by index range, score interval, or lex interval. Each returns the number of members removed.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:767-768 / :797-799 / :735-737
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:775-776 / :806-808 / :741-743
 auto zremrangebyrank(const std::string &key, long long start, long long stop);
 template <typename Interval>
 auto zremrangebyscore(const std::string &key, Interval const &interval);
 template <typename Interval>
 auto zremrangebylex(const std::string &key, Interval const &interval);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:783-785 / :814-816 / :752-754
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:792-794 / :825-827 / :760-762
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zremrangebyrank(Func &&func, const std::string &key, long long start, long long stop);
@@ -536,11 +536,11 @@ Removes and returns the `count` lowest- (`zpopmin`) or highest- (`zpopmax`) scor
 defaults to `1`).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:526-527 / :498-499
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:530-531 / :502-503
 auto zpopmin(const std::string &key, long long count = 1);
 auto zpopmax(const std::string &key, long long count = 1);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:541-543 / :513-515
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:545-547 / :517-519
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<std::vector<score_member>> &&>, Derived &>
 zpopmax(Func &&func, const std::string &key, long long count = 1);
@@ -564,11 +564,11 @@ command reaches the wire, and your callback (or the awaiting coroutine) is resol
 `error() == "ZMPOP requires at least one key"`.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1269-1270
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1289-1290
 auto zmpop(const std::vector<std::string> &keys, const std::string &min_or_max,
            long long count = 1);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1287-1289
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1307-1309
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func,
     Reply<std::optional<std::pair<std::string, std::vector<score_member>>>> &&>, Derived &>
@@ -593,7 +593,7 @@ time-unit note above). `bzpopmin`/`bzpopmax` return `std::optional<std::tuple<ke
 `zmpop`'s reply.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:202-203 / :145-146 / :1460-1461
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:202-203 / :145-146 / :1484-1485
 auto bzpopmin(const std::vector<std::string> &keys, long long timeout);
 auto bzpopmax(const std::vector<std::string> &keys, long long timeout);
 auto bzmpop(const std::vector<std::string> &keys, long long timeout,
@@ -625,7 +625,7 @@ if (m.ok() && m.result().has_value())
 <!-- src: qbm/redis/tests/integration/sorted-set/sorted-set-commands.cpp:713-721, 740-746; qbm/redis/tests/integration/resilience/coro-cancel-and-connection-loss.cpp:370-386 -->
 
 > `bzmpop` (like `zmpop`) rejects an empty `keys` list client-side: no frame is sent and the reply resolves at once with
-`ok() == false` and `error() == "BZMPOP requires at least one key"` (`sorted_set_commands.h:1481-1485`). It never blocks
+`ok() == false` and `error() == "BZMPOP requires at least one key"` (`sorted_set_commands.h:1505-1509`). It never blocks
 on an empty list, so the mistake surfaces as an immediate failed reply rather than as a timeout.
 
 ### `ZRANDMEMBER key [count]` — `zrandmember`, `zrandmemberCount`, `zrandmemberWithScores`
@@ -638,7 +638,7 @@ diverge from the snake_case norm):
 - `zrandmemberWithScores(key, count)` → `std::vector<score_member>`.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1340-1341 / :1368-1369 / :1381-1382
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1362-1363 / :1390-1391 / :1403-1404
 auto zrandmember(const std::string &key);
 auto zrandmemberCount(const std::string &key, long long count);
 auto zrandmemberWithScores(const std::string &key, long long count);
@@ -659,7 +659,7 @@ cardinality of the stored set. `zunionstore`/`zinterstore` accept optional per-s
 `zdiffstore` takes neither.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:388-389 / :428-429 / :1122-1123
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:392-393 / :432-433 / :1137-1138
 auto zunionstore(const std::string &destination, const std::vector<std::string> &keys,
                  const std::vector<double> &weights = {},
                  Aggregation type = Aggregation::SUM);
@@ -668,7 +668,7 @@ auto zinterstore(const std::string &destination, const std::vector<std::string> 
                  Aggregation type = Aggregation::SUM);
 auto zdiffstore(const std::string &destination, const std::vector<std::string> &keys);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:408-410 / :448-450 / :1137-1139
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:412-414 / :452-454 / :1154-1156
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zunionstore(Func &&func, const std::string &destination,
@@ -692,7 +692,7 @@ Return the intersection or difference **without** storing it. The plain forms re
 `zdiff` takes only keys.
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1152-1153 / :1166-1167 / :1067-1068 / :1079-1080
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1169-1170 / :1185-1186 / :1082-1083 / :1094-1095
 auto zinter(const std::vector<std::string> &keys,
             const std::vector<double> &weights = {},
             Aggregation type = Aggregation::SUM);
@@ -716,11 +716,11 @@ Returns the cardinality of the intersection without materializing it. The option
 counts (`LIMIT` is emitted only when set).
 
 ```cpp
-// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1233-1234
+// Coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1253-1254
 auto zintercard(const std::vector<std::string> &keys,
                 std::optional<long long> limit = std::nullopt);
 
-// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1248-1250
+// Callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1268-1270
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func, Reply<long long> &&>, Derived &>
 zintercard(Func &&func, const std::vector<std::string> &keys,
@@ -742,11 +742,11 @@ the wire and the reply resolves at once with `ok() == false`; the cursor form al
 `error() == "ZSCAN requires a non-empty key"`, while the auto-iterating form below forwards only the failed status.
 
 ```cpp
-// Cursor form, coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:974-975
+// Cursor form, coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:989-990
 auto zscan(const std::string &key, long long cursor, const std::string &pattern = "*",
            long long count = 10);
 
-// Cursor form, callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:993-995
+// Cursor form, callback — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1008-1010
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func,
     Reply<qb::redis::scan<qb::unordered_map<std::string, double>>> &&>, Derived &>
@@ -774,7 +774,7 @@ allocates a `shared_ptr`-managed scanner that keeps itself alive across the asyn
 **no coroutine equivalent** of this overload.
 
 ```cpp
-// Callback only — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1019-1021
+// Callback only — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:1034-1036
 template <typename Func>
 std::enable_if_t<std::is_invocable_v<Func,
     Reply<qb::redis::scan<qb::unordered_map<std::string, double>>> &&>, Derived &>
@@ -792,7 +792,7 @@ If a page fails, the final reply keeps that page's error message and the member/
 pairs already collected. Check `ok()` before treating the collection as complete.
 The aggregate has no single `raw()` reply.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:51-134, 1018-1027 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:51-134, 1033-1042 -->
 
 ---
 

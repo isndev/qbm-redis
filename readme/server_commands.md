@@ -26,7 +26,7 @@ The `server_commands<Derived>` mixin is one of the command groups inherited by t
 `qb::redis::tcp::client` (and `qb::redis::tcp::ssl::client`). You never instantiate the mixin directly; you call these
 methods on a client instance.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2461 (public inheritance), qbm/redis/src/qbm/redis/redis.h:5851 (tcp::client alias) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2778 (public inheritance), qbm/redis/src/qbm/redis/redis.h:6251 (tcp::client alias) -->
 
 Every command is exposed in two fully asynchronous forms, both shown throughout this page:
 
@@ -90,9 +90,9 @@ This group has exactly **two** time-bearing arguments, and they use **different*
 - `debug_sleep(qb::duration)` takes the canonical [`qb::duration`](https://github.com/isndev/qb/blob/main/src/qb/system/time.h) (any
   `std::chrono` duration converts implicitly). The wrapper converts it to libev fractional seconds via
   `qb::detail::to_ev_seconds(delay)` before placing it on the wire, so `DEBUG SLEEP` receives a fractional-seconds
-  argument. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:615-628 (to_ev_seconds at :627) -->
+  argument. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:628-642 (to_ev_seconds at :641) -->
 - `client_pause(long long timeout, ...)` takes a **raw `long long` of milliseconds** — the native `CLIENT PAUSE` unit —
-  **not** a `qb::duration`. This native-unit boundary belongs to `client_pause`. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:183-203 -->
+  **not** a `qb::duration`. This native-unit boundary belongs to `client_pause`. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:186-207 -->
 
 Do not pass the retired `qb::Duration`/`qb::Timestamp` types — they were removed from the framework. Use
 `qb::duration` (a `std::chrono`-based span) for `debug_sleep`, and a plain integer count of milliseconds for
@@ -107,13 +107,13 @@ The two `TIME` overloads return **different types**:
 - the coroutine form `time()` yields `Reply<std::pair<long long, long long>>` — `{seconds, microseconds}`. When
   at least two fields are present, it converts the first two with `std::from_chars`; a conversion error sets
   `ok() == false` and `error() == "Malformed TIME reply"`. The adapter preserves a source failure
-  unchanged. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1210-1233 -->
+  unchanged. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1239-1262 -->
 - the callback form `time(func)` hands back the raw `Reply<std::vector<std::string>>` with no
-  reshaping. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1242-1246 -->
+  reshaping. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1271-1275 -->
 
 Both TIME forms preserve the source error and raw reply. CONFIG GET also retains its source error and raw
 value while reshaping the parameter/value pairs; neither adapter replaces a server or decode failure with an
-empty error string. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:288-304,1210-1233 -->
+empty error string. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:293-309,1239-1262 -->
 
 ### `MONITOR` is callback-only and long-lived
 
@@ -122,14 +122,14 @@ empty error string. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h
 `QUIT` ends monitoring, or when the connection drops. While the stream is active, other commands fail locally; the
 `RESET`/`QUIT` reply goes to its own callback. If you disconnect from a line callback while either is pending, its
 callback fails with `"disconnected"`; later frames from that read batch are discarded. Reconnect does not restart
-monitoring. <!-- src: qbm/redis/src/qbm/redis/redis.h:3511-3549,2945-2997,3045,3058-3063,3273-3314,3827-3841 -->
+monitoring. <!-- src: qbm/redis/src/qbm/redis/redis.h:3835-3873,3262-3314,3362,3375-3380,3590-3631,4155-4169 -->
 
 ### `COMMAND`'s named overload actually issues `COMMAND INFO`
 
 `command(func, names)` with a **non-empty** `names` vector issues `COMMAND INFO names`, not the top-level `COMMAND`
 dump; with an **empty** vector it silently falls back to the all-commands `COMMAND` form. If you want structured
 per-command metadata, this is expected; if you wanted the full catalog, pass no
-names. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:518-525 -->
+names. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:529-536 -->
 
 ---
 
@@ -167,27 +167,27 @@ Notes:
   type is `long long`. (It was `status`, which cannot decode an integer — every call failed with "STRING or ERROR required
   for status" until the first test called it.) It emits `ADDR addr`, `ID id`, `TYPE type` only for non-default arguments, and always emits `SKIPME yes` or `SKIPME no` from the explicit `skipme` value.
   The default `true` excludes the calling connection; `false` allows it to be included. `type` is a raw string (`normal`/`master`/`replica`/`pubsub`) — it is not validated
-  client-side. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:52-108 -->
+  client-side. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:52-110 -->
 - `client_pause`'s `timeout` is **milliseconds** (native unit), not a `qb::duration`. `mode` is `"ALL"` or
-  `"WRITE"`. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:183-203 -->
+  `"WRITE"`. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:186-207 -->
 - `client_unblock` replies `true` when the ID named a blocked client that is now unblocked (`:1`) and `false` when it
   named none (`:0`); a refusal is a failed reply. With `error = true` the unblocked command fails with Redis's
   `UNBLOCKED` error instead of behaving as if its timeout had expired. (The reply type was `status`, which cannot
   decode an integer: every call failed, Huly QB-652.)
-  <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:238-261 -->
+  <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:242-266 -->
 - `client_tracking(true)` sends `CLIENT TRACKING ON`; `false` sends `OFF`. `client_caching`, `client_no_evict`,
   `client_no_touch` map `true`/`false` to `YES`/`NO` or `ON`/`OFF`
-  respectively. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:223-227, 1612-1624, 1673-1706 -->
+  respectively. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:227-231, 1649-1662, 1713-1748 -->
 - `client_reply("ON")` waits for Redis's `+OK`. `"OFF"` and `"SKIP"` fail locally, before a byte is sent, in both
   callback and coroutine forms: Redis sends **no reply even for the mode command**, so a `Reply<status>` could not
   complete or prove server acceptance. The generic raw `command()` escape hatch does not manage no-reply mode; do not
   send these modes through it on a connection used for ordinary replies. Commands that want no reply go in a one-way
   batch: `redis.send_oneway(std::move(batch))` sends `OFF`, the batch and `ON` together and completes at the `ON`'s
-  `+OK` ([pipeline_and_await.md](./pipeline_and_await.md#one-way-batches-commands-without-their-replies)). <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1711-1746 -->
+  `+OK` ([pipeline_and_await.md](./pipeline_and_await.md#one-way-batches-commands-without-their-replies)). <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1753-1788 -->
 - `client_list()` yields a `qb::json` **string** holding the raw `CLIENT LIST` text block (one client per line), not a
   parsed array — the payload is line-delimited text, not JSON, so the wrapper boxes it verbatim. Parse the lines
   yourself, or call `client_info()` for the current connection. `client_tracking_info()`, by contrast, is a RESP map and
-  comes back as a JSON object. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1256-1272 (client_list), qbm/redis/src/qbm/redis/reply.cpp:693-732 (qb::json string boxing) -->
+  comes back as a JSON object. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1285-1302 (client_list), qbm/redis/src/qbm/redis/reply.cpp:693-732 (qb::json string boxing) -->
 
 ```cpp
 // <!-- src: qbm/redis/tests/integration/server/server-admin-commands.cpp:93-117,145-153 -->
@@ -219,7 +219,7 @@ redis.client_id([](qb::redis::Reply<long long> &&r) {
 `MONITOR` (callback-only, streaming):
 
 ```cpp
-// <!-- src: qbm/redis/src/qbm/redis/redis.h:3511-3549 -->
+// <!-- src: qbm/redis/src/qbm/redis/redis.h:3835-3873 -->
 // The callback receives +OK, each command line, and one terminal failure.
 redis.monitor([](qb::redis::Reply<std::string> &&line) {
     if (line.ok())
@@ -239,7 +239,7 @@ redis.monitor([](qb::redis::Reply<std::string> &&line) {
 | `CONFIG REWRITE`   | `config_rewrite()`                                                   | `status`                                           |
 
 `config_get` accepts a glob (`"*max*"`) and returns one pair per matched parameter. The wrapper folds the flat RESP
-array into pairs for you. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:273-304 -->
+array into pairs for you. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:278-309 -->
 
 ```cpp
 // <!-- src: qbm/redis/tests/integration/server/server-admin-commands.cpp:231-274 -->
@@ -276,7 +276,7 @@ conversion; `command_info(names)` returns the same entries with their positions 
 keys. Each value is the complete text after the first colon, for example
 `"calls=7,usec=13,usec_per_call=1.857,rejected_calls=0,failed_calls=0"`. Header and empty lines are omitted;
 unknown future counter fields remain in the text. An empty section yields an empty object. Native command
-errors and local decode errors retain their original error and raw reply. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:551-557 -->
+errors and local decode errors retain their original error and raw reply. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:563-569 -->
 
 ```cpp
 // <!-- src: qbm/redis/tests/integration/server/server-admin-commands.cpp:338-378,381-410 -->
@@ -302,7 +302,7 @@ qb::io::async::task<void> introspect(qb::redis::tcp::client &redis) {
 | `MEMORY HELP`         | `memory_help()`                                               | `std::vector<std::string>` |
 
 `memory_usage` appends `SAMPLES n` only when `samples > 0`. The reply is the estimated size of `key` in
-bytes; a key that does not exist answers nil, delivered as `0` with `ok() == true` and kept in `raw()` (Huly QB-655). <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:729-750 -->
+bytes; a key that does not exist answers nil, delivered as `0` with `ok() == true` and kept in `raw()` (Huly QB-655). <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:746-767 -->
 
 ```cpp
 // <!-- src: qbm/redis/tests/integration/server/server-introspection.cpp:226-262 -->
@@ -326,7 +326,7 @@ qb::io::async::task<void> mem(qb::redis::tcp::client &redis) {
 | `LATENCY GRAPH`     | `latency_graph(const std::string &event)`                          | `std::string` |
 
 `latency_reset()` with no event resets all events and returns the count reset; with an event name it resets that
-one. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1341-1362 -->
+one. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1372-1394 -->
 
 ### Slowlog
 
@@ -378,7 +378,7 @@ qb::io::async::task<void> debug(qb::redis::tcp::client &redis) {
 
 `save()` blocks the server until the RDB snapshot is written; prefer `bgsave()` in production. `bgsave(true)` sends
 `BGSAVE SCHEDULE`. `lastsave()` returns the Unix timestamp (seconds) of the last successful
-save. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:964-1070 -->
+save. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:986-1096 -->
 
 ```cpp
 // <!-- src: qbm/redis/tests/integration/server/server-introspection.cpp:338-363 -->
@@ -400,7 +400,7 @@ qb::io::async::task<void> persist(qb::redis::tcp::client &redis) {
 
 `flushdb(true)` / `flushall(true)` append `ASYNC` so the server reclaims memory in the background; the default is
 synchronous. These are **destructive** — `flushall` erases every database, not just the selected
-one. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1108-1158 -->
+one. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1135-1187 -->
 
 ```cpp
 // <!-- src: qbm/redis/tests/integration/server/server-introspection.cpp:267-306 -->
@@ -423,16 +423,16 @@ qb::io::async::task<void> db(qb::redis::tcp::client &redis) {
 `role()` preserves the native positional array in RESP2 and RESP3: `["master", offset, replicas]`,
 `["slave", host, port, state, offset]`, or `["sentinel", names]`. Offsets remain integers and names remain
 opaque strings, including names whose bytes look like JSON. The command does not apply the generic flat-map
-heuristic to these arrays. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:784-790 -->
+heuristic to these arrays. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:802-808 -->
 
 `info()` returns the textual `INFO` payload boxed as a `qb::json` **string** (`result().is_string()` is `true`) —
 like `CLIENT LIST`. Use `result().get<std::string>()` and parse the lines yourself; pass a section name (`"memory"`,
-`"replication"`, ...) to narrow the text through `info()`. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1175-1197 (info), qbm/redis/src/qbm/redis/reply.cpp:693-732 (qb::json string boxing) -->
+`"replication"`, ...) to narrow the text through `info()`. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1204-1226 (info), qbm/redis/src/qbm/redis/reply.cpp:693-732 (qb::json string boxing) -->
 `time()`'s two overloads return **different** types — see the [
 `TIME` note](#time-reshapes-its-reply-in-the-coroutine-form-only).
 
 ```cpp
-// <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1175-1197 (info), :1208-1231 (time coroutine) -->
+// <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:1204-1226 (info), :1237-1260 (time coroutine) -->
 qb::io::async::task<void> server_info(qb::redis::tcp::client &redis) {
     auto info = co_await redis.info("server");         // Reply<qb::json>
     qb::io::cout() << info.result().dump() << std::endl;
@@ -460,7 +460,7 @@ cluster API ([cluster_commands.md](./cluster_commands.md)) for managed topology,
 `shutdown()` with no argument sends `SHUTDOWN`; pass `"SAVE"` or `"NOSAVE"` to control the final snapshot. `SHUTDOWN` *
 *stops the server**: the connection drops and you will typically see a connection error rather than a status reply.
 `SYNC`/`PSYNC` are internal replication primitives and are rarely called
-directly. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:838-856 (slaveof always emits host+port), :911 (sync), :937 (psync), :1524 (failover), :803-824 (shutdown) -->
+directly. <!-- src: qbm/redis/src/qbm/redis/commands/server_commands.h:857-875 (slaveof always emits host+port), :932 (sync), :959 (psync), :1559 (failover), :821-843 (shutdown) -->
 
 ```cpp
 qb::io::async::task<void> replication(qb::redis::tcp::client &redis) {

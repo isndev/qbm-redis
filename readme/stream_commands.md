@@ -55,7 +55,7 @@ The result type `T` is fixed per command and varies across this group. `XADD` yi
 | `std::vector<std::string>`     | claimed IDs without entry fields                  | `xclaim_justid`                                                                                                  |
 | `qb::json`                     | loosely structured server data                   | `xread`, `xreadgroup`, `xpending`, `xautoclaim`, `xinfo_stream`, `xinfo_groups`, `xinfo_consumers`, `xinfo_help` |
 
-`qb::redis::Reply<T>` (`reply.h:1344-1426`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
+`qb::redis::Reply<T>` (`reply.h:1344-1466`) exposes `ok()`, `result()` (alias `value()`), `value_or(default)`, `error()`, and
 an explicit `operator bool()`. You read a successful payload through `reply.result()` after checking `reply.ok()`.
 
 ### `qb::redis::stream_id`
@@ -121,24 +121,24 @@ convert to milliseconds yourself (e.g. `std::chrono::milliseconds{5000}.count()`
 ### Blocking reads suspend the command deadline
 
 `XREAD` and `XREADGROUP` are blocking commands, and the client classes them as such **unconditionally** — they sit in
-the `is_blocking_command` set alongside `BLPOP`/`BLMOVE`/`BZMPOP` whether or not you pass `block` (`redis.h:2822-2833`,
+the `is_blocking_command` set alongside `BLPOP`/`BLMOVE`/`BZMPOP` whether or not you pass `block` (`redis.h:3139-3150`,
 whose comment calls the unconditional treatment deliberately conservative). While one is in flight,
 `_inflight_blocking` is non-zero and the client's own per-command deadline is suspended, so the server-side `block`
-timeout governs instead (`redis.h:2810-2811`, `:2838`). A blocking read with `block > 0` parks the connection until data
+timeout governs instead (`redis.h:3127-3128`, `:3155`). A blocking read with `block > 0` parks the connection until data
 arrives or the timeout elapses; a *non*-blocking `xread` is likewise exempt from the client deadline, which is a
 deliberate loss of protection, not an oversight.
 
 ### Multi-stream validation throws synchronously
 
 The vector overloads of `xread` and `xreadgroup` validate that `keys` is non-empty and `keys.size() == ids.size()`
-**inside the callback overload body, before dispatch**, and throw `std::invalid_argument` (`stream_commands.h:532`,
-`stream_commands.h:445`). This is a thrown exception you must catch at the call site — it is **not** delivered as a `Reply` error. The
+**inside the callback overload body, before dispatch**, and throw `std::invalid_argument` (`stream_commands.h:539`,
+`stream_commands.h:450`). This is a thrown exception you must catch at the call site — it is **not** delivered as a `Reply` error. The
 single-stream overloads perform no such validation.
 
 ### Naming inconsistency to respect at call sites
 
 Most consumer-group helpers are snake_case (`xgroup_create`, `xgroup_destroy`, `xgroup_delconsumer`), but the two newest
-are camelCase: `xgroupSetid` and `xgroupCreateconsumer` (`stream_commands.h:934`, `:974`). Spell them exactly as written
+are camelCase: `xgroupSetid` and `xgroupCreateconsumer` (`stream_commands.h:943`, `:984`). Spell them exactly as written
 or the call will not compile.
 
 ## Setup for the examples
@@ -198,7 +198,7 @@ redis.xadd([](qb::redis::Reply<qb::redis::stream_id> &&r) {
 ### `xlen`
 
 `XLEN key` — number of entries in the stream.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:119,134 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:119,135 -->
 
 ```cpp
 auto xlen(const std::string &key);                                       // -> Reply<long long>
@@ -218,7 +218,7 @@ if (len.ok())
 ### `xdel`
 
 `XDEL key id [id ...]` — delete entries by ID; returns the count actually removed.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:149,168 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:150,169 -->
 
 ```cpp
 template <typename... Ids>
@@ -242,7 +242,7 @@ if (del.ok())
 
 `XTRIM key MAXLEN [=|~] threshold` — cap the stream to a maximum length, deleting older entries; returns the number
 removed.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:327,347 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:330,352 -->
 
 ```cpp
 auto xtrim(const std::string &key, long long maxlen,
@@ -266,7 +266,7 @@ auto fast    = co_await redis.xtrim("mystream", 1000, true);    // approximate, 
 ### `xrange`
 
 `XRANGE key start end [COUNT count]` — entries within an ID range, oldest first.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:715,734 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:724,745 -->
 
 ```cpp
 auto xrange(const std::string &key, const std::string &start,
@@ -296,7 +296,7 @@ auto first_two = co_await redis.xrange("mystream", "-", "+", 2);   // COUNT 2
 ### `xrevrange`
 
 `XREVRANGE key end start [COUNT count]` — entries within an ID range, newest first.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:755,775 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:766,787 -->
 
 ```cpp
 auto xrevrange(const std::string &key, const std::string &end,
@@ -324,7 +324,7 @@ if (rev.ok() && !rev.result().empty())
 
 `XREAD [COUNT count] [BLOCK ms] STREAMS key [key ...] id [id ...]` — read entries with IDs greater than the supplied
 ones. Two overloads: single-stream and multi-stream.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:468,488,509,529 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:473,494,515,536 -->
 
 ```cpp
 // Single stream
@@ -368,7 +368,7 @@ auto live = co_await redis.xread("mystream", "$", std::nullopt, 5000);
 ### `xgroup_create`
 
 `XGROUP CREATE key group id [MKSTREAM]` — create a consumer group.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:185,204 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:186,206 -->
 
 ```cpp
 auto xgroup_create(const std::string &key, const std::string &group,
@@ -393,7 +393,7 @@ if (created.ok() && created.result())   // status converts to bool ("OK")
 ### `xgroup_destroy`
 
 `XGROUP DESTROY key group` — delete a consumer group and its PEL; returns the number of groups destroyed (`0` or `1`).
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:227,243 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:229,246 -->
 
 ```cpp
 auto xgroup_destroy(const std::string &key, const std::string &group);   // -> Reply<long long>
@@ -413,7 +413,7 @@ auto destroyed = co_await redis.xgroup_destroy("mystream", "mygroup");
 
 `XGROUP DELCONSUMER key group consumer` — remove a consumer from a group; returns the number of pending messages the
 consumer owned.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:257,276 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:260,280 -->
 
 ```cpp
 auto xgroup_delconsumer(const std::string &key, const std::string &group,
@@ -431,7 +431,7 @@ auto pending = co_await redis.xgroup_delconsumer("mystream", "mygroup", "consume
 ### `xgroupSetid`
 
 `XGROUP SETID key group id [ENTRIESREAD n]` — set the group's last-delivered ID. Note the camelCase name.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:934,954 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:943,964 -->
 
 ```cpp
 auto xgroupSetid(const std::string &key, const std::string &group,
@@ -458,7 +458,7 @@ auto setid = co_await redis.xgroupSetid("mystream", "mygroup", "0");
 `XGROUP CREATECONSUMER key group consumer` — create a consumer explicitly; returns `true` if a new consumer was created,
 `false` if it already existed. Note the camelCase name and the `bool` reply (the snake_case group helpers return
 `status` or `long long`).
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:974,993 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:984,1004 -->
 
 ```cpp
 auto xgroupCreateconsumer(const std::string &key, const std::string &group,
@@ -481,7 +481,7 @@ if (created.ok() && created.result())
 
 `XREADGROUP GROUP group consumer [COUNT count] [BLOCK ms] STREAMS key [key ...] id [id ...]` — read through a consumer
 group, moving delivered entries into the group's PEL. Two overloads: single-stream and multi-stream.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:373,396,418,441 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:378,401,423,446 -->
 
 ```cpp
 // Single stream
@@ -527,7 +527,7 @@ if (read.ok())
 
 `XACK key group id [id ...]` — acknowledge processing of one or more delivered entries, removing them from the group's
 PEL; returns the count acknowledged.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:292,313 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:296,316 -->
 
 ```cpp
 template <typename... Ids>
@@ -550,7 +550,7 @@ if (acked.ok())
 
 `XCLAIM key group consumer min-idle-time id [id ...] [options...]` — transfer ownership of pending entries to
 `consumer`; returns the claimed entries and their fields.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:798,822 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:810,833 -->
 
 ```cpp
 auto xclaim(const std::string &key, const std::string &group,
@@ -586,7 +586,7 @@ Claims pending entries and returns only their IDs, with no invented field data. 
 modifier themselves; `options` may contain other XCLAIM modifiers but must not contain `JUSTID` again. A rejected
 duplicate or a `JUSTID` passed to `xclaim` resolves its callback/awaiter with a failed `Reply` without transferring
 ownership. ID strings preserve Redis's complete numeric domain.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:847,858 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:858,868 -->
 
 ```cpp
 auto xclaim_justid(const std::string &key, const std::string &group,
@@ -616,7 +616,7 @@ if (ids.ok()) {
 
 `XAUTOCLAIM key group consumer min-idle-time start [COUNT count] [JUSTID]` — scan the PEL from `start` and claim idle
 entries in one round-trip.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:885,910 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:895,919 -->
 
 ```cpp
 auto xautoclaim(const std::string &key, const std::string &group,
@@ -648,7 +648,7 @@ if (claimed.ok())
 ### `xpending`
 
 `XPENDING key group [start end count] [consumer]` — inspect the group's pending entries.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:667,690 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:676,699 -->
 
 ```cpp
 auto xpending(const std::string &key, const std::string &group,
@@ -678,7 +678,7 @@ if (pending.ok() && pending.result().is_array())
 ### `xinfo_stream`
 
 `XINFO STREAM key` — general metadata about the stream.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:552,567 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:559,574 -->
 
 ```cpp
 auto xinfo_stream(const std::string &key);                               // -> Reply<qb::json>
@@ -698,7 +698,7 @@ if (info.ok())
 ### `xinfo_groups`
 
 `XINFO GROUPS key` — one record per consumer group; the JSON reply is an array.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:579,594 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:586,601 -->
 
 ```cpp
 auto xinfo_groups(const std::string &key);                               // -> Reply<qb::json>
@@ -718,7 +718,7 @@ if (groups.ok() && groups.result().is_array())
 ### `xinfo_consumers`
 
 `XINFO CONSUMERS key group` — one record per consumer in the group; the JSON reply is an array.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:607,623 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:614,631 -->
 
 ```cpp
 auto xinfo_consumers(const std::string &key, const std::string &group);  // -> Reply<qb::json>
@@ -739,7 +739,7 @@ if (consumers.ok() && consumers.result().is_array())
 ### `xinfo_help`
 
 `XINFO HELP` — the server's help text for the `XINFO` subcommands; the JSON reply is an array of strings.
-<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:634,647 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/stream_commands.h:642,656 -->
 
 ```cpp
 auto xinfo_help();                                                       // -> Reply<qb::json>

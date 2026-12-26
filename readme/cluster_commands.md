@@ -23,12 +23,12 @@ in [Command API model](./commands_overview.md); this page lists the methods.
 There is **no** blocking, value-returning form. A method such as `cluster_bumpepoch()` returns an awaiter, not a
 `status` — you `co_await` it (or pump the loop with `qb::io::async::run_sync(...)` from non-coroutine code, as shown
 in [Command API model](./commands_overview.md#synchronous-use-in-tests-and-scripts)). The callback overload is
-SFINAE-gated on the handler accepting `Reply<T>&&` for that command's `T` (`cluster_commands.h:65-68`).
+SFINAE-gated on the handler accepting `Reply<T>&&` for that command's `T` (`cluster_commands.h:66-69`).
 
 These are thin RESP wrappers around the server-side `CLUSTER` subcommands. They carry no client-side validation of
 subcommand strings or slot ranges and no extra guard rails: `cluster_reset`, `cluster_failover`, and `cluster_setslot`
 mutate live cluster topology, and an invalid `cluster_setslot` subcommand or `cluster_reset` mode is passed straight to
-the server and only fails there (`cluster_commands.h:214,855,857`). Against a standalone (non-cluster) server most of
+the server and only fails there (`cluster_commands.h:217,869,871`). Against a standalone (non-cluster) server most of
 these return an error reply rather than throwing; the snippets below check `reply.ok()` accordingly.
 
 No command in this group takes a time argument, so the EXPIRE-seconds / PEXPIRE-milliseconds unit boundary documented
@@ -90,7 +90,7 @@ and the redirect verbs below.
 ### Per-connection redirect verbs
 
 `asking()`, `readonly()`, and `readwrite()` are top-level Redis commands, not `CLUSTER` subcommands (
-`cluster_commands.h:500,525,550`). They mark connection-level state: `asking()` tells the connection to accept the next
+`cluster_commands.h:507,533,559`). They mark connection-level state: `asking()` tells the connection to accept the next
 command against a slot that is `MIGRATING` (the ASK-redirection protocol during slot migration); `readonly()` /
 `readwrite()` toggle whether a replica connection serves reads.
 
@@ -111,7 +111,7 @@ if (!co_await redis.connect())
 
 Each command shows its coroutine signature, its callback overload, and a snippet. The callback form always returns
 `Derived&` (the client) for chaining and is SFINAE-gated on the callback accepting `Reply<T>&&` (
-`cluster_commands.h:65-68`).
+`cluster_commands.h:66-69`).
 
 ## Topology inspection
 
@@ -256,7 +256,7 @@ auto reply = co_await redis.cluster_replicas(master_node_id);
 ### `cluster_slaves`
 
 `CLUSTER SLAVES node-id` — the deprecated alias of `cluster_replicas`; prefer `cluster_replicas` (
-`cluster_commands.h:886-893`). Same signature and `qb::json` reply.
+`cluster_commands.h:901-908`). Same signature and `qb::json` reply.
 
 ```cpp
 auto cluster_slaves(const std::string &node_id);              // -> Reply<qb::json>
@@ -397,7 +397,7 @@ auto reply = co_await redis.cluster_replicate(master_node_id);
 
 `CLUSTER FAILOVER [FORCE|TAKEOVER]` — have a replica perform a manual failover of its master. The `option` argument
 defaults to empty (coordinated failover); pass `"FORCE"` or `"TAKEOVER"` for the unconditional variants. When `option`
-is empty the wrapper omits it from the wire command (`cluster_commands.h:244`).
+is empty the wrapper omits it from the wire command (`cluster_commands.h:247`).
 
 ```cpp
 auto cluster_failover(const std::string &option = "");       // -> Reply<status>
@@ -414,7 +414,7 @@ auto reply = co_await redis.cluster_failover();          // coordinated
 ### `cluster_reset`
 
 `CLUSTER RESET [HARD|SOFT]` — reset a cluster node, dropping its known nodes and assigned slots. The `mode` argument
-defaults to `"SOFT"`; the value is forwarded to the server without client-side validation (`cluster_commands.h:213-214`).
+defaults to `"SOFT"`; the value is forwarded to the server without client-side validation (`cluster_commands.h:216-217`).
 
 ```cpp
 auto cluster_reset(const std::string &mode = "SOFT");        // -> Reply<status>
@@ -564,7 +564,7 @@ auto reply = co_await redis.cluster_flushslots();
 ### `cluster_setslot`
 
 `CLUSTER SETSLOT slot MIGRATING|IMPORTING|STABLE|NODE [node-id]` — set the migration state of a single slot. `node_id`
-defaults to empty and is omitted from the wire command when empty (`cluster_commands.h:854-855`); it is required for the
+defaults to empty and is omitted from the wire command when empty (`cluster_commands.h:868-869`); it is required for the
 `NODE` and `MIGRATING`/`IMPORTING` subcommands. The subcommand string is forwarded without client-side validation.
 
 ```cpp
@@ -643,7 +643,7 @@ redis.cluster_keyslot([](qb::redis::Reply<long long> &&r) {
 }, "user:1000");
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/cluster_commands.h:409-413 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/cluster_commands.h:415-419 -->
 
 The callback overload returns the client (`Derived&`), so calls chain. Drain enqueued handlers with `redis.await()` or
 your own event loop — see [Pipelining and `await()`](./pipeline_and_await.md) via
