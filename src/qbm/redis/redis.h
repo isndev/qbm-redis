@@ -1602,15 +1602,18 @@ private:
         settle_(done, ok && *alive);
     }
 
-    /// connect_with_retry(): on_retry may own the last reference to the client, and ends once on its way to this frame.
+    /// connect_with_retry(): on_retry may own the last reference to the client, and ends once on its way to this frame. A
+    /// ready client is answered as a connect() answers it; the address is the run's once the run has begun.
     qb::io::async::task<bool>
     connect_run_(std::shared_ptr<bool> alive, std::optional<qb::io::uri> uri, RetryPolicy policy) {
         if (!*alive)
             co_return false;
-        if (uri && (_state == qb::io::connection_state::idle || _state == qb::io::connection_state::down))
-            _uri = *std::move(uri);
+        if (_state == qb::io::connection_state::ready)
+            co_return !uri || own_address_(*uri);
         if (!begin_lifecycle_())
             co_return false;
+        if (uri)
+            _uri = *std::move(uri);
         const auto epoch = _epoch;
         bool       ok    = false;
         try {
@@ -1621,9 +1624,11 @@ private:
         co_return ok;
     }
 
-    /// Start one connect() attempt for `done`; false when the client was busy (nothing started).
+    /// Start one connect() attempt for `done`, to `uri` if it is given one; false when the client was busy or ready (nothing
+    /// started, nothing of the client changed). The address is installed once the attempt is admitted: its flow reads it
+    /// from the loop.
     bool
-    begin_connect_(qb::duration timeout, std::shared_ptr<connect_completion> done) {
+    begin_connect_(qb::duration timeout, std::shared_ptr<connect_completion> done, std::optional<qb::io::uri> uri = std::nullopt) {
         const auto before = _state;
         if (!begin_lifecycle_())
             return false;
@@ -1634,7 +1639,39 @@ private:
             _state = before; // the caller is told by what is thrown: nothing was started
             throw;
         }
+        if (uri)
+            _uri = *std::move(uri);
         return true;
+    }
+
+    /// The first part of its address in which `given` differs from the one this client's session was made for -- what a
+    /// connection is made from: the family, then the host, whatever its case, and the port, or the name of a Unix socket
+    /// --, or null. The scheme, and what else a URI carries, make no other session.
+    [[nodiscard]] char const *
+    address_differs_(qb::io::uri const &given) const noexcept {
+        if (given.af() != _uri.af())
+            return "family";
+        if (given.af() == AF_UNIX)
+            return given.path() == _uri.path() && given.host() == _uri.host() ? nullptr : "path";
+        const auto folded = [](char const c) noexcept {
+            return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        };
+        const auto host = given.host(), own = _uri.host();
+        if (host.size() != own.size()
+            || !std::equal(host.begin(), host.end(), own.begin(), [&](char const a, char const b) { return folded(a) == folded(b); }))
+            return "host";
+        return given.u_port() == _uri.u_port() ? nullptr : "port";
+    }
+
+    /// A connect form given an address on a READY client: `true` only when it is the address the session was made for;
+    /// else refused, logged naming what differs -- never a session ended, nor a `true` said of another server.
+    [[nodiscard]] bool
+    own_address_(qb::io::uri const &given) const {
+        [[maybe_unused]] char const *const part = address_differs_(given);
+        if (part != nullptr)
+            QB_LOG_WARN("[qbm][redis] connect() on a ready client made for another address ("
+                        << part << " differs): refused, the session left as it is");
+        return part == nullptr;
     }
 
 protected:
@@ -1992,18 +2029,38 @@ public:
      *          (or owned by the call that superseded it). A failed attempt leaves it `down` for the link's cause,
      *          what it held and what is submitted after failing with `connect failed -- the attempt: ` and how
      *          that attempt ended (Huly QB-1283). Resolves `false` at once when a connection, a
-     *          handshake or a reconnection run is already in progress. Neither copyable nor movable: an
-     *          awaiter's completion is its own, and a copy would settle the original's (QB-1000).
+     *          handshake or a reconnection run is already in progress, and `true` at once on a client that is
+     *          already ready (Huly QB-1284; it answered `false`, as of a lost connection).
+     *
+     *          A form given an address is judged when it is made, and changes nothing of the client before its
+     *          attempt begins: on a ready client it answers `true` only when the address is the one the session was
+     *          made for -- its host, whatever its case, and its port, or the name of its Unix socket --, else `false`,
+     *          logged naming what differs, the session left as it is; while a connection, a handshake or a run is in
+     *          progress, `false`, whenever it is awaited; on a client idle or down it keeps the address, which becomes
+     *          the client's when its own attempt begins. Neither copyable nor movable: an awaiter's completion is its
+     *          own, and a copy would settle the original's (QB-1000).
      */
     struct connect_awaiter {
         connector                          &_client;
         qb::duration                        _timeout;
         std::shared_ptr<connect_completion> _done;
-        qb::io::async::detail::foreign_wait _wake{}; ///< of a coroutine type of the program: its wake's place, and its wake
+        std::optional<qb::io::uri>          _uri;     ///< the address of its attempt, the client's once that attempt begins
+        std::optional<bool>                 _decided; ///< what the call decided, on a client ready or busy: answered as is
+        qb::io::async::detail::foreign_wait _wake{};  ///< of a coroutine type of the program: its wake's place, and its wake
 
         explicit connect_awaiter(connector &client, qb::duration timeout = std::chrono::seconds(3))
             : _client(client)
             , _timeout(timeout) {}
+        connect_awaiter(connector &client, qb::io::uri uri, qb::duration timeout = std::chrono::seconds(3))
+            : _client(client)
+            , _timeout(timeout) {
+            if (client._state == qb::io::connection_state::ready)
+                _decided = client.own_address_(uri);
+            else if (client._state != qb::io::connection_state::idle && client._state != qb::io::connection_state::down)
+                _decided = false; // its address cannot be the attempt's in progress
+            else
+                _uri = std::move(uri);
+        }
         connect_awaiter(connect_awaiter const &)            = delete;
         connect_awaiter(connect_awaiter &&)                 = delete;
         connect_awaiter &operator=(connect_awaiter const &) = delete;
@@ -2014,9 +2071,10 @@ public:
                 _done->waiter = {}; // a frame destroyed while connecting is never resumed
         }
 
+        /// Nothing to wait for: the call decided, or a form without an address finds the client ready.
         bool
         await_ready() const noexcept {
-            return false;
+            return _decided.has_value() || (!_uri && _client._state == qb::io::connection_state::ready);
         }
 
         template <typename Promise>
@@ -2026,7 +2084,7 @@ public:
             _wake.prepare(h);
             _done         = std::make_shared<connect_completion>();
             _done->waiter = h;
-            if (_client.begin_connect_(_timeout, _done))
+            if (_client.begin_connect_(_timeout, _done, std::move(_uri)))
                 return true;
             _done->waiter = {};
             return false; // busy: resolves false at once
@@ -2035,30 +2093,29 @@ public:
         bool
         await_resume() noexcept {
             _wake.resumed();
-            return _done && _done->ok;
+            return _decided ? *_decided : !_done || _done->ok; // no completion: it did not wait, the client was ready
         }
     };
 
-    /** @brief Connect, then run the handshake (co_awaitable): `true` once the client is ready. */
-    connect_awaiter
+    /**
+     * @brief Connect, then run the handshake (co_awaitable): `true` once the client is ready -- at once on a client that
+     *        already is. See `connect_awaiter` for the forms given an address.
+     */
+    [[nodiscard]] connect_awaiter
     connect() {
         return connect_awaiter{*this};
     }
-    connect_awaiter
+    [[nodiscard]] connect_awaiter
     connect(qb::io::uri uri) {
-        if (_state == qb::io::connection_state::idle || _state == qb::io::connection_state::down)
-            _uri = std::move(uri);
-        return connect_awaiter{*this};
+        return connect_awaiter{*this, std::move(uri)};
     }
-    connect_awaiter
+    [[nodiscard]] connect_awaiter
     connect(qb::duration timeout) {
         return connect_awaiter{*this, timeout};
     }
-    connect_awaiter
+    [[nodiscard]] connect_awaiter
     connect(qb::io::uri uri, qb::duration timeout) {
-        if (_state == qb::io::connection_state::idle || _state == qb::io::connection_state::down)
-            _uri = std::move(uri);
-        return connect_awaiter{*this, timeout};
+        return connect_awaiter{*this, std::move(uri), timeout};
     }
 
     void
@@ -2075,7 +2132,9 @@ public:
      * `down` with `handshake_refused`; a spent policy ends it `down` with `retries_exhausted`, held and later
      * work failing with `reconnection attempts exhausted -- the last attempt: ` and how that attempt ended
      * (Huly QB-1283). Resolves
-     * `false` at once when a connection, a handshake or a run is already in progress. Liveness-safe: if the
+     * `false` at once when a connection, a handshake or a run is already in progress, and `true` at once, with no
+     * run, on a client that is already ready -- with an address, only when it is the session's own, as `connect(uri)`
+     * answers (Huly QB-1284). The address is the client's once the run has begun. Liveness-safe: if the
      * client is destroyed while suspended, the task exits cleanly without touching `*this`.
      *
      * @param policy Retry/backoff configuration (defaults: unlimited attempts).
@@ -2097,13 +2156,33 @@ public:
      * @brief Callback connect: `func(true)` once the client is ready, `func(false)` when the attempt failed,
      *        was refused or superseded -- always from the loop, never inside this call. `func` is copied when it is given
      *        by name, whatever its class.
-     * @details A client destroyed meanwhile never calls `func` (the completion is the client's).
+     * @details A client destroyed meanwhile never calls `func` (the completion is the client's). On a client that is
+     *          already ready `func` is told `true` -- with @p uri, only when it is the address the session was made
+     *          for; else `false`, logged, the session left as it is -- and `false` while a connection, a handshake or
+     *          a run is in progress: what the awaitable forms answer (`connect_awaiter`).
      */
     template <std::invocable<bool> Func>
     void
     connect(Func &&func, qb::io::uri uri, qb::duration timeout = std::chrono::seconds(3)) {
-        if (_state == qb::io::connection_state::idle || _state == qb::io::connection_state::down)
-            _uri = std::move(uri);
+        connect_told_(std::forward<Func>(func), std::optional<qb::io::uri>{std::move(uri)}, timeout);
+    }
+
+    template <std::invocable<bool> Func>
+    void
+    connect(Func &&func, qb::duration timeout = std::chrono::seconds(3)) {
+        connect_told_(std::forward<Func>(func), std::nullopt, timeout);
+    }
+
+    [[nodiscard]] qb::io::uri const &
+    uri() const noexcept {
+        return _uri;
+    }
+
+private:
+    /// The callback forms of connect(): `func` is told from the loop what the awaitable forms answer.
+    template <typename Func>
+    void
+    connect_told_(Func &&func, std::optional<qb::io::uri> uri, qb::duration timeout) {
         auto done     = std::make_shared<connect_completion>();
         auto alive    = connector_alive();
         auto callable = std::make_shared<std::decay_t<Func>>(std::forward<Func>(func));
@@ -2114,22 +2193,15 @@ public:
         };
         done->client = this;
         done->alive  = std::move(alive);
-        if (!begin_connect_(timeout, done)) {
-            qb::io::async::defer([done]() { settle_(done, false); });
-        }
+        bool answer  = false; // busy: nothing is started
+        if (_state == qb::io::connection_state::ready)
+            answer = !uri || own_address_(*uri);
+        else if (begin_connect_(timeout, done, std::move(uri)))
+            return;
+        qb::io::async::defer([done, answer]() { settle_(done, answer); });
     }
 
-    template <std::invocable<bool> Func>
-    void
-    connect(Func &&func, qb::duration timeout = std::chrono::seconds(3)) {
-        connect(std::forward<Func>(func), _uri, timeout);
-    }
-
-    [[nodiscard]] qb::io::uri const &
-    uri() const noexcept {
-        return _uri;
-    }
-
+public:
     /** @brief The octets read from the server since the client was made, whoever ran the pass: the loop, or `await()`. */
     [[nodiscard]] std::size_t
     bytes_read() const noexcept {

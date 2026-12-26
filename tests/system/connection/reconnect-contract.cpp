@@ -44,7 +44,10 @@
  *     on_connected / on_disconnected strictly alternate, on_down closing the sequence;
  *   - QB-1000 (the redis part): connect_awaiter is neither copyable nor movable;
  *   - QB-1284: the connect timeout is one clock an attempt -- each attempt of a run has the whole of it, and a policy
- *     that gives zero or less takes the client's own 3 s.
+ *     that gives zero or less takes the client's own 3 s;
+ *   - QB-1284: every connect form answers `true` on a client that is already ready, and starts nothing; one given an
+ *     address answers `true` only when it is the session's own, is judged when it is made, and changes nothing of the
+ *     client before its attempt begins.
  */
 
 #include <gtest/gtest.h>
@@ -223,6 +226,24 @@ struct Journal {
         client.on_down([this](qb::io::down_reason r) { events.push_back(std::string{"down:"} + std::string{qb::io::down_reason_name(r)}); });
     }
 };
+
+/// connect(to) made on a client that is idle or down, and awaited in a later statement: what the client's address read in
+/// between, and the answer.
+qb::io::async::task<void>
+connect_later(Client *client, qb::io::uri to, std::string *address_meanwhile, std::optional<bool> *answer) {
+    auto connecting    = client->connect(std::move(to));
+    *address_meanwhile = std::string{client->uri().source()};
+    *answer            = co_await connecting;
+}
+
+/// connect(to) made while the client connects, and awaited once that attempt has failed.
+qb::io::async::task<void>
+connect_once_down(Client *client, qb::io::uri to, std::optional<bool> *answer) {
+    auto connecting = client->connect(std::move(to));
+    while (client->state() != qb::io::connection_state::down)
+        co_await qb::io::async::sleep(5ms);
+    *answer = co_await connecting;
+}
 
 /// A callback command whose outcome the case reads back.
 struct Outcome {
@@ -1122,4 +1143,142 @@ TEST_F(ReconnectContract, AConnectAfterDownStartsANewLifecycle) {
     EXPECT_TRUE(**second_verdict);
     EXPECT_TRUE(client.is_connected());
     EXPECT_EQ(journal.events, (std::vector<std::string>{"connected", "disconnected:user", "down:user", "connected"}));
+}
+
+// ---------------------------------------------------------------------------------------- QB-1284: connect() twice
+
+// `if (!co_await client.connect()) client.disconnect();` on a client that is already connected dropped a healthy session:
+// it answered false, as of a connection that failed. Every form answers true there, and starts nothing.
+TEST_F(ReconnectContract, AConnectOnAClientThatIsReadyAnswersTrueAndStartsNothing) {
+    FakeRedis server;
+    Client    client{server.uri()};
+    Journal   journal;
+    journal.watch(client);
+    auto verdict = start_connect(client);
+    auto peer    = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_TRUE(run_until([&] { return verdict->has_value(); }));
+    ASSERT_TRUE(**verdict);
+
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect()));
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect(50ms)));
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect_with_retry(qb::redis::RetryPolicy{}.with_max_attempts(1))));
+    std::optional<bool> told;
+    client.connect([&](bool ok) { told = ok; });
+    EXPECT_FALSE(told.has_value()) << "told from the loop, never inside the call";
+    ASSERT_TRUE(run_until([&] { return told.has_value(); }));
+    EXPECT_TRUE(*told);
+
+    EXPECT_EQ(client.state(), qb::io::connection_state::ready);
+    EXPECT_FALSE(server.has_pending_connection(100ms)) << "a connect on a ready client opened a connection";
+    EXPECT_EQ(journal.events, (std::vector<std::string>{"connected"})) << "the session is the one it was";
+    Outcome answered;
+    client.command<std::string>(answered.sink(), "PING");
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    peer->send("+PONG\r\n");
+    ASSERT_TRUE(run_until([&] { return answered.calls == 1; }));
+    EXPECT_TRUE(answered.ok);
+}
+
+// With an address: true when it is the one the session was made for, whatever its scheme; else false, the session left as
+// it is.
+TEST_F(ReconnectContract, AConnectGivenAnAddressOnAClientThatIsReadyAnswersWhetherItIsTheSessionsOwn) {
+    FakeRedis server, other;
+    Client    client{server.uri()};
+    auto      verdict = start_connect(client);
+    auto      peer    = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_TRUE(run_until([&] { return verdict->has_value(); }));
+    ASSERT_TRUE(**verdict);
+    const std::string own = client.uri().source();
+
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect(server.uri())));
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect(qb::io::uri{"redis://127.0.0.1:" + std::to_string(server.port)}, 50ms)))
+        << "the scheme is no part of the address a connection is made from";
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect_with_retry(server.uri(), qb::redis::RetryPolicy{}.with_max_attempts(1))));
+
+    EXPECT_FALSE(qb::io::async::run_sync(client.connect(other.uri()))) << "another port";
+    EXPECT_FALSE(qb::io::async::run_sync(client.connect(qb::io::uri{"tcp://127.0.0.2:" + std::to_string(server.port)}))) << "another host";
+    EXPECT_FALSE(qb::io::async::run_sync(client.connect_with_retry(other.uri(), qb::redis::RetryPolicy{}.with_max_attempts(1))));
+    std::optional<bool> same, another;
+    client.connect([&](bool ok) { same = ok; }, server.uri());
+    client.connect([&](bool ok) { another = ok; }, other.uri());
+    EXPECT_FALSE(same.has_value() || another.has_value()) << "told from the loop, never inside the call";
+    ASSERT_TRUE(run_until([&] { return same.has_value() && another.has_value(); }));
+    EXPECT_TRUE(*same);
+    EXPECT_FALSE(*another);
+
+    EXPECT_EQ(client.state(), qb::io::connection_state::ready) << "a refused address ended the session";
+    EXPECT_EQ(client.uri().source(), own) << "a refused address became the client's";
+    EXPECT_FALSE(other.has_pending_connection(100ms)) << "a refused address was dialled";
+    EXPECT_FALSE(server.has_pending_connection(0ms));
+    Outcome answered;
+    client.command<std::string>(answered.sink(), "PING");
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    peer->send("+PONG\r\n");
+    ASSERT_TRUE(run_until([&] { return answered.calls == 1; }));
+    EXPECT_TRUE(answered.ok);
+}
+
+// The host of an address is a name, and its case makes no other session. The client is given its link here, so that the
+// name is never resolved.
+TEST_F(ReconnectContract, TheHostOfAnAddressIsTheSessionsOwnWhateverItsCase) {
+    FakeRedis           server;
+    const std::string   port = std::to_string(server.port);
+    Client              client{server.uri()};
+    qb::io::tcp::socket fresh;
+    ASSERT_EQ(fresh.connect_v4("127.0.0.1", server.port), 0);
+    ASSERT_TRUE(client.setup_connection(qb::io::uri{"tcp://Redis.Example:" + port}, std::move(fresh)));
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_TRUE(run_until([&] { return client.state() == qb::io::connection_state::ready; }));
+
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect(qb::io::uri{"tcp://redis.example:" + port})));
+    EXPECT_TRUE(qb::io::async::run_sync(client.connect(qb::io::uri{"tcp://REDIS.EXAMPLE:" + port})));
+    EXPECT_FALSE(qb::io::async::run_sync(client.connect(qb::io::uri{"tcp://redis.example.org:" + port}))) << "another name";
+    EXPECT_EQ(client.state(), qb::io::connection_state::ready);
+}
+
+// A form given an address is judged when it is made. Made while an attempt is in progress it is refused, whenever it is
+// awaited: awaited once that attempt had failed, it began one more to the address the client had, its own dropped.
+TEST_F(ReconnectContract, AConnectGivenAnAddressWhileAnAttemptIsInProgressIsRefusedWheneverItIsAwaited) {
+    FakeRedis server, other;
+    Client    client{server.uri()};
+    client.with_auth("s3cret");
+    auto verdict = start_connect(client, 200ms);
+    auto peer    = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u); // AUTH, never answered: the attempt ends at its deadline
+    ASSERT_EQ(client.state(), qb::io::connection_state::handshaking);
+
+    std::optional<bool> answer;
+    qb::io::async::coro_scheduler().spawn(connect_once_down(&client, other.uri(), &answer));
+    ASSERT_TRUE(run_until([&] { return answer.has_value(); }));
+    EXPECT_FALSE(*answer);
+    EXPECT_EQ(client.state(), qb::io::connection_state::down) << "it began an attempt of its own";
+    EXPECT_FALSE(server.has_pending_connection(100ms)) << "it dialled the address the client had";
+    EXPECT_FALSE(other.has_pending_connection(0ms));
+    EXPECT_EQ(client.uri().source(), server.uri().source());
+}
+
+// Made on a client that is idle, it keeps its address until its attempt begins: nothing of the client changes before.
+TEST_F(ReconnectContract, AConnectGivenAnAddressChangesNothingOfTheClientBeforeItIsAwaited) {
+    FakeRedis server, other;
+    Client    client{server.uri()};
+
+    {
+        [[maybe_unused]] const auto unawaited = client.connect(other.uri());
+        EXPECT_EQ(client.uri().source(), server.uri().source()) << "a connect that was never awaited moved the client's address";
+        EXPECT_EQ(client.state(), qb::io::connection_state::idle);
+    }
+    std::string         meanwhile;
+    std::optional<bool> answer;
+    qb::io::async::coro_scheduler().spawn(connect_later(&client, other.uri(), &meanwhile, &answer));
+    auto peer = other.accept();
+    ASSERT_TRUE(peer) << "the attempt did not go to the address it was given";
+    ASSERT_TRUE(run_until([&] { return answer.has_value(); }));
+    EXPECT_TRUE(*answer);
+    EXPECT_EQ(meanwhile, server.uri().source());
+    EXPECT_EQ(client.uri().source(), other.uri().source()) << "the address is the client's once its attempt has begun";
+    EXPECT_FALSE(server.has_pending_connection(0ms));
 }
