@@ -55,11 +55,13 @@ namespace lifecycle_in_reply_handler_test {
 
 using Client = qb::redis::tcp::client;
 
+/// Pump the loop until `pred()` holds or `timeout` elapses; at least twenty passes are made, however long one of them
+/// is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
     return pred();
 }
@@ -109,7 +111,7 @@ struct Peer {
 
     /// Pump the loop until `n` more commands arrived.
     bool
-    expect(std::size_t n, std::chrono::milliseconds timeout = 3000ms) {
+    expect(std::size_t n, std::chrono::milliseconds timeout = 30000ms) {
         const std::size_t want = verbs.size() + n;
         return run_until(
             [&] {
@@ -142,7 +144,7 @@ struct FakeRedis {
         return qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)};
     }
     std::unique_ptr<Peer>
-    accept(std::chrono::milliseconds timeout = 3000ms) {
+    accept(std::chrono::milliseconds timeout = 30000ms) {
         auto peer     = std::make_unique<Peer>();
         bool accepted = false;
         if (!run_until([&] { return accepted || (accepted = listener.accept(peer->sock) == qb::io::SocketStatus::Done); }, timeout))
@@ -203,7 +205,7 @@ protected:
     static std::unique_ptr<Peer>
     connect(Client &client, FakeRedis &server) {
         auto done = std::make_shared<bool>(false);
-        client.connect([done](bool) { *done = true; }, client.uri());
+        client.connect([done](bool) { *done = true; }, client.uri(), 30s);
         auto peer = server.accept();
         EXPECT_TRUE(peer);
         EXPECT_TRUE(run_until([&] { return *done; }));
@@ -334,8 +336,9 @@ TEST_F(LifecycleInReplyHandler, AConnectMadeInAReplyHandlerThatThenRunsTheLoopWa
     auto first = connect(client, server);
     ASSERT_TRUE(first);
 
-    int  replies = 0, stray = 0, failed_in_flight = 0;
-    bool connected_again = false, connect_called = false, called_under_the_handler = false;
+    std::unique_ptr<Peer> second;
+    int                   replies = 0, stray = 0, failed_in_flight = 0;
+    bool                  connected_again = false, connect_called = false, called_under_the_handler = false;
     client.command<std::string>(
         [&](qb::redis::Reply<std::string> &&) {
             ++replies;
@@ -346,7 +349,9 @@ TEST_F(LifecycleInReplyHandler, AConnectMadeInAReplyHandlerThatThenRunsTheLoopWa
                     connect_called  = true;
                 },
                 client.uri());
-            run_until([&] { return connect_called; }, 300ms); // the handler waits, the loop turns under it
+            // The new transport reached the listener, then turns of the loop: its installation waits.
+            EXPECT_TRUE(run_until([&] { return second || (second = server.accept(0ms)); }));
+            run_until([&] { return connect_called; }, 300ms);
             called_under_the_handler = connect_called;
         },
         "GET", "a");
@@ -361,7 +366,7 @@ TEST_F(LifecycleInReplyHandler, AConnectMadeInAReplyHandlerThatThenRunsTheLoopWa
     ASSERT_TRUE(first->expect(2));
     first->send(bulk("va") + bulk("vb"));
 
-    auto second = server.accept();
+    ASSERT_TRUE(run_until([&] { return replies == 1; }));
     ASSERT_TRUE(second) << "the connect() made in the reply handler opened no connection";
     ASSERT_TRUE(run_until([&] { return connect_called; })) << "state " << static_cast<int>(client.state());
     EXPECT_FALSE(called_under_the_handler) << "the new link came up under the handler of the link it replaces";
@@ -494,8 +499,9 @@ TEST_F(LifecycleInReplyHandler, AConnectMadeWhenTheLinkIsLostThatThenRunsTheLoop
     auto first = connect(client, server);
     ASSERT_TRUE(first);
 
-    int  failures        = 0;
-    bool connected_again = false, connect_called = false, called_under_the_teardown = false;
+    std::unique_ptr<Peer> second;
+    int                   failures        = 0;
+    bool                  connected_again = false, connect_called = false, called_under_the_teardown = false;
     client.command<std::string>(
         [&](qb::redis::Reply<std::string> &&r) {
             if (r.ok())
@@ -507,6 +513,8 @@ TEST_F(LifecycleInReplyHandler, AConnectMadeWhenTheLinkIsLostThatThenRunsTheLoop
                     connect_called  = true;
                 },
                 client.uri());
+            // The new transport reached the listener, then turns of the loop: its installation waits.
+            EXPECT_TRUE(run_until([&] { return second || (second = server.accept(0ms)); }));
             run_until([&] { return connect_called; }, 300ms);
             called_under_the_teardown = connect_called;
         },
@@ -514,7 +522,7 @@ TEST_F(LifecycleInReplyHandler, AConnectMadeWhenTheLinkIsLostThatThenRunsTheLoop
     ASSERT_TRUE(first->expect(1));
     first->sock.disconnect(); // the link is lost with the command in flight
 
-    auto second = server.accept();
+    ASSERT_TRUE(run_until([&] { return failures == 1; }));
     ASSERT_TRUE(second) << "the connect() made in the failure callback opened no connection";
     ASSERT_TRUE(run_until([&] { return connect_called; })) << "state " << static_cast<int>(client.state());
     EXPECT_FALSE(called_under_the_teardown) << "the new link came up inside the teardown of the link it replaces";
@@ -574,7 +582,8 @@ TEST_F(LifecycleInReplyHandler, ADisconnectMadeWhileTheNewLinkWaitsSupersedesIt)
     auto first = connect(client, server);
     ASSERT_TRUE(first);
 
-    bool connect_called = false, connected_again = true, waited_under_the_handler = false;
+    std::unique_ptr<Peer> second;
+    bool                  connect_called = false, connected_again = true, waited_under_the_handler = false;
     client.command<std::string>(
         [&](qb::redis::Reply<std::string> &&) {
             client.disconnect();
@@ -584,7 +593,9 @@ TEST_F(LifecycleInReplyHandler, ADisconnectMadeWhileTheNewLinkWaitsSupersedesIt)
                     connect_called  = true;
                 },
                 client.uri());
-            run_until([&] { return connect_called; }, 300ms); // the new transport connects; its installation waits
+            // The new transport reached the listener, then turns of the loop: its installation waits.
+            EXPECT_TRUE(run_until([&] { return second || (second = server.accept(0ms)); }));
+            run_until([&] { return connect_called; }, 300ms);
             waited_under_the_handler = !connect_called;
             client.disconnect(); // and the caller changes its mind before the handler returns
         },
@@ -592,9 +603,8 @@ TEST_F(LifecycleInReplyHandler, ADisconnectMadeWhileTheNewLinkWaitsSupersedesIt)
     ASSERT_TRUE(first->expect(1));
     first->send(bulk("va"));
 
-    auto second = server.accept();
-    ASSERT_TRUE(second) << "the connect() made in the handler opened no connection";
     ASSERT_TRUE(run_until([&] { return connect_called; })) << "the superseded connect() never completed";
+    ASSERT_TRUE(second) << "the connect() made in the handler opened no connection";
     EXPECT_TRUE(waited_under_the_handler);
     EXPECT_FALSE(connected_again) << "a connect() superseded while its link waited reported success";
     EXPECT_EQ(client.state(), qb::io::connection_state::down);

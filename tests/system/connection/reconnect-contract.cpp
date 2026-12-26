@@ -88,11 +88,12 @@ template <typename C>
 concept arms_as_in_330 = requires { static_cast<void (C::*)(qb::redis::RetryPolicy) noexcept>(&C::enable_auto_reconnect); };
 
 /// Pump the loop -- watchers and ready coroutines -- until `pred()` holds or `timeout` elapses.
+/// At least twenty passes are made, however long one of them is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
     return pred();
 }
@@ -155,7 +156,7 @@ struct Peer {
 
     /// Pump the client's loop until `n` commands arrived (or the deadline); returns those read.
     std::vector<Command>
-    expect(std::size_t n, std::chrono::milliseconds timeout = 3000ms) {
+    expect(std::size_t n, std::chrono::milliseconds timeout = 30000ms) {
         std::vector<Command> got;
         run_until(
             [&] {
@@ -190,7 +191,7 @@ struct FakeRedis {
     }
     /// The next connection the client opens, pumping the loop while it comes (nullptr past the deadline).
     std::unique_ptr<Peer>
-    accept(std::chrono::milliseconds timeout = 3000ms) {
+    accept(std::chrono::milliseconds timeout = 30000ms) {
         auto peer     = std::make_unique<Peer>();
         bool accepted = false; // run_until re-evaluates its predicate: accept once, then remember it
         if (!run_until([&] { return accepted || (accepted = listener.accept(peer->sock) == qb::io::SocketStatus::Done); }, timeout))
@@ -207,16 +208,10 @@ struct FakeRedis {
     }
 };
 
-/// An endpoint nothing listens on: a port bound, then released (its listener destroyed).
+/// An endpoint nothing listens on: port 1, below every ephemeral range -- no other program of the machine is given it.
 qb::io::uri
 dead_uri() {
-    std::uint16_t port = 0;
-    {
-        qb::io::tcp::listener probe;
-        EXPECT_EQ(probe.listen_v4(0, "127.0.0.1"), qb::io::SocketStatus::Done);
-        port = probe.local_endpoint().port();
-    }
-    return qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)};
+    return qb::io::uri{"tcp://127.0.0.1:1"};
 }
 
 std::string
@@ -406,7 +401,7 @@ protected:
 
     /// connect() through the callback form; returns where the verdict lands.
     static std::shared_ptr<std::optional<bool>>
-    start_connect(Client &client, qb::duration timeout = 3s) {
+    start_connect(Client &client, qb::duration timeout = 30s) {
         auto verdict = std::make_shared<std::optional<bool>>();
         client.connect([verdict](bool ok) { *verdict = ok; }, client.uri(), timeout);
         return verdict;
@@ -639,14 +634,13 @@ TEST_F(ReconnectContract, AHandshakePastItsDeadlineFailsTheConnect) {
     FakeRedis server;
     Client    client{server.uri()};
     client.with_auth("s3cret");
-    auto    verdict = start_connect(client, 200ms);
+    auto    verdict = start_connect(client, 2s); // the AUTH must leave within it
     Outcome held;
     client.command<std::string>(held.sink(), "PING"); // connecting: held
     auto peer = server.accept();
     ASSERT_TRUE(peer);
     ASSERT_EQ(peer->expect(1).size(), 1u); // AUTH, never answered
-    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }, 3000ms))
-        << "a handshake that never answers must not hang connect()";
+    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; })) << "a handshake that never answers must not hang connect()";
     EXPECT_FALSE(**verdict);
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
@@ -924,7 +918,7 @@ TEST_F(ReconnectContract, HeldWorkFailsWhenTheRunIsSpent) {
 
     Outcome held;
     client.command<std::string>(held.sink(), "PING");
-    ASSERT_TRUE(run_until([&] { return held.calls == 1; }, 5000ms));
+    ASSERT_TRUE(run_until([&] { return held.calls == 1; }));
     EXPECT_EQ(held.error, "reconnection attempts exhausted -- the last attempt: connection / TLS handshake failed");
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::retries_exhausted);
@@ -975,7 +969,7 @@ TEST_F(ReconnectContract, AFailedConnectSaysHowItsAttemptEndedWhenNothingAnswers
     auto    verdict = start_connect(client, 300ms);
     Outcome held;
     client.command<std::string>(held.sink(), "PING"); // connecting: held
-    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }, 5000ms));
+    ASSERT_TRUE(run_until([&] { return verdict->has_value() && held.calls == 1; }));
     EXPECT_FALSE(**verdict);
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
     const std::string failed = "connect failed -- the attempt: connection / TLS handshake failed";

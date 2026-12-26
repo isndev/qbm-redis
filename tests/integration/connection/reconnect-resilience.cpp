@@ -21,32 +21,19 @@
  *        RESP2 and RESP3.
  *
  * Integration tier — needs a live redis (env `REDIS_URI`, default tcp://localhost:6379).
- * Tagged `slow` (the command-timeout case holds the single-threaded server busy for a fraction of
- * a second via a Lua EVAL busy-loop — see `server_busy_loop_script` below). The lifetime/UAF case
+ * Tagged `slow` (its waits run into the seconds). The lifetime/UAF case
  * (`DestroyDuringInflightReconnectNoUAF`) was promoted to the system tier
  * (system/connection/reconnect-lifetime-uaf.cpp) since it only needs a loopback listener, not a
  * live daemon.
  *
  * Determinism vs the legacy test-reconnect.cpp:
  *   - `EXHAUSTS_ATTEMPTS` now asserts the observer fired EXACTLY twice (== 2), not >= 1.
- *   - The server stall is a bounded CPU busy-loop inside a single Lua `EVAL`, NOT `DEBUG SLEEP`:
- *     DEBUG is gated behind the immutable `enable-debug-command` config (off by default, cannot be
- *     toggled at runtime), so `DEBUG SLEEP` returns an immediate "DEBUG command not allowed" error
- *     on a stock server — no stall, no race to win. The EVAL loop fully occupies the
- *     single-threaded server for a finite window whose LENGTH IS MEASURED, not assumed: the
- *     iteration count is calibrated against the server under test (`calibrated_stall`) so the
- *     stall lands near `kStallTarget` on any host instead of scaling with CPU speed. EVAL is
- *     not in the client's blocking-command exemption set, so the client-side command deadline
- *     genuinely applies. See the block comment above `kStallTarget` for why the bound cannot come
- *     from inside the script.
- *   - The fixed `run_until([]{return false;}, 1200ms)` post-test recovery sleeps were removed: the
- *     EVAL loop is finite so the server frees itself when it returns, and the shared fixture's
- *     bounded connect-retry already tolerates a transiently-busy server for the next test.
+ *   - The command the deadline ends is one the server never answers -- `CLIENT REPLY OFF` --, not one it answers late: a
+ *     stall, however long, races the client's deadline whenever the test process itself is held up.
  *   - The in-flight disconnect case holds its reply instead of delaying it: a BLPOP on a key nobody
  *     pushes, seen blocked by the server before the disconnect (Huly QB-1272).
  */
 
-#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -66,124 +53,14 @@ using namespace qb::redis::test;
 namespace {
 
 // Pump the loop until `pred()` holds or `timeout` elapses; returns whether it held.
+// At least twenty passes are made, however long one of them is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 5000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred()) {
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
-        if (std::chrono::steady_clock::now() >= deadline)
-            return false;
-    }
-    return true;
-}
-
-// A server-side stall that does NOT require DEBUG.
-//
-// `DEBUG SLEEP` is the obvious deterministic stall, but it is gated behind the immutable
-// `enable-debug-command` config (off by default, cannot be toggled at runtime), so it
-// returns an immediate "DEBUG command not allowed" error on a stock server — no stall, no
-// timeout. Instead we run a bounded CPU busy-loop inside a Lua EVAL: the single-threaded
-// server is fully occupied for the duration of the loop and cannot reply (or accept the
-// reconnect) until it finishes. EVAL is NOT in the client's blocking-command exemption set
-// (only B*/WAIT*/XREAD* are), so the client-side command deadline genuinely applies.
-//
-// The stall has to sit inside a window: long enough to blow past the client deadline below (50ms),
-// short enough to stay well under the server's `busy-reply-threshold` (5000ms by default), past
-// which the server answers `-BUSY` to every other
-// client — including the NEXT test's fixture, whose FLUSHALL keeps failing: that test FAILS with the server's
-// `-BUSY` (a daemon that answers is never "unreachable"). A stall that overruns fails the next test, not this one.
-//
-// A fixed iteration count cannot hold that window, because it is a WORK budget and its wall time
-// scales with the host. Measured, same box (macOS, Redis 8.10.0), same 2e8 count:
-//
-//     idle                 601 ms      (matches the sizing note this replaced)
-//     20 CPU spinners   52 820 ms      10.5x OVER the 5000 ms threshold
-//
-// and calibrated, under that same load: a 1977 ms probe chose 4.0e6 iterations and stalled
-// 1188 ms — still under the threshold. Halving the fixed count to survive the loaded case would
-// put it under the client deadline on the idle one, which is why a constant cannot work.
-//
-// The bias is deliberate: a stall that comes out too SHORT fails test 8 loudly (the command
-// succeeds instead of timing out, and the test prints how long it lasted and what sized it), while
-// one that comes out too long is the silent mode above.
-//
-// Bounding it from INSIDE the script does not work either, and this is the part worth writing
-// down: Redis freezes a script's view of the clock. `redis.call('TIME')` returns the value cached
-// when the script started and only advances once the busy-script watchdog fires at
-// `busy-reply-threshold` — so a loop written to stop after 300ms of TIME measured 5033ms here, i.e.
-// exactly the overrun it was meant to prevent. The check cannot come from inside the script.
-//
-// So it comes from outside: time a small probe EVAL against THIS server once per process, and size
-// the real stall from the measured rate. That makes the stall a DURATION on every host.
-//
-// The probe is timed on the TEST's clock, so a host that deschedules this process can only make it
-// read SLOWER than the server ran, never faster -- and a slow read sizes the stall short. One such
-// read, on a host loaded by parallel builds, sized the stall under the 50ms settle test 7 then used,
-// and the reply came first (Huly QB-1272). So the fastest of `kProbes` runs sizes it, and the stall
-// never runs fewer than `kFloorIterations`: the band's floor was an eighth of a probe, ~9ms here.
-// The floor is work, not time: on a host that runs it in under 50ms, a test process starved through
-// all five probes still sizes a stall under the deadline -- test 8 then fails, loudly, with both
-// numbers.
-constexpr auto      kStallTarget     = 400ms;      ///< 8x the 50ms deadline, 12x under the 5s threshold
-constexpr long long kProbeIterations = 5000000LL;  ///< 5e6 — ~17ms here, so five of them hold the server ~85ms
-constexpr int       kProbes          = 5;          ///< the fastest of five sizes the stall
-constexpr long long kFloorIterations = 20000000LL; ///< 2e7 — ~70ms here: the fewest a stall ever runs
-
-inline std::string
-busy_loop_script(long long const iterations) {
-    return "local x=0 for i=1," + std::to_string(iterations) + " do x=x+1 end return x";
-}
-
-/// The stall: iterations that take ~`kStallTarget` on the server under test, and the fastest probe
-/// that sized them (zero when the calibration fell back: no probe ran, or one failed). Measured
-/// once, on first use.
-struct stall_calibration {
-    long long                 iterations;
-    std::chrono::microseconds fastest_probe;
-};
-
-[[nodiscard]] inline stall_calibration const &
-calibrated_stall() {
-    static const stall_calibration value = []() -> stall_calibration {
-        // Fallback if the probe cannot run: the smallest count that still beats the deadline on a
-        // fast host. Erring short only weakens the stall; erring long is what wedges the server.
-        constexpr long long kFallback = kFloorIterations;
-
-        // A bare connect, NOT `redis_try_connect` — that helper issues a FLUSHALL, and this runs
-        // in the middle of a test rather than in SetUp.
-        qb::redis::tcp::client probe{qb::io::uri{redis_test_uri()}};
-        if (!qb::io::async::run_sync(probe.connect()))
-            return {kFallback, {}}; // daemon down — every test here is about to GTEST_SKIP anyway
-
-        auto fastest = std::chrono::microseconds::max();
-        for (int i = 0; i < kProbes; ++i) {
-            const auto start   = std::chrono::steady_clock::now();
-            const auto reply   = qb::io::async::run_sync(probe.command<long long>("EVAL", busy_loop_script(kProbeIterations), "0"));
-            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
-            if (!reply.ok() || elapsed.count() <= 0) {
-                probe.disconnect();
-                return {kFallback, {}};
-            }
-            fastest = std::min(fastest, elapsed);
-        }
-        probe.disconnect();
-
-        const auto target = std::chrono::duration_cast<std::chrono::microseconds>(kStallTarget);
-        const auto scaled = static_cast<long long>(static_cast<double>(kProbeIterations) * static_cast<double>(target.count())
-                                                   / static_cast<double>(fastest.count()));
-        // `steady_clock` does not jump and a probe never reads faster than the server ran, so `scaled`
-        // stays at or under the target at the probe's rate; the ceiling (5e8, ~1.7s here) bounds only
-        // a host far faster than this one. What can still overrun is a server that slows down after
-        // the probes. The floor is `kFloorIterations`.
-        return {std::clamp(scaled, kFloorIterations, kProbeIterations * 100), fastest};
-    }();
-    return value;
-}
-
-inline std::string
-server_busy_loop_script() {
-    return busy_loop_script(calibrated_stall().iterations);
+    return pred();
 }
 
 /// CLIENT KILL from another connection: a loss the client did not ask for -- the peer's, which an armed
@@ -252,7 +129,7 @@ TEST_P(ReconnectProtocolModesTest, AUTO_RECONNECT_AFTER_THE_SERVER_KILLS_THE_CON
     ASSERT_TRUE(id.ok()) << id.error();
     ASSERT_TRUE(qb::io::async::run_sync(kill_from_outside(id.result())));
 
-    ASSERT_TRUE(run_until([&] { return connected == 2; }, 5000ms)) << "the armed run did not bring the connection back";
+    ASSERT_TRUE(run_until([&] { return connected == 2; })) << "the armed run did not bring the connection back";
     EXPECT_TRUE(client.is_connected());
     EXPECT_EQ(reported_proto(client), proto) << "the handshake must replay the protocol on the new connection";
     auto ping = qb::io::async::run_sync(client.ping());
@@ -283,10 +160,10 @@ TEST_P(ReconnectProtocolModesTest, AUTO_RECONNECT_EXHAUSTS_ATTEMPTS) {
     // connection the way a run recovers from.
     const auto id = qb::io::async::run_sync(client.client_id());
     ASSERT_TRUE(id.ok()) << id.error();
-    client.set_uri(qb::io::uri{"tcp://localhost:19999"});
+    client.set_uri(qb::io::uri{"tcp://127.0.0.1:1"}); // below every ephemeral range: nothing of the machine listens there
     ASSERT_TRUE(qb::io::async::run_sync(kill_from_outside(id.result())));
 
-    ASSERT_TRUE(run_until([&] { return down.has_value(); }, 10000ms)) << "the run never ended";
+    ASSERT_TRUE(run_until([&] { return down.has_value(); })) << "the run never ended";
     EXPECT_EQ(*down, qb::io::down_reason::retries_exhausted);
     EXPECT_EQ(client.state(), qb::io::connection_state::down);
     EXPECT_FALSE(client.is_connected());
@@ -308,7 +185,7 @@ TEST_P(ReconnectProtocolModesTest, AUTO_RECONNECT_CAN_BE_DISABLED) {
     ASSERT_TRUE(id.ok()) << id.error();
     ASSERT_TRUE(qb::io::async::run_sync(kill_from_outside(id.result())));
 
-    ASSERT_TRUE(run_until([&] { return client.state() == qb::io::connection_state::down; }, 3000ms));
+    ASSERT_TRUE(run_until([&] { return client.state() == qb::io::connection_state::down; }));
     EXPECT_EQ(client.down_reason(), qb::io::down_reason::peer);
     EXPECT_FALSE(client.is_reconnecting());
 }
@@ -404,7 +281,7 @@ TEST_P(ReconnectProtocolModesTest, RECONNECT_THEN_PING) {
     ASSERT_TRUE(id.ok()) << id.error();
     const auto before = redis.stats();
     ASSERT_TRUE(qb::io::async::run_sync(kill_from_outside(id.result())));
-    ASSERT_TRUE(run_until([&] { return seen->ping_ok.has_value(); }, 5000ms))
+    ASSERT_TRUE(run_until([&] { return seen->ping_ok.has_value(); }))
         << "the PING submitted at the loss was never answered (losses seen: " << seen->lost << ")";
 
     EXPECT_EQ(seen->lost, 1) << "the client sees the kill, once";
@@ -462,10 +339,9 @@ TEST_P(ReconnectProtocolModesTest, DISCONNECT_WITH_SLOW_COMMAND_IN_FLIGHT) {
     // stood for that and could not prove it.
     qb::redis::tcp::client observer{qb::io::uri{redis_test_uri()}};
     ASSERT_TRUE(qb::io::async::run_sync(observer.connect()));
-    observer.set_command_timeout(500ms); // a sibling's stall on the shared server cannot hold one poll past the window
     bool        held = false;
     std::string last;
-    const auto  until = std::chrono::steady_clock::now() + 3s;
+    const auto  until = std::chrono::steady_clock::now() + 20s; // the BLPOP is held 30 s
     while (!held && !seen->done && std::chrono::steady_clock::now() < until) {
         const auto line = qb::io::async::run_sync(observer.command<std::string>("CLIENT", "LIST", "ID", std::to_string(id.result())));
         last            = line.ok() ? line.result() : line.error();
@@ -477,7 +353,7 @@ TEST_P(ReconnectProtocolModesTest, DISCONNECT_WITH_SLOW_COMMAND_IN_FLIGHT) {
 
     client.disconnect();
     // The disconnect fails the pending command at once: no reply can come.
-    ASSERT_TRUE(run_until([&] { return seen->done; }, 3000ms));
+    ASSERT_TRUE(run_until([&] { return seen->done; }));
     EXPECT_FALSE(seen->ok) << "in-flight command should fail with 'disconnected', not stick";
     EXPECT_EQ(seen->error, "disconnected");
 }
@@ -485,8 +361,8 @@ TEST_P(ReconnectProtocolModesTest, DISCONNECT_WITH_SLOW_COMMAND_IN_FLIGHT) {
 // ============================================================================
 // 8. Command timeout: a non-blocking command with no reply within the deadline drops
 //    the connection and fails the pending command with "timed out"; auto-reconnect then
-//    restores the connection. A Lua EVAL CPU busy-loop (NOT DEBUG SLEEP — disabled by
-//    default) provides the deterministic no-reply window.
+//    restores the connection. The command is `CLIENT REPLY OFF`: a stock server obeys it and
+//    says nothing, to it or to anything after it, so no reply can come before the deadline.
 // ============================================================================
 TEST_P(ReconnectProtocolModesTest, COMMAND_TIMEOUT_DROPS_CONNECTION) {
     qb::redis::tcp::client client{qb::io::uri{redis_test_uri()}};
@@ -502,48 +378,25 @@ TEST_P(ReconnectProtocolModesTest, COMMAND_TIMEOUT_DROPS_CONNECTION) {
     });
     ASSERT_TRUE(run_until([&] { return ready; }));
 
-    client.set_command_timeout(50ms); // far shorter than the server stall below
+    client.set_command_timeout(50ms);
     client.enable_auto_reconnect(
         qb::redis::RetryPolicy{}.with_initial_delay(50ms).with_max_delay(200ms).with_connect_timeout(2s).with_jitter(false));
 
-    // Built HERE, not inside the coroutine: the first call calibrates, and calibration drives the
-    // loop through `run_sync`, which `ensure_not_inside_ready_drain()` forbids from inside a
-    // coroutine already running under `run_ready()`. It runs on its own short-lived client, so the
-    // 50ms deadline set above does not apply to the probes.
-    const std::string stall       = server_busy_loop_script();
-    const auto       &calibration = calibrated_stall();
-
-    bool                                  done = false;
-    bool                                  ok   = true;
-    std::string                           err;
-    std::chrono::steady_clock::time_point sent{}, answered{};
-    qb::io::async::coro_scheduler().spawn([&, stall]() -> qb::io::async::task<void> {
-        // A long EVAL busy-loop is not a blocking command, so the 50ms client deadline
-        // applies: the server is busy and no reply arrives in time → the connection is
-        // dropped and the command times out.
-        sent     = std::chrono::steady_clock::now();
-        auto r   = co_await client.command<long long>("EVAL", stall, "0");
-        answered = std::chrono::steady_clock::now();
-        ok       = r.ok();
-        err      = r.error();
-        done     = true;
+    bool        done = false;
+    bool        ok   = true;
+    std::string err;
+    qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
+        // Not a blocking command: the client's deadline applies, the connection is dropped and the command times out.
+        auto r = co_await client.command<std::string>("CLIENT", "REPLY", "OFF");
+        ok     = r.ok();
+        err    = r.error();
+        done   = true;
     });
-    ASSERT_TRUE(run_until([&] { return done; }, 3000ms));
+    ASSERT_TRUE(run_until([&] { return done; }));
+    EXPECT_FALSE(ok) << "the server answers nothing to CLIENT REPLY OFF";
+    EXPECT_NE(err.find("timed out"), std::string::npos) << "got: " << err;
 
-    // Read after the fact, on the test's clock: a stall shorter than the deadline lets the command
-    // succeed, and the failure says how long it lasted and what sized it (Huly QB-1272).
-    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(answered - sent);
-    if (ok && took < 50ms) {
-        ADD_FAILURE() << "the EVAL was answered in " << took.count() << "ms, inside the 50ms deadline: the stall of " << calibration.iterations
-                      << " iterations, sized from a fastest probe of " << calibration.fastest_probe.count() << "us, was shorter";
-    } else if (ok) {
-        ADD_FAILURE() << "the EVAL was answered after " << took.count()
-                      << "ms, past the 50ms deadline, which never tripped: the client's command deadline, or this process "
-                         "descheduled past it";
-    }
-    EXPECT_NE(err.find("timed out"), std::string::npos) << "got: " << err << " after " << took.count() << "ms";
-
-    EXPECT_TRUE(run_until([&] { return client.is_connected(); }, 5000ms)) << "client should auto-reconnect after a command timeout";
+    EXPECT_TRUE(run_until([&] { return client.is_connected(); })) << "client should auto-reconnect after a command timeout";
 }
 
 // ============================================================================
@@ -564,19 +417,18 @@ TEST_P(ReconnectProtocolModesTest, COMMAND_TIMEOUT_EXEMPTS_BLOCKING) {
     });
     ASSERT_TRUE(run_until([&] { return ready; }));
 
-    client.set_command_timeout(300ms); // shorter than the 1s BLPOP below
-
     bool done = false, ok = false, has_value = true, still_connected = false;
     qb::io::async::coro_scheduler().spawn([&]() -> qb::io::async::task<void> {
         auto                  key  = std::string("qbm_to_blpop_") + (GetParam() == ProtocolMode::RESP3 ? "r3" : "r2");
         [[maybe_unused]] auto _del = co_await client.del(std::vector<std::string>{key});
-        auto                  r    = co_await client.blpop(std::vector<std::string>{key}, 1);
-        ok                         = r.ok();
-        has_value                  = r.result().has_value();
-        still_connected            = client.is_connected();
-        done                       = true;
+        client.set_command_timeout(300ms); // shorter than the 1s BLPOP it exempts, and set for that command alone
+        auto r          = co_await client.blpop(std::vector<std::string>{key}, 1);
+        ok              = r.ok();
+        has_value       = r.result().has_value();
+        still_connected = client.is_connected();
+        done            = true;
     });
-    ASSERT_TRUE(run_until([&] { return done; }, 4000ms));
+    ASSERT_TRUE(run_until([&] { return done; }));
 
     EXPECT_TRUE(ok) << "blocking command must not be timed out by the client";
     EXPECT_FALSE(has_value); // BLPOP returned nil (server-side timeout)

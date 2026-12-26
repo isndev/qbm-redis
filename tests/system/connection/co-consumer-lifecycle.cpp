@@ -70,11 +70,12 @@ using namespace std::chrono_literals;
 namespace co_consumer_lifecycle_test {
 
 // Pump the loop -- watchers and ready coroutines -- until `pred()` holds or `timeout` elapses.
+// At least twenty passes are made, however long one of them is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 2000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
     return pred();
 }
@@ -155,7 +156,7 @@ drain_to_a_gap(qb::redis::tcp::co_consumer *consumer, Drain *out) {
 
 /// Read whole RESP commands off the server end, pumping the client's loop until `n` arrived.
 std::vector<std::vector<std::string>>
-read_commands(qb::io::tcp::socket &peer, std::size_t n, std::chrono::milliseconds timeout = 2000ms) {
+read_commands(qb::io::tcp::socket &peer, std::size_t n, std::chrono::milliseconds timeout = 30000ms) {
     std::string                           buffer;
     std::vector<std::vector<std::string>> out;
     std::array<char, 1024>                buf{};
@@ -272,7 +273,7 @@ TEST_F(CoConsumerLifecycle, WhatWasReceivedIsReadThenNulloptWhileDisconnected) {
 
     push(peer, "a");
     push(peer, "b");
-    settle(100ms); // both frames parsed and queued; nobody reads yet
+    ASSERT_TRUE(run_until([&] { return consumer.stats().messages_received == 2; })); // both queued; nobody reads yet
     consumer.disconnect();
 
     Drain d;
@@ -293,7 +294,7 @@ TEST_F(CoConsumerLifecycle, AfterAReconnectReceiveServesTheNewConnection) {
     auto first = server.accept_one();
 
     push(first, "before"); // received, never read before the disconnect
-    settle(100ms);
+    ASSERT_TRUE(run_until([&] { return consumer.stats().messages_received == 1; }));
     consumer.disconnect();
 
     ASSERT_TRUE(qb::io::async::run_sync(consumer.connect())) << "the same consumer reconnects";
@@ -379,7 +380,7 @@ TEST_F(CoConsumerLifecycle, AFullQueueLeavesOneMarkerCarryingTheCount) {
 
     for (int i = 0; i < 7; ++i)
         push(peer, "m" + std::to_string(i)); // capacity 4: m4, m5, m6 do not fit
-    settle(100ms);
+    ASSERT_TRUE(run_until([&] { return consumer.stats().messages_received == 7; }));
     EXPECT_EQ(dropped, 3) << "on_message_dropped still fires for each loss (R7)";
 
     Drain d;

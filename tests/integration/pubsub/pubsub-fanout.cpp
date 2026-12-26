@@ -52,7 +52,6 @@
 #include <qbm/redis/redis.h>
 
 using namespace qb::io;
-using qb::redis::test::pubsub_drain_for;
 using qb::redis::test::pubsub_wait_count;
 using qb::redis::test::pubsub_wait_until;
 
@@ -232,14 +231,19 @@ TEST_P(PubSubFanoutTest, PublishDeliversToAllSubscribersAndCountsThem) {
 //
 // Added per spec: after a clean UNSUBSCRIBE, a later PUBLISH to the same channel
 // must (a) report zero receivers and (b) never invoke the consumer's callback.
-// Deterministic because we drain the loop for a settle window and assert the
-// counter stayed put — a stray late delivery WOULD be observed and fail this.
+// Deterministic: the server writes to one connection in order, so a second channel,
+// subscribed and published on last, says that a stray delivery would have come first.
 
 TEST_P(PubSubFanoutTest, PublishAfterUnsubscribeDoesNotFireCallback) {
-    std::atomic<size_t> message_count{0};
-    const auto          ch = protocol_key("unsub");
+    std::atomic<size_t>      message_count{0};
+    std::vector<std::string> heard; // the channels, in the order of the callbacks
+    const auto               ch    = protocol_key("unsub");
+    const auto               fence = protocol_key("unsub_fence");
 
-    qb::redis::tcp::cb_consumer consumer{REDIS_URI_PROTOCOL, [&](auto &&) { ++message_count; }};
+    qb::redis::tcp::cb_consumer consumer{REDIS_URI_PROTOCOL, [&](auto &&msg) {
+                                             heard.emplace_back(msg.channel);
+                                             ++message_count;
+                                         }};
     ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
 
     bool done = false;
@@ -286,8 +290,18 @@ TEST_P(PubSubFanoutTest, PublishAfterUnsubscribeDoesNotFireCallback) {
     qb::io::async::coro_scheduler().spawn(pub2());
     run_coro_test_until(done);
 
-    pubsub_drain_for(); // keep the loop live so a stray delivery would be caught
-    EXPECT_EQ(message_count, 1u) << "callback fired after unsubscribe";
+    done      = false;
+    auto last = [&]() -> qb::io::async::task<void> {
+        EXPECT_TRUE((co_await consumer.subscribe(fence)).ok());
+        auto r = co_await publisher.publish(fence, kTestMessage);
+        EXPECT_TRUE(r.ok());
+        EXPECT_EQ(r.result(), 1);
+        done = true;
+    };
+    qb::io::async::coro_scheduler().spawn(last());
+    run_coro_test_until(done);
+    ASSERT_TRUE(pubsub_wait_until([&] { return !heard.empty() && heard.back() == fence; })) << "the last message never came";
+    EXPECT_EQ(heard, (std::vector<std::string>{ch, fence})) << "callback fired after unsubscribe";
 }
 
 // =============== PUBSUB INTROSPECTION: CHANNELS / NUMSUB ===============

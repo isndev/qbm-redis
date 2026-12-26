@@ -243,7 +243,7 @@ TEST_P(PubSubPipelineTest, ResetThenUnsubscribeAllKeepsConfirmationOwnership) {
             c.subscribe(on_sub, std::vector<std::string>{next});
         }
 
-        run_coro_test_until(complete, std::chrono::seconds(2));
+        run_coro_test_until(complete);
         EXPECT_EQ(unsub_calls, 1);
         EXPECT_EQ(sub_calls, 1);
         EXPECT_TRUE(unsub_ok);

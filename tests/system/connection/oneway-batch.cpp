@@ -60,11 +60,13 @@ namespace oneway_batch_test {
 using Client  = qb::redis::tcp::client;
 using Command = std::vector<std::string>;
 
+/// Pump the loop until `pred()` holds or `timeout` elapses; at least twenty passes are made, however long one of them
+/// is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
     return pred();
 }
@@ -104,7 +106,7 @@ struct Peer {
 
     /// Pump the loop until `n` commands arrived (or the deadline); returns those read.
     std::vector<Command>
-    expect(std::size_t n, std::chrono::milliseconds timeout = 3000ms) {
+    expect(std::size_t n, std::chrono::milliseconds timeout = 30000ms) {
         std::vector<Command> got;
         run_until(
             [&] {
@@ -139,7 +141,7 @@ struct FakeServer {
         return qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)};
     }
     std::unique_ptr<Peer>
-    accept(std::chrono::milliseconds timeout = 3000ms) {
+    accept(std::chrono::milliseconds timeout = 30000ms) {
         auto peer     = std::make_unique<Peer>();
         bool accepted = false;
         if (!run_until([&] { return accepted || (accepted = listener.accept(peer->sock) == qb::io::SocketStatus::Done); }, timeout))
@@ -226,7 +228,7 @@ protected:
     static std::unique_ptr<Peer>
     connect(Client &client, FakeServer &server) {
         auto done = std::make_shared<bool>(false);
-        client.connect([done](bool) { *done = true; }, client.uri());
+        client.connect([done](bool) { *done = true; }, client.uri(), 30s);
         auto peer = server.accept();
         EXPECT_TRUE(peer);
         EXPECT_TRUE(run_until([&] { return *done; }));
@@ -463,7 +465,7 @@ TEST_F(OnewayBatch, HeldWhileConnectingAndSentOnceTheClientIsReady) {
     Client     client{server.uri()};
     Outcomes   out;
     auto       done = std::make_shared<bool>(false);
-    client.connect([done](bool) { *done = true; }, client.uri());
+    client.connect([done](bool) { *done = true; }, client.uri(), 30s);
 
     client.send_oneway(out.oneway_sink("held"), batch_of({{"k", "v"}})); // connecting: held
     EXPECT_EQ(client.stats().held, 1u);
@@ -628,7 +630,7 @@ TEST_F(OnewayBatch, AHandshakeLinkLostWhileAMultiIsHeldKeepsTheGateClosed) {
     client.with_auth("s3cret");
     client.enable_auto_reconnect(qb::redis::RetryPolicy{}.with_initial_delay(20ms).with_max_delay(50ms).with_jitter(false));
     auto done = std::make_shared<bool>(false);
-    client.connect([done](bool) { *done = true; }, client.uri());
+    client.connect([done](bool) { *done = true; }, client.uri(), 30s);
     auto first = server.accept();
     ASSERT_TRUE(first);
     EXPECT_EQ(first->expect(1), (std::vector<Command>{{"AUTH", "s3cret"}}));

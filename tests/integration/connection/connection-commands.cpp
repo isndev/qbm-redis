@@ -294,7 +294,7 @@ TEST_P(ConnectionProtocolModesTest, RETRY_IMMEDIATE_SUCCESS) {
 // 1.5 s to spare for a loaded host: an attempt not bounded by its timeout reads 6 s on Windows. The watchdog (10 s)
 // only ends a ladder that never does.
 TEST_P(ConnectionProtocolModesTest, RETRY_EXHAUSTED) {
-    qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:19379"}};
+    qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:1"}};
     bool                   completed = false;
     bool                   connected = true; // intentionally wrong; expect false
     auto                   test_task = [&]() -> qb::io::async::task<void> {
@@ -317,7 +317,7 @@ TEST_P(ConnectionProtocolModesTest, RETRY_EXHAUSTED) {
 // 3 attempts → exactly 2 on_retry calls (deterministic, jitter off). The ladder's bound as in RETRY_EXHAUSTED:
 // 3 attempts × ≤200 ms + 10 ms + 20 ms.
 TEST_P(ConnectionProtocolModesTest, RETRY_OBSERVER) {
-    qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:19380"}};
+    qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:1"}};
     bool                   completed   = false;
     int                    retry_count = 0;
     auto                   test_task   = [&]() -> qb::io::async::task<void> {
@@ -357,7 +357,7 @@ TEST_P(ConnectionProtocolModesTest, CUSTOM_TIMEOUT) {
     bool                   completed = false;
     bool                   connected = false;
     auto                   test_task = [&]() -> qb::io::async::task<void> {
-        connected = co_await client.connect(1s);
+        connected = co_await client.connect(30s);
         completed = true;
     };
     qb::io::async::coro_scheduler().spawn(test_task());

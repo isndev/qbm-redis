@@ -47,7 +47,7 @@ namespace qb::redis::test {
  *
  * @param predicate Condition checked between non-blocking loop bursts. Returns true
  *                  once the awaited delivery / state change has happened.
- * @param timeout   Watchdog deadline (default 5 s — generous for delivery, short
+ * @param timeout   Watchdog deadline (default 30 s — a bound only a hang reaches, short
  *                  enough that a wedged loop fails the test instead of CI-timing-out).
  * @return true if the predicate was satisfied before the watchdog fired.
  *
@@ -55,7 +55,7 @@ namespace qb::redis::test {
  * can still tear subscriptions down; check the return value if you need to branch.
  */
 [[nodiscard]] inline bool
-pubsub_wait_until(const std::function<bool()> &predicate, qb::duration timeout = std::chrono::seconds(5)) {
+pubsub_wait_until(const std::function<bool()> &predicate, qb::duration timeout = std::chrono::seconds(30)) {
     if (predicate())
         return true;
 
@@ -87,7 +87,7 @@ pubsub_wait_until(const std::function<bool()> &predicate, qb::duration timeout =
  * @return true if `counter >= expected` was reached before the watchdog fired.
  */
 [[nodiscard]] inline bool
-pubsub_wait_count(const std::atomic<size_t> &counter, size_t expected, qb::duration timeout = std::chrono::seconds(5)) {
+pubsub_wait_count(const std::atomic<size_t> &counter, size_t expected, qb::duration timeout = std::chrono::seconds(30)) {
     return pubsub_wait_until([&counter, expected]() { return counter.load() >= expected; }, timeout);
 }
 
@@ -101,14 +101,15 @@ pubsub_wait_count(const std::atomic<size_t> &counter, size_t expected, qb::durat
  * and caught) rather than parking the thread blind.
  *
  * @param settle Duration to keep pumping (default 200 ms — long enough that an
- *               in-flight delivery on a local daemon would have landed).
+ *               in-flight delivery on a local daemon would have landed). At least twenty
+ *               passes are made, however long one of them is held up.
  */
 inline void
 pubsub_drain_for(qb::duration settle = std::chrono::milliseconds(200)) {
     bool elapsed   = false;
     auto stopwatch = qb::io::async::scoped_callback([&elapsed]() noexcept { elapsed = true; }, settle);
     (void) stopwatch;
-    while (!elapsed)
+    for (int passes = 0; !elapsed || passes < 20; ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
 }
 

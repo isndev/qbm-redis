@@ -36,18 +36,21 @@ using namespace std::chrono_literals;
 
 namespace oneway_batch_integration_test {
 
+/// Pump the loop until `pred()` holds or `timeout` elapses; at least twenty passes are made, however long one of them
+/// is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 5000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
     return pred();
 }
 
-/// What the server sends one raw connection for `commands` within `wait`: the server's side, no client in between.
+/// What the server sends one raw connection for `commands`, read until `awaited` is in it, 30 s at most: the server's side,
+/// no client in between.
 std::string
-raw_exchange(std::string const &commands, std::chrono::milliseconds wait) {
+raw_exchange(std::string const &commands, std::string_view awaited) {
     const qb::io::uri   uri{qb::redis::test::redis_test_uri()};
     qb::io::tcp::socket sock;
     if (sock.connect_v4(std::string{uri.host()}, uri.u_port()) != 0)
@@ -57,7 +60,8 @@ raw_exchange(std::string const &commands, std::chrono::milliseconds wait) {
     sock.set_nonblocking(true);
     std::string got;
     char        buf[4096];
-    for (const auto until = std::chrono::steady_clock::now() + wait; std::chrono::steady_clock::now() < until;) {
+    for (const auto until = std::chrono::steady_clock::now() + 30s;
+         got.find(awaited) == std::string::npos && std::chrono::steady_clock::now() < until;) {
         const int n = sock.read(buf, sizeof(buf));
         if (n > 0)
             got.append(buf, static_cast<std::size_t>(n));
@@ -277,7 +281,7 @@ TEST_F(OnewayBatchResp3, AnInvalidationPushedWhileRepliesAreOffIsNotTakenForARep
     // The positive control, on a raw connection: this server does push the invalidation while replies are off.
     const auto raw = raw_exchange(resp({"HELLO", "3"}) + resp({"CLIENT", "TRACKING", "ON"}) + resp({"GET", key})
                                       + resp({"CLIENT", "REPLY", "OFF"}) + resp({"SET", key, "raw"}) + resp({"CLIENT", "REPLY", "ON"}),
-                                  300ms);
+                                  "invalidate");
     ASSERT_NE(raw.find("invalidate"), std::string::npos) << "no invalidation pushed under CLIENT REPLY OFF: the case below would prove "
                                                             "nothing; bytes: "
                                                          << raw;

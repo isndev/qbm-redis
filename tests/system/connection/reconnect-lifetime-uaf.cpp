@@ -70,16 +70,14 @@ namespace {
 // Pump the loop until `pred()` is true or `timeout` elapses; returns pred's
 // final value. Deterministic (no fixed sleep): bounded by a wall-clock deadline
 // only as a hang watchdog, not as a timing assumption.
+// At least twenty passes are made, however long one of them is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 2000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred()) {
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
-        if (std::chrono::steady_clock::now() >= deadline)
-            return false;
-    }
-    return true;
+    return pred();
 }
 
 // Open a loopback TCP listener on an ephemeral port (accepted from only to drop a connection).

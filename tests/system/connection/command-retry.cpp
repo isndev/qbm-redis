@@ -35,6 +35,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -53,11 +54,13 @@ namespace command_retry_test {
 using Client  = qb::redis::tcp::client;
 using Command = std::vector<std::string>;
 
+/// Pump the loop until `pred()` holds or `timeout` elapses; at least twenty passes are made, however long one of them
+/// is held up: what has arrived by then is read.
 template <typename Pred>
 bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
+run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
+    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
         qb::io::async::run(EVRUN_NOWAIT);
     return pred();
 }
@@ -102,7 +105,7 @@ struct Peer {
 
     /// Pump the loop until `n` commands arrived (or the deadline); returns those read.
     std::vector<Command>
-    expect(std::size_t n, std::chrono::milliseconds timeout = 3000ms) {
+    expect(std::size_t n, std::chrono::milliseconds timeout = 30000ms) {
         std::vector<Command> got;
         run_until(
             [&] {
@@ -137,7 +140,7 @@ struct FakeRedis {
         return qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)};
     }
     std::unique_ptr<Peer>
-    accept(std::chrono::milliseconds timeout = 3000ms) {
+    accept(std::chrono::milliseconds timeout = 30000ms) {
         auto peer     = std::make_unique<Peer>();
         bool accepted = false;
         if (!run_until([&] { return accepted || (accepted = listener.accept(peer->sock) == qb::io::SocketStatus::Done); }, timeout))
@@ -202,7 +205,7 @@ protected:
     static std::unique_ptr<Peer>
     connect(Client &client, FakeRedis &server) {
         auto done = std::make_shared<bool>(false);
-        client.connect([done](bool) { *done = true; }, client.uri());
+        client.connect([done](bool) { *done = true; }, client.uri(), 30s);
         auto peer = server.accept();
         EXPECT_TRUE(peer);
         EXPECT_TRUE(run_until([&] { return *done; }));
@@ -277,16 +280,23 @@ TEST_F(CommandRetry, WritesAreRetriedOnlyWhenIdempotentAndOptedIn) {
     auto      peer = connect(client, server);
     ASSERT_TRUE(peer);
 
-    // Each case: the server answers LOADING once; a retried command is then answered, a passed-through one is done.
+    // Each case: the server answers LOADING once; a retried command is then answered, a passed-through one is done. A
+    // command stays pending on the client from its submission to its last outcome, its backoff included: none is pending
+    // once it was passed through, and one that is retried reaches the peer before that.
     const auto once = [&](auto submit) -> std::size_t {
         submit();
         auto first = peer->expect(1);
         EXPECT_EQ(first.size(), 1u);
         peer->send("-LOADING Redis is loading the dataset in memory\r\n");
-        auto again = peer->expect(1, 100ms);
+        std::vector<Command> again;
+        EXPECT_TRUE(run_until([&] {
+            if (again.empty())
+                again = peer->expect(1, 0ms);
+            return !again.empty() || client.pending_reply_count() == 0;
+        }));
         if (!again.empty())
             peer->send("+OK\r\n");
-        settle(10ms);
+        EXPECT_TRUE(run_until([&] { return client.pending_reply_count() == 0; }));
         return again.size();
     };
     Outcomes o;
@@ -438,7 +448,7 @@ TEST_F(CommandRetry, ARetryWaitingForItsBackoffIsPendingOnTheClient) {
     peer->send("-LOADING Redis is loading the dataset in memory\r\n");
     ASSERT_TRUE(run_until([&] { return scheduled == 1; }));
     EXPECT_EQ(client.pending_reply_count(), 1u) << "waiting for its backoff, still the client's";
-    ASSERT_EQ(peer->expect(1, 2000ms).size(), 1u) << "the second attempt";
+    ASSERT_EQ(peer->expect(1).size(), 1u) << "the second attempt";
     peer->send(bulk("v"));
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 1; }));
     EXPECT_EQ(out.seen, (std::vector<std::string>{"ok:v"}));
@@ -481,8 +491,9 @@ TEST_F(CommandRetry, ARetryPendingAcrossAMultiIsNotIssuedInsideIt) {
     client.multi(out.status_sink());
     EXPECT_EQ(peer->expect(1), (std::vector<Command>{{"MULTI"}}));
     peer->send("+OK\r\n");
-    ASSERT_TRUE(run_until([&] { return out.seen.size() == 2; }, 1000ms));
-    EXPECT_EQ(out.seen, (std::vector<std::string>{"ok", "error:LOADING Redis is loading the dataset in memory"}))
+    ASSERT_TRUE(run_until([&] { return out.seen.size() == 2; }));
+    std::sort(out.seen.begin(), out.seen.end()); // the MULTI's reply and the end of the backoff come in either order
+    EXPECT_EQ(out.seen, (std::vector<std::string>{"error:LOADING Redis is loading the dataset in memory", "ok"}))
         << "the last failure is the outcome, once";
     EXPECT_TRUE(peer->expect(1, 250ms).empty()) << "nothing sent inside the transaction";
     EXPECT_EQ(client.pending_reply_count(), 0u);
@@ -508,9 +519,11 @@ TEST_F(CommandRetry, ARetryPendingAcrossAClosedMultiIsIssued) {
     ASSERT_TRUE(run_until([&] { return scheduled == 1; }));
     client.multi(out.status_sink());
     client.exec<std::string>([&out](qb::redis::Reply<std::vector<std::string>> &&r) { out.seen.push_back(r.ok() ? "exec" : "exec error"); });
-    EXPECT_EQ(peer->expect(2), (std::vector<Command>{{"MULTI"}, {"EXEC"}}));
+    auto sent = peer->expect(2); // the retry too, when its backoff is over by then
     peer->send("+OK\r\n*0\r\n");
-    EXPECT_EQ(peer->expect(1, 2000ms), (std::vector<Command>{{"GET", "k"}})) << "issued again: the transaction was closed";
+    for (auto &c : peer->expect(sent.size() < 3 ? 3 - sent.size() : 0))
+        sent.push_back(std::move(c));
+    EXPECT_EQ(sent, (std::vector<Command>{{"MULTI"}, {"EXEC"}, {"GET", "k"}})) << "issued again: the transaction was closed";
     peer->send(bulk("v"));
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 3; }));
     EXPECT_EQ(out.seen, (std::vector<std::string>{"ok", "exec", "ok:v"}));
@@ -555,7 +568,7 @@ TEST_F(CommandRetry, ABreakAskedWhileAwaitSpinsEndsTheLoopItWasAskedOf) {
             watchdog = true;
             qb::io::async::break_parent();
         },
-        2s);
+        30s);
     qb::io::async::callback(
         [&] { // a handler of the main loop
             client.get(out.get_sink(), "k");
