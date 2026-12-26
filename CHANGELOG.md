@@ -9,128 +9,111 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 ### Added
 
-- **A client, a consumer and a node pool kept in static storage are witnessed through process exit, and what they do
-  there is written down (Huly QB-1246).** `exit()` destroys the main thread's event loop, a thread-local, before the
-  objects with static storage, so a `static` client is destroyed after the loop it ran on, where a request for the
-  loop stops the process on qb-io's named line. Nothing in this module's destructors asks for it, and
-  `qbm-redis-test-system-client-static-exit` holds that: the plain client, the retrying view, the
-  redirect-following view, `node_pool`, `cb_consumer` and `co_consumer`, each with static storage, run to the end of
-  a child process. The client: never connected, a connect in flight, a handshake in flight, ready, a command in
-  flight with its callback pending or a coroutine parked on it, a command a cluster redirected in flight on another
-  node, disconnected, a reconnection run waiting for its next attempt, a command held by a run, the handshake of a
-  run in flight, a retry of the view waiting. The consumers: never connected, ready, a `SUBSCRIBE` in flight,
-  subscribed, a coroutine parked on `receive()`, disconnected, a reconnection run. The pool: empty, ready, a command
-  in flight on a node, issued again from its failure callback or through the retrying view. They are ended from
-  `main`, from a callback of the loop, from a reply's callback and from a coroutine. Each child must print its
-  judge's line and nothing else; the judge, an `atexit` handler registered before the client, asserts that the client
-  was destroyed after the loop, reads the end of the peer's stream (a clean EOF, never a reset) and asks
-  LeakSanitizer. The peer is a scripted server, so the binary needs no daemon;
-  `qbm-redis-test-integration-client-static-exit` is the same source with the relay in front of the live
-  redis-server. The contract is stated where it lives -- a client destroyed is not disconnected, what was in flight
-  or held is discarded and no callback runs; a pool destroyed disconnects its nodes first, and what was in flight on
-  one fails with "disconnected" -- in `readme/connection.md` and the `llm/` reference.
+- **What a client, a consumer and a node pool kept in static storage do at process exit is written down (Huly
+  QB-1246).** `exit()` destroys the main thread's event loop before the objects with static
+  storage, so a `static` client is destroyed after the loop it ran on. No destructor of the module asks for that loop,
+  whatever the state of the connection. This entry changes no code: it states the contract. A client or a consumer
+  destroyed is not disconnected. What was in flight or held is discarded with it, and none of its callbacks runs. Call
+  `disconnect()` first when they must hear. A `node_pool` destroyed disconnects its nodes first, and what was in flight
+  on one fails with `"disconnected"`. See `readme/connection.md`.
 
-- **A view that follows a cluster's redirections: `redis.following_redirects(nodes)` (Huly QB-129).** Against a Redis
-  Cluster every command for a key another node serves came back `MOVED <slot> <host>:<port>` -- or `ASK` during a
-  slot's migration -- and the caller had to read the error and re-issue the command itself, `ASKING` first for an ASK.
-  `qb::redis::node_pool<Client>` now holds the clients of the other nodes, created on first use, handed to a
-  `configure` callback (auth, RESP3, TLS, a handshake hook) and connected, and connected again when one went down; the
-  view `redis.following_redirects(pool, qb::redis::redirect_policy{...})` -- the whole command surface but the
-  transaction commands, coroutine and callback, like `retrying()` -- sends a command answered MOVED again to the node
-  it names, and one answered ASK there too, preceded by `ASKING` back to back on that node's connection (it holds for
-  one command). A redirection means the node did NOT run the command, so every command is followed, a non-idempotent
-  write and a blocking command included, at most `max_redirects` times (5): a command that missed its ASKING is
-  answered MOVED back to the source by the importing node, and the bound ends such a loop with the last MOVED as the
-  error. A command inside MULTI, an ordinary error, a failure without an answer, a `?` endpoint and a node the
-  resolver does not have reach the caller unchanged; an empty host is the answering node's. A resolver of one's own
-  may take the pool's place. The view keeps no slot map: the client is asked first every time, so a key served by
-  another node costs one MOVED round trip per command (a client that routes by slot is Huly QB-130). Every redirection
-  followed counts in `stats().redirects` (`qb_redis_redirects_total`). `qb::redis::error_type(error)` now produces
-  `ReplyErrorType`, and `qb::redis::parse_redirection(error)` reads the slot, the host and the port of a redirection
-  (an unbracketed IPv6 host, an empty one, `?`; a slot past 16383, a port 0 or a trailing word are no redirection);
-  it reads a bracketed IPv6 host inside its brackets and refuses a host made only of colons. A command the view sends
-  to another node is the seed's until it ends, however it ends: `await()` waits for it and `pending_reply_count()`
-  counts it, once, a redirection back to the seed itself included; a destroyed seed drops it, as it drops its own
-  queue; a destroyed pool disconnects its nodes first, and a command in flight on one fails `"disconnected"`, inside
-  the pool's destructor -- where a callback or a hook that asks the pool for a node is refused: `get()` returns
-  `nullptr` once the pool is being destroyed, and neither makes a node's client nor connects one again; a node
-  client of one's own resolver destroyed with a command on it ends the seed's hold with that command. A resolver that
-  throws hands the redirection to the caller; one that destroys the seed, asked about another node's answer, drops the
-  command with it. "Inside MULTI" is read from what was submitted: a command pipelined
-  behind a `multi()` not yet answered reaches the caller unfollowed, and so does a redirection to a client with a
-  `multi()` submitted. Held by `qbm-redis-test-system-cluster-redirects` (loopback nodes) and
-  `qbm-redis-test-unit-redirection`.
+- **A view that follows a cluster's redirections: `redis.following_redirects(nodes)` (Huly QB-129).** A command for a
+  key that another node of a Redis Cluster serves is answered `MOVED <slot> <host>:<port>`, or `ASK` while the slot
+  migrates. In 3.3.0 the caller reads that error and issues the command again itself. The view
+  `redis.following_redirects(pool, qb::redis::redirect_policy{...})` does it: a command answered `MOVED` is sent to the
+  node it names, and one answered `ASK` is sent there with `ASKING` before it. The view has every command but the
+  transaction commands, in the coroutine and the callback form, as `retrying()` has. A redirection says that the node
+  did not run the command, so every command is followed, a non-idempotent write and a blocking command included. See
+  `readme/error_handling.md`.
+
+- **`redirect_policy::max_redirects` bounds the redirections of one command, 5 by default (Huly QB-129).** Past it, the
+  last redirection is the command's error. The view keeps no slot map. The client is asked first every time, so a key
+  that another node serves costs one `MOVED` round trip per command. Every redirection followed counts in
+  `stats().redirects` (`qb_redis_redirects_total`).
+
+- **What the view does not follow reaches the caller unchanged (Huly QB-129).** This is an ordinary error, a failure
+  without an answer, a redirection whose host is `?`, a node the resolver does not have, a resolver that throws, and a
+  command inside `MULTI`. "Inside `MULTI`" is read from what was submitted: a command pipelined behind a `multi()` not
+  yet answered is not followed, nor is a redirection to a client with a `multi()` submitted. An empty host is the host
+  of the node that answered.
+
+- **`qb::redis::node_pool<Client>` holds the clients of the cluster's other nodes (Huly QB-129).** Construct it with
+  `node_pool<Client> nodes{configure, connect_timeout}`. `configure` receives each new client before its first
+  connection and sets what the node needs: credentials, RESP3, TLS, a handshake hook. `connect_timeout` is 3 s by
+  default. `get(host, port)` creates the client on first use, connects it, and connects it again when it is down.
+  `find(host, port)` creates nothing. Once the pool is being destroyed, `get()` returns `nullptr`. A resolver of the
+  program may take the pool's place: `std::function<Client *(std::string const &host, std::uint16_t port)>`. A pool
+  keeps the clients it created for its lifetime: use one pool for each client, on that client's thread.
+
+- **A command that the view sends to another node still belongs to its client (Huly QB-129).** `await()` waits for it,
+  and `pending_reply_count()` counts it once. When the client is destroyed, the command is dropped uncalled, as those of
+  its own queue are. When the pool is destroyed, its nodes are disconnected first and the command fails with
+  `"disconnected"`, inside the pool's destructor. A node's client destroyed with the command on it drops the command,
+  and the client stops waiting for it. Destroyed before the command is sent to it, it fails the command with
+  `"the redirection's node is gone"`.
+
+- **`qb::redis::error_type(error)` and `qb::redis::parse_redirection(error)` read a redirection (Huly QB-129).** Both
+  take `reply.error()`. The first returns `ReplyErrorType::MOVED`, `ASK`, or `ERR` for any other error. The second
+  returns a `std::optional<qb::redis::redirection>` with `kind`, `slot`, `host` and `port`. The host may be empty, `?`,
+  or an IPv6 address with or without brackets. The result is empty for an error that is no redirection, a slot past
+  16383, a port that is not one, a trailing word, and a host made only of colons.
+
 - **Commands sent without their replies: `qb::redis::oneway_batch` and `redis.send_oneway(std::move(batch))` (Huly
-  QB-902).** `client_reply("OFF")` and `"SKIP"` fail locally since 3.3.0 -- Redis answers nothing to them, not even to
-  the mode command, and a `Reply<status>` could prove nothing -- which left no way to send a command without paying
-  for its reply. A batch now serializes its commands as they are added, apart from any client, and `add()` says why
-  one was refused, keeping nothing of it: the verbs the server answers, or acts on, past a suppressed reply (measured
-  on Redis 8.10.2: a `CLIENT REPLY` after `MULTI` is queued, `HELLO 3` and `RESET` change the connection unseen, a
-  `SUBSCRIBE` confirmation is pushed regardless) -- ACL, ASKING, AUTH, CLIENT, HELLO, MONITOR, PSYNC, QUIT, READONLY,
-  READWRITE, REPLCONF, RESET, SELECT, SYNC, the transaction and subscription commands --, every blocking command, and
-  an argument that cannot be serialized; ACL because an `ACL SETUSER` in a batch could revoke the batch's own
-  `CLIENT REPLY ON`. `send_oneway` writes `CLIENT REPLY OFF`, the batch and `CLIENT REPLY ON` in
-  one piece, behind every command submitted before it and ahead of every one after, and completes at the ON's `+OK`
-  with a `Reply<oneway_result>`: the server processed every command, and sent none of their replies -- errors
-  included. It is refused while MONITOR owns the connection and after a `multi()` whose `exec()` or `discard()` has
-  not been submitted; held while the client connects; failed when the link is lost first, at the command timeout, or
-  when the server answers the ON otherwise than `+OK` -- it did not honour OFF (a proxy, an ACL, a raw
-  `command("MULTI")`), so the link is dropped and the commands behind the batch fail as on a lost connection instead
-  of taking its replies. The transaction commands now also track a submitted MULTI: that marker clears on the
-  MULTI's own failure (never on the nested-MULTI error, never for a MULTI submitted after it), on RESET -- the
-  client's own or through a view -- and on the loss of the link the MULTI was sent on; a MULTI held for the next link
-  keeps it. `stats().oneway` (`qb_redis_oneway_total`) counts the commands of the batches the server confirmed.
-  `redirects` and `oneway` stand behind the ten members `qb::redis::stats` has in 3.3.0: an initializer by position
-  fills what it filled; a structured binding of a `stats` names twelve members now.
-  `qbm-redis-bench-oneway-batch` (client, loopback and an in-process peer) counts 2.07--2.31 allocations per SET sent
-  the usual way and 0.03--0.25 per SET of a batch of 256 or 16 (the batch's completion handler and buffers, once),
-  and times both. A server that rejects the ON after applying the OFF (`-BUSY` while another client's script outlasts
-  `lua-time-limit`) sends that rejection under replies off: only `set_command_timeout()` recovers the silent link,
-  which the docs say. Held by `qbm-redis-test-unit-oneway-batch`, `qbm-redis-test-system-oneway-batch` (a scripted
-  loopback server) and `qbm-redis-test-integration-oneway-batch` (against the server, RESP2 and RESP3).
+  QB-902).** `client_reply("OFF")` and `client_reply("SKIP")` fail locally since 3.3.0, because Redis answers nothing to
+  them. A batch collects commands with `add(verb, args...)`. `send_oneway(std::move(batch))`, or
+  `send_oneway(std::move(batch), callback)`, writes `CLIENT REPLY OFF`, the batch and `CLIENT REPLY ON` in one piece,
+  behind the commands submitted before it and ahead of those after it. It completes with a `Reply<oneway_result>` at the
+  server's answer to `ON`. `ok()` then says that the server processed every command, and `result().commands` how many
+  there were. The replies are never sent, errors included: send only what may fail silently. An empty batch sends
+  nothing and succeeds. See `readme/pipeline_and_await.md`.
+
+- **`oneway_batch::add()` says why it refuses a command (Huly QB-902).** It returns a `std::optional<std::string>`,
+  empty when the command joined the batch, and keeps nothing of a refused one. Refused are the verbs that the server
+  answers or acts on although replies are off (`ACL`, `ASKING`, `AUTH`, `CLIENT`, `HELLO`, `MONITOR`, `PSYNC`, `QUIT`,
+  `READONLY`, `READWRITE`, `REPLCONF`, `RESET`, `SELECT`, `SYNC`), the transaction and subscription commands, every
+  blocking command, `XREAD` even without `BLOCK`, and an argument that cannot be serialized. A verb the client does not
+  know, such as a module's, is accepted: it must neither block nor change the state of the connection.
+
+- **When a one-way batch is refused, held or failed (Huly QB-902).** It is refused while a `MONITOR` owns the
+  connection, and after a `multi()` that is still open, its `exec()`, `discard()` or `reset()` not submitted yet. It is
+  held while the client connects, as any command is. It fails when the link is lost first, at the command timeout, and
+  when the server answers `ON` otherwise than `+OK`. In that last situation the server did not honour `OFF`: the link is
+  dropped, and the commands behind the batch fail as on a lost connection. A server that rejects `ON` after it applied
+  `OFF`, as with `-BUSY` during a long script, sends nothing: only `set_command_timeout()` recovers that link. A
+  `command("MULTI")` or a `command("CLIENT", "REPLY", ...)` written by hand is not tracked.
+
+- **`qb::redis::stats` has two more members, at its end (Huly QB-129, QB-902).** `redirects` counts the redirections
+  followed. `oneway` (`qb_redis_oneway_total`) counts the commands of the batches the server confirmed. They stand
+  behind the ten members of 3.3.0, so an initialisation by position fills what it filled. A structured binding names
+  every member: one written for the ten of 3.3.0 no longer compiles. Name `redirects` and `oneway` after them.
 
 ### Changed
 
 - **The reply parsers take RESP3 attributes themselves; `reply::parse<T>` is a plain forward for them (Huly QB-1086).**
-  Since 3.3.0 the facade tested `is_attribute()` and kept a cold unwrap site at every element of every container, and
-  MSVC no longer inlined it: the JSON parser called it out of line at each map entry. The module's own parsers -- the
-  primitives (`std::string_view`, `std::string`, `long long`, `double`), `qb::json` and `json_value`, `score_member`
-  and its vector, `stream_entry` and its lists, `std::vector<char>` -- now handle a decorated value as one more case
-  of their own type test, on a cold out-of-line mismatch path (`parse_*_mismatch` in `reply.cpp`), and
-  `attribute_aware_v<T>` names them so the facade enters them directly; every other `parse(ParseTag<T>{}, ...)`
-  overload, a user's included, still receives the decorated value unwrapped first. Same results on every input,
-  pinned by seven new `ReplyAttributes` cases in `unit/reply/reply-parse.cpp` that also pass on 3.3.0. Read on
-  MSVC 19.51: the JSON parser's six out-of-line facade calls and every per-element unwrap site are gone
-  (`stream_entry_list` 219 -> 113 instructions, `score_member` 118 -> 82, the string parser 40 instructions and
-  inlined into its callers); counted on g++ 14 under callgrind, per reply: JSON map of 100 fields 143 118 -> 141 545
-  instructions (-1.1 %), score-member vector of 100 36 272 -> 35 365 (-2.5 %), four stream lists 77 811 -> 75 181
-  (-3.4 %). On the module's reply benchmarks, against 3.3.0: MSVC 19.51 `ReplyParse_JsonWideMap/100` -1.5 %,
-  `MapStreamEntryList/4` -1.6 %, `ScoreMemberVector/100` -7.0 %, `PubSubMessage/16` -13.1 %,
-  `TReply_SuccessDispatch` -1.1 %; g++ 14 `JsonWideMap/100` -2.4 %, `MapStreamEntryList/4` -4.3 %,
-  `ScoreMemberVector/100` and `PubSubMessage/16` level.
+  `reply::parse<T>` gives the result it gave in 3.3.0 on every input: a program changes nothing. The parsers of the
+  module's own types now read a value that carries attributes without its help. These types are `std::string_view`,
+  `std::string`, `long long`, `double`, `qb::json`, `json_value`, `score_member` and its vector, `stream_entry` and its
+  lists, and `std::vector<char>`; `attribute_aware_v<T>` names them. Every other `parse(ParseTag<T>{}, ...)` overload,
+  one of the program included, still receives the value without its attributes.
 
-- **A client that ends its connection keeps no half-closed descriptor (qb-io, Huly QB-1270).** Since 3.3 a
-  `disconnect()` shut the sending side down and the client kept the descriptor until it was destroyed or connected
-  again: nothing read it, so a server that went on writing to it blocked for as long as the object lived. The
-  descriptor now leaves the client when its teardown completes: the thread's loop sends the FIN -- the server reads
-  EOF and drops the client at once, as before --, reads and drops what the server still sends, and closes the
-  descriptor on the server's EOF, a socket error or qb-io's close bound (2 s by default). The change is qb-io's and
-  is described in qb's CHANGELOG; this module's sources are untouched and its reference says the new behaviour
-  (`llm/qbm-redis.llm.api.md`, `disconnect`).
+- **A client that ends its connection keeps no half-closed descriptor (qb-io, Huly QB-1270).** In 3.3.0 a `disconnect()`
+  shut the sending side down, and the client kept the descriptor until it was destroyed or connected again. The
+  descriptor now leaves the client when its teardown completes. The thread's loop sends the FIN, so the server reads the
+  end at once and drops the client, as before. It drops what the server still sends, and closes the descriptor on the
+  server's EOF, on a socket error or at qb-io's close bound (2 s by default). The change is qb-io's and is described in
+  qb's CHANGELOG.
 
 - **The streaming parser shows the progress of a split reply (Huly QB-1284).** In 3.3.0 `state()` reports
   only `READY` or `FAULT`. During a partial decode it now reports `PARSING_LENGTH`, `PARSING_SIMPLE`,
   `PARSING_BULK` or `PARSING_AGGREGATE` according to what the next byte continues. Use `is_parsing()` to
   detect a partial reply and `has_error()` to check for a fault.
 
-- **`has_complete_value()` answers whether `parse()` can return a value or a protocol error (Huly QB-1284).**
-  In 3.3.0 the scalar probe looks for CRLF without validating numbers or remembering the end. The probe now
-  shares the decode, keeps the line end or decoded result and marks a complete value `COMPLETE`. On malformed
-  input it answers true as soon as the error is decidable, until `parse()` has returned that error once, then
-  false until `reset()`: `while (parser.has_complete_value()) parser.parse();` ends, and sees the error, which
-  `parse()` answers each time it is asked. A faulted parser answers the same way. The probe leaves the parser `READY`; as in 3.3.0, only `parse_all()` sets `FAULT`.
-  As in 3.3.0, allocating the string for a standalone status can fail in `parse()` or `parse_all()`, never in the
-  probe.
+- **`has_complete_value()` answers whether `parse()` can return a value or a protocol error (Huly QB-1284).** In 3.3.0
+  it answers `true` for a simple value as soon as a CRLF is there, without reading it, and `false` for an aggregate or a
+  bulk that is malformed. It now decodes, and `parse()` uses what it decoded. On malformed input it answers `true` as
+  soon as the error can be decided, until `parse()` has returned that error once, then `false` until `reset()`. So
+  `while (parser.has_complete_value()) parser.parse();` ends, and sees the error. `parse()` returns that error each time
+  it is asked. The probe never sets `FAULT`: only `parse_all()` does, as in 3.3.0.
 
 - **The input buffer holds at most 512 MiB minus one byte of unread data (Huly QB-1284).** Input storage is capped at
   `InputBuffer::MAX_CAPACITY` (512 MiB), including the spare byte. A constructor request above that capacity
@@ -153,20 +136,18 @@ All notable changes to the qbm-redis module are documented here. The format is b
   an empty buffer above that floor also makes this decision. If shrinking fails, the append proceeds in
   the existing storage.
 
-- **Split replies take amortized linear decoding work (Huly QB-1284).** Unlike 3.3.0, the parser retains
-  completed children, bulk lengths and the first untested CR position from the first incomplete read.
-  With each nonempty feed drained, a reply takes linear work across calls. A probe and its drain share
-  the delimiter even on invalid input and convert an integer once. One call can still validate a whole
-  number, copy a line or bulk, move an entire vector on growth or destroy a partial tree on error.
-  The input cap does not bound the combined size of owned values, result vectors and parser frames.
+- **Split replies take amortized linear decoding work (Huly QB-1284).** 3.3.0 decodes a reply again from its start at
+  each read. The parser now keeps what the reads before gave: the children that are complete, the length of a bulk, and
+  the place where the search for the end of a line stopped. When each read is drained, the work for a reply is linear in
+  its size, however it is cut. A probe and the drain after it search and convert once. One call can still copy a line or
+  a bulk, move a whole vector as it grows, or destroy a partial tree on an error. The input cap does not bound the
+  combined size of the values, the result vectors and the parser's frames.
 
-- **Aggregate storage grows as children arrive (Huly QB-1284).** On initial descent the first complete
-  element or pair triggers a request for the declared slot count capped at 4,096, the same cap as 3.3.0.
-  A header alone can allocate saved frames but skips that reservation. A full resumed vector of size
-  `s` requests `min(owed, max(s, min(4096, 1 + remaining / width)))` extra slots. Here `owed` includes the
-  current slot, `remaining` counts bytes after it and integer division uses width 3 for elements or 6 for
-  pairs. A read can trigger several requests. Doubling 8,192 slots can add 8,192 in one request. The
-  last request can add just one. The library determines actual capacity.
+- **Aggregate storage grows as children arrive (Huly QB-1284).** The first complete element or pair of an aggregate
+  reserves the declared count, 4,096 slots at most, the same cap as 3.3.0. A header alone reserves none. When the vector
+  of an aggregate continued in a later read is full, it asks for as many slots as it has, or for what the bytes received
+  can still hold (3 bytes for an element, 6 for a pair, 4,096 slots at most) if that is more. It never asks for more
+  than the declared count. The library decides the actual capacity.
 
 - **The parser keeps the 3.3.0 error helper signature (Huly QB-1284).** `&make_parse_error<>` selects the
   function taking an error code and a message. The message defaults to an empty view on direct calls.
@@ -181,25 +162,29 @@ All notable changes to the qbm-redis module are documented here. The format is b
   the complete replies in the result. Single-value `parse()` consumes no bytes on an incomplete or
   invalid reply.
 
-- **Upgrade note: a call that takes a callback keeps a copy of one given by name (Huly QB-1284).** This changes what a
-  program written for 3.3.0 does, and one of the two changes says nothing at compile time. In 3.3.0 `auto callback = ...;
-  redis.get(callback, "k");` kept a reference to the caller's object, which had to outlive the reply, as the reference
-  said; the function that sent the command has usually returned by then. A callback is now kept until it has been called:
-  a temporary is moved in, one given by name is copied.
-  1. The state is no longer shared. A callback with a state of its own -- a function object, a `mutable` lambda -- given
-     by name to two commands counts from the start in each, and the caller's object stays as it was; what is assigned to
-     that object after the call is not seen either. `std::ref(callback)` shares the object, as 3.3.0 did: it must then
-     outlive the reply.
-  2. A type that declares a copy it cannot make -- a closure that holds a `std::vector<std::unique_ptr<T>>` -- no longer
-     compiles when it is given by its name. `std::move(callback)` or `std::ref(callback)` does.
+- **Upgrade note: a call that takes a callback keeps a copy of one given by name (Huly QB-1284).** In 3.3.0
+  `auto callback = ...; redis.get(callback, "k");` kept a reference to the caller's object, which had to outlive the
+  reply. The function that sends the command has usually returned by then. A callback is now kept until it has been
+  called: a temporary, or `std::move(callback)`, is moved in, and one given by name is copied. A temporary is never
+  copied. The next three entries say what a program may have to change. `readme/commands_overview.md` has the rules.
 
-  One given by name whose type cannot be copied, or whose class is polymorphic and not `final`, is kept by reference, as in
-  3.3.0. The calls that copied a name already do what they did: the scanners, multi-key `hvals`, `connect`, `multi`, `exec`,
-  `discard` and a command that `retrying()` may send again. A callback given as a temporary is never copied. Held by
-  `qbm-redis-test-system-named-callbacks` and `qbm-redis-test-system-copied-callbacks`.
+- **A callback with state of its own no longer shares it with the caller's object (Huly QB-1284).** This change says
+  nothing at compile time. A function object or a `mutable` lambda given by name to two commands counts from the start
+  in each. The caller's object stays as it was, and what is assigned to it after the call is not seen.
+  `std::ref(callback)` shares the object, as 3.3.0 did: it must then outlive the reply.
 
-- **`enable_auto_reconnect()` is not `noexcept` (Huly QB-1284).** It keeps the policy, which asks for memory: refused, the
-  program ended. It throws `std::bad_alloc`, and the policy before it stays.
+- **A named callback whose copy does not compile is given by `std::move` or `std::ref` (Huly QB-1284).** This is a
+  callback whose type declares a copy it cannot make, such as a closure that holds a `std::vector<std::unique_ptr<T>>`.
+  `redis.get(callback, "k")` no longer compiles for it. Write `redis.get(std::move(callback), "k")` or
+  `redis.get(std::ref(callback), "k")`.
+
+- **Some callbacks are still kept by reference, as in 3.3.0 (Huly QB-1284).** They are a callback given by name whose
+  type cannot be copied, and one whose class is polymorphic and not `final`. Keep it alive until it has been called, or
+  move it in. The calls that copied a name in 3.3.0 do what they did: the scanners, multi-key `hvals`, `connect`,
+  `multi`, `exec`, `discard`, and a command that `retrying()` may send again.
+
+- **`enable_auto_reconnect()` is not `noexcept` (Huly QB-1284).** It keeps the policy, which asks for memory. In 3.3.0 a
+  refusal of that memory ended the program. The call now throws `std::bad_alloc`, and the policy set before it stays.
 
 ### Removed
 
@@ -209,11 +194,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 ### Fixed
 
-- **A coroutine type of the program may be destroyed at any moment of a command or of a `connect()`, its wake queued too (Huly
-  QB-1292).** The module wakes the coroutine that waits by queuing it, and the loop resumes it later. Destroyed in between,
-  a `qb::io::async::task` leaves the queue; a coroutine of another type stayed there and the loop resumed freed memory; in
-  3.3.0 too. The wait now takes back the wake it queued, and only that one: a coroutine that goes on after it and queues
-  itself keeps its own. Witnessed in `qbm-redis-test-system-queued-wake-teardown`.
+- **A coroutine type of the program may be destroyed at any moment of a command or of a `connect()`, its wake queued too
+  (Huly QB-1292).** The module wakes the coroutine that waits by queuing it, and the loop resumes it later. A
+  `qb::io::async::task` destroyed in between leaves the queue. A coroutine of another type stayed there, in 3.3.0 too,
+  and the loop resumed freed memory. The wait now takes back the wake it queued, and only that one: a coroutine that
+  goes on and queues itself keeps its own.
 
 - **Wire lengths and counts are checked before conversion to the host size (Huly QB-1284).** For a
   nonnegative declaration the parser checks the configured limit, the space left in the reply for
@@ -221,200 +206,203 @@ All notable changes to the qbm-redis module are documented here. The format is b
   it convert. On a 32-bit size type, `*4294967296\r\n` and `$4294967296\r\n\r\n` now return
   `BUFFER_OVERFLOW` where 3.3.0 can accept empty values.
 
-- **A run that spends its policy, and a connect() that fails, say how the attempt ended (Huly QB-1283).** A run
-  (`connect_with_retry()`, an armed reconnection run) that spent its policy failed the work it held, and the work
-  submitted after it, with the bare words `"reconnection attempts exhausted"`: a run against a server that kept
-  answering `-LOADING`, or that no connection reached, could not say why. A plain `connect()`, or a
-  `setup_connection()`, whose one attempt failed said `"disconnected"` -- a loss, for a link that was never there too.
-  Every attempt now says how it ended -- `"connection / TLS handshake failed"` (no link), `"disconnected"` (its link
-  lost under the handshake), `"protocol error in the server's answer"` (this side ended the link, on bytes the parser
-  refuses), the server's transient refusal (`"LOADING ..."`, `"BUSY ..."`, `"TRYAGAIN ..."`, `"MASTERDOWN ..."`),
-  `"handshake timed out"` (the attempt's deadline), `"command timed out"` (`set_command_timeout()`, met by a command of
-  the handshake) -- and the work fails with those words: a
-  spent run's with `"reconnection attempts exhausted -- the last attempt: <those words>"`, the words alone for a policy
-  of zero attempts, which makes none; a failed connect()'s with `"connect failed -- the attempt: <those words>"`. A
-  ready session's loss still fails it with `"disconnected"`. Code that compared a spent run's error with the bare
-  words must compare its beginning now, and a failed connect()'s error no longer reads `"disconnected"`. `down_reason()`
-  stays `retries_exhausted` for the run and the link's cause (`peer`, `protocol`) for the connect, as qbm-pgsql's spent
-  run carries its last attempt's error. `qbm-redis-test-system-reconnect-contract` holds it.
+- **A run that spends its policy, and a connect() that fails, say how the attempt ended (Huly QB-1283).** In 3.3.0 the
+  work of a spent run failed with `"reconnection attempts exhausted"` alone, and the work of a `connect()` or a
+  `setup_connection()` that failed with `"disconnected"`. A spent run is a `connect_with_retry()` or an armed
+  reconnection. Its work, held or submitted later, now fails with
+  `"reconnection attempts exhausted -- the last attempt: <how it ended>"`. A failed connect's fails with
+  `"connect failed -- the attempt: <how it ended>"`. A program that compares the whole text compares its beginning now.
+  The bare words remain for a policy of zero attempts. The loss of a ready session still fails its work with
+  `"disconnected"`. `down_reason()` does not change: `retries_exhausted` for the run, `peer` or `protocol` for the
+  connect.
 
-- **A link is no longer installed over the one a handler has just ended (Huly QB-1278).** A reply handler runs
-  inside the read dispatch of the client's own link. `disconnect()` called there cannot tear that link down under
-  the handler: its teardown -- the failure of what was in flight, `on_disconnected` -- runs when the handler
-  returns. Two ways of beginning the next connection from the same handler installed its link before that:
-  `setup_connection()`, which installed the socket it was given at once; and `connect()`, when the handler then ran
-  the loop itself (a synchronous wait on other work), because the attempt's transport completed under it. The new
-  link took the place of the old one under the dispatch that was still reading it, and installing it reset the io
-  state the pending disconnect was kept in: the teardown never ran, so the command in flight was never failed and
-  `on_disconnected` never fired -- and a build with assertions stopped in qb-io
-  (`io::reset_io_state() while a disconnect() is pending`).
-  The same held for a link the peer closed, when a failure callback connected again and ran the loop: the new link
-  was installed inside the teardown of the old one, which then stopped its watcher and ended its transport. Now no
-  link is installed while the last link's teardown is owed or running. An attempt that finds one waits for its end
-  (`on(event::dispose&&)`), then looks again at who owns the client. `setup_connection()` installs its link before
-  it returns, as it always did, except in that one case: it keeps the socket, the client reads `connecting`, and
-  the link is installed from the loop once the teardown is over; a `disconnect()` made meanwhile closes the socket.
-  `await()` called from that handler, or from a failure callback or the hook of a lost link, does not wait for that
-  end, it makes it: what was in flight fails, `on_disconnected` fires, each once, then the next link comes up and is
-  served until the wait is over -- `disconnect(); connect(); get(k, f); await();` returns with both answered. In 3.3.0
-  that wait returned too, but over the link still being read, and the new link was lost when the handler returned. The
-  replies the same read had brought for the ended link are dropped. What the wait reads and writes itself counts in
-  `bytes_read()`, `bytes_written()` and `messages_processed()`, as what the loop does. A handler that runs the loop
-  itself (`async::run()`,
-  `run_sync()`) sees the link come up only once it has returned, and no `connect(timeout)` bounds that wait.
-  What is told of a lost link -- the failures, the hook -- is told once its transport has ended, where 3.3.0 told it just
-  before. `qbm-redis-test-system-await-under-a-handler` holds the wait, for the client and both consumers.
-- **A consumer's callback that ends its link is no longer handed the rest of that link's read (Huly QB-1278).** One
-  read can bring several pushes. When the callback of the first called `disconnect()`, the teardown waited for the
-  read dispatch to return and the dispatch went on: the callback received the next message of the link it had just
-  ended -- and, when it had also begun a new connection, that message was delivered within the new lifecycle. The
-  client has always dropped the frames of a link whose teardown has begun; `cb_consumer` and `co_consumer` now do
-  the same. A frame that is told in several calls ends there too: after a `disconnect()` made by `on_gap`, neither the
-  gap marker nor the message behind it is delivered, queued or told dropped; after one made by the callback given the
-  marker, the message is not; after one made by the callback of a command that an unreadable reply failed, `on_error`
-  is not called.
+- **How an attempt ended reads as one of these texts (Huly QB-1283).** `"connection / TLS handshake failed"`: there was
+  no link. `"disconnected"`: the link was lost during the handshake. `"protocol error in the server's answer"`: the
+  parser refused what the server sent. `"LOADING ..."`, `"BUSY ..."`, `"TRYAGAIN ..."` or `"MASTERDOWN ..."`: a refusal
+  of the server that may pass. `"handshake timed out"`: the attempt's deadline passed. `"command timed out"`: a command
+  of the handshake met `set_command_timeout()`. `"no memory for the deadline of the handshake"` or `"std::bad_alloc"`:
+  memory was refused. A handshake that the server or the hook refuses still fails its work with
+  `"handshake refused: ..."`.
+
+- **A link is no longer installed over the one a handler has just ended (Huly QB-1278).** A reply handler may call
+  `disconnect()` and begin the next connection, with `setup_connection()` or with `connect()` and a run of the loop. In
+  3.3.0 the new link was installed before the teardown of the old one, which then never ran: the command in flight was
+  never failed, and `on_disconnected` never fired. A failure callback of a link that the server closed, when it
+  connected again and ran the loop, installed the new link inside that teardown. No link is installed now while the last
+  link's teardown is owed or running. The attempt waits for its end, and then looks again at who owns the client. See
+  `readme/connection.md`.
+
+- **`setup_connection()` called from a handler that has ended its link keeps the socket (Huly QB-1278).** The client
+  reads `connecting`, and the link is installed from the loop once the teardown is over. A `disconnect()` made meanwhile
+  closes the socket. Otherwise the link is installed before the call returns, as in 3.3.0, and the client reads
+  `handshaking`, unless the socket is no link (an entry below).
+
+- **`await()` called from a handler that has ended its link ends that link itself, then serves the next one (Huly
+  QB-1278).** This holds in a reply handler, in a failure callback and in the hook of a lost link. What was in flight
+  fails and `on_disconnected` fires, each once. Then the next link comes up and is served until the wait is over:
+  `disconnect(); connect(); get(k, f); await();` returns with both commands answered. In 3.3.0 the new link was lost
+  when the handler returned. The replies that the same read had brought for the ended link are dropped. What the wait
+  reads and writes counts in `bytes_read()`, `bytes_written()` and `messages_processed()`.
+
+- **A handler that runs the loop itself sees the next link only after it has returned (Huly QB-1278).** This is for
+  `async::run()` and `run_sync()` in a handler that has ended its link. No `connect(timeout)` bounds that wait. Call
+  `await()` there, or return.
+
+- **What is told of a lost link is told once its transport has ended (Huly QB-1278).** This is for the failures of the
+  work in flight and for `on_disconnected`. 3.3.0 told them just before.
+
+- **A consumer's callback that ends its link is no longer handed the rest of that link's read (Huly QB-1278).** One read
+  can bring several pushes. In 3.3.0, when the callback of the first called `disconnect()`, a `cb_consumer` or a
+  `co_consumer` went on with the others, even when that callback had begun a new connection. They are dropped now, as a
+  client drops the replies of a link it has ended. When an unreadable reply fails a command and that command's callback
+  disconnects, `on_error` is not called.
+
+- **A `disconnect()` made around a gap marker ends the delivery there (Huly QB-1278).** With a `cb_consumer`, neither
+  the marker nor the message behind it is delivered after `on_gap` disconnects, and the message is not after the
+  callback given the marker disconnects. A `co_consumer` queues its marker before it calls `on_gap`: `receive()` still
+  returns the marker, and the message behind it is neither queued nor told as dropped.
+
 - **`setup_connection()` given a socket that is no link is a failed attempt, no longer a client that waits for ever
-  (Huly QB-1284).** A socket whose connect had been refused was lost before the handshake began, and a handshake of no
-  step made the client `ready` over it; one that was closed or never connected reports nothing to the loop. What was
-  asked of that client was never answered. Now the client goes `down` from the loop, with `down_reason::peer`, and each
-  command fails once with `"connect failed -- the attempt: "` and how it ended: `"disconnected"` for a socket that its
-  peer has left, `"connection / TLS handshake failed"` for one that is closed or was never connected. A refused one
-  reads as the system tells it: the second on Linux and Windows, the first on macOS. On Windows a socket that was never
-  connected is not told apart from one whose connect is in progress, and only `set_command_timeout()` bounds what is
-  asked of it. `qbm-redis-test-system-reconnect-contract` holds it.
+  (Huly QB-1284).** This is a socket that is closed, was never connected, was refused, or that its peer has left. In
+  3.3.0 the client could read `ready` over it, and what was asked of it was never answered. The client now goes `down`
+  from the loop with `down_reason::peer`, and each command fails once with `"connect failed -- the attempt: "` and how
+  it ended. That is `"disconnected"` for a socket its peer has left, and `"connection / TLS handshake failed"` for one
+  closed or never connected. A refused one reads the second on Linux and Windows, the first on macOS. On Windows a
+  socket never connected is not told apart from one whose connect is in progress: only `set_command_timeout()` bounds
+  what is asked of it.
+
 - **A `disconnect()` made by a callback of a lost link starts no run, whatever policy that callback arms (Huly
-  QB-1278).** `disconnect()` is terminal: no reconnection run starts, whatever the policy. On a client the loss had
-  already left `down` -- no policy armed when the link was lost -- it only forgot that a link had been lost: a
-  policy the same failure callback or `on_disconnected` hook armed then started a run, and the client came back by
-  itself. `disconnect()` on a client that is `down` now keeps it down until the next `connect()`.
-  The client stays `down` with the reason the loss gave it.
-  `qbm-redis-test-system-lifecycle-in-reply-handler` holds the three entries.
-- **A client may be destroyed by what it tells (Huly QB-1284).** The callback of a command that ends without a reply,
-  `on_disconnected`, `on_down`, `on_connected`, `on_retry` (of a run, of a `retrying()` command that ended without a
-  reply) and a `connect(callback)`'s verdict may each destroy the client that runs it, also inside `disconnect()`, which
-  read the client again behind them. What the client had left to tell is discarded with it. The callback of a reply and a
-  consumer's `on_message` still may not: the read below them is the client's own. They hand the client to the loop
-  (`qb::io::async::defer`). The same suite and `qbm-redis-test-system-command-retry` hold it.
+  QB-1278).** With no policy armed at the loss, the client is already `down` when the failure callback or
+  `on_disconnected` runs. In 3.3.0 a `disconnect()` made there only forgot that a link had been lost, and a policy that
+  the same callback armed then started a run. `disconnect()` on a client that is `down` now keeps it down until the next
+  `connect()`. `down_reason()` stays the one of the loss.
+
+- **A client may be destroyed by what it tells (Huly QB-1284).** These may destroy the client that runs them, inside
+  `disconnect()` too: the callback of a command that ends without a reply, `on_disconnected`, `on_down`, `on_connected`,
+  `on_retry` (of a run, or of a `retrying()` command that ended without a reply) and the callback of a
+  `connect(callback)`. In 3.3.0 the client was read again after them. What it had left to tell is discarded with it. The
+  callback of a reply still may not, nor may a consumer's `on_message` or `on_gap`. Hand the client to the loop there,
+  `client` being a `std::shared_ptr`: `qb::io::async::defer([last = std::move(client)] {})`.
+
 - **A callback may own the last reference to its client and end inside the call it is given to (Huly QB-1284).** A call
-  moves its callback to where it is kept, and the one it was moved from may end there: a temporary, or the small target
-  of a `std::function` whose library ends it as it moves it, as Microsoft's does. A setter ends the callable it replaces.
-  When that end destroyed the client, the call went on with it. Every call that takes a callback -- the commands, the
-  subscriptions, `connect()`, `connect_with_retry()`, `retrying()`, `following_redirects()`, a handshake's handle, the
-  setters of a hook, a sink or a policy -- now touches nothing of the client once it is gone, and the callback is dropped
-  uncalled. A hook that takes itself off its client while it runs keeps what it holds until it returns.
-  `qbm-redis-test-system-callback-ends-in-the-call` holds each call, given its callback in each way.
+  moves its callback to where it is kept, and the one it was moved from may end there. A setter ends the callable it
+  replaces. In 3.3.0, when that end destroyed the client, the call went on with it. Every call that takes a callback now
+  touches nothing of the client once it is gone, and drops the callback uncalled: the commands, the subscriptions,
+  `connect()`, `connect_with_retry()`, `retrying()`, `following_redirects()`, a handshake's handle and the setters of a
+  hook, a sink or a policy. A hook that takes itself off its client while it runs keeps what it holds until it returns.
+
 - **A callback may own the last reference to its client and end after its reply (Huly QB-1284).** With
-  `client->get([keep = client](auto &&) {}, key)` a client lives as long as its last command. The callback ended
-  inside the client's own read, and the client with it, while that read went on. What the end of a callback, a hook, a
-  sink or a policy may release now outlives the read: told a reply, or replaced by a handler of the client, it ends in
-  the same pass of the loop, after the pass's other handlers, before what `qb::io::async::defer()` queued and before
-  `await()` returns. One whose type is trivially destructible -- no capture, `this`, pointers -- and an awaited command
-  end as before; no command allocates more. `qbm-redis-test-system-callback-ends-in-the-loop` holds each way for a
-  callback to end.
-- **A command refused its memory is not sent, and the replies keep their commands (Huly QB-1284).** A command was written
-  in the connection's buffer, then a place taken for its reply. Where that place asked for memory and was refused, the call
-  threw `std::bad_alloc` and the command left all the same: its reply went to the command behind it, and so on, each
-  command given the reply of another. 3.3.0 reads the same (not run there). A call that throws now leaves nothing of its
-  command, whose callback is not called: a command, awaited or not, sent or held until the client is ready, a
-  subscription, a `monitor()`, a batch. `qbm-redis-test-system-refused-allocations` refuses each allocation in turn, here
-  and in the five entries below.
+  `client->get([keep = client](auto &&) {}, key)` a client lives as long as its last command. In 3.3.0 the callback
+  ended inside the client's own read, and the client with it. A callback that was told a reply, and a hook, a sink or a
+  policy that a handler of the client replaces, now end in the same pass of the loop. They end after the pass's other
+  handlers, before what `qb::io::async::defer()` queued and before `await()` returns. A callback whose type is trivially
+  destructible, and an awaited command, end as before.
+
+- **A command refused its memory is not sent, and the replies keep their commands (Huly QB-1284).** In 3.3.0, when
+  memory was refused for the place of its reply, a command's call threw `std::bad_alloc` and the command left all the
+  same. Its reply went to the command behind it, and so on. A call that throws now leaves nothing of its command, and
+  does not call its callback. This holds for a command, awaited or not, sent or held until the client is ready, for a
+  subscription, a `monitor()` and a one-way batch.
+
 - **A `multi()`, an `exec()`, a `discard()` or a `reset()` that never left leaves the transaction as it was (Huly
-  QB-1284).** Refused within the call, by an exception or by its callback -- its memory refused, a `MONITOR` that owns the
-  connection --, it was recorded as sent all the same: `is_in_multi()` said `false` of a transaction the server still had
-  open, in 3.3.0 too, and what followed was not known to be queued in it. The callback told within the call already reads
-  the transaction as it is, and may close it, open another or destroy the client.
-  `qbm-redis-test-system-transaction-replies` holds it too.
-- **An awaited command whose argument there is no memory to copy throws (Huly QB-1284).** A command keeps its arguments --
-  a key, a value, a list -- until it is awaited. Built by cl as C++20, that copy was made where no exception may leave:
-  refused, the program ended, in 3.3.0 too. The call throws `std::bad_alloc` and nothing was sent, as with every other
-  compiler. And a command that is moved moves what it keeps, where it copied it again.
-- **A `cluster_node` is read whole or refused (Huly QB-1284).** It was read by a `std::istringstream`, which keeps a refused
-  allocation to itself: a CLUSTER NODES line was then a `ProtoError`, or a node that serves fewer slots than it does. The
-  `std::bad_alloc` now goes to who reads it, as for every other type. Cases: `ReplyAllocFailure`, each allocation of the
-  reading of a node, a list, scores and streams refused in turn.
-- **A reply there is no memory for ends the connection, not the program (Huly QB-1284).** Reading what arrived asked for
-  memory in functions that throw nothing: refused, `std::terminate`, in 3.3.0 too. The link ends as on a frame that is not
-  valid, and each command in flight is told `disconnected`. So does a command timeout whose watcher there is no memory for,
-  to start it or to let it wait: the commands in flight, and those sent after them, stayed without a deadline. What is held
-  then fails with `no memory for the deadline of the commands held`, and a handshake ends its attempt, where a server that
-  never answered kept both for good. Telling a loss asks for no memory. An `await()` made in a callback of a link that ended
-  returns when a read of the next link is refused its memory: no later wait served that link.
-- **A connect refused its memory is told (Huly QB-1284).** An allocation refused in a connect, a handshake or a
-  reconnection left the client `connecting` for good: no verdict, no `on_down`, and what was held never told. It is now an
-  attempt that failed: a run makes its next one, and a client with none left is `down`. A `connect()`, a
+  QB-1284).** Such a call is refused before it returns, by an exception or through its callback: its memory was refused,
+  or a `MONITOR` owns the connection. In 3.3.0 it was recorded as sent, and `is_in_multi()` read `false` for a
+  transaction the server still had open. The callback told within the call now reads the transaction as it is. It may
+  close it, open another or destroy the client.
+
+- **An awaited command whose argument there is no memory to copy throws (Huly QB-1284).** A command keeps its arguments
+  until it is awaited. Built by MSVC as C++20, a copy refused its memory ended the program, in 3.3.0 too. The call now
+  throws `std::bad_alloc` and nothing is sent, as with every other compiler. An awaitable that is moved moves what it
+  keeps, where it copied it again.
+
+- **A `cluster_node` is read whole or refused (Huly QB-1284).** In 3.3.0, when memory was refused as a line of
+  `CLUSTER NODES` was read, the result was a `ProtoError`, or a node with fewer slots than it serves. The
+  `std::bad_alloc` now goes to who reads the line, as for every other type. A number of that line must also fill its
+  field: `12x` is a `ProtoError`.
+
+- **A reply there is no memory for ends the connection, not the program (Huly QB-1284).** In 3.3.0 memory refused as an
+  arrived reply was read ended in `std::terminate`. The link now ends as on a frame that is not valid, and each command
+  in flight fails with `"disconnected"`. Telling a loss asks for no memory. An `await()` made in a callback of a link
+  that ended returns when a read of the next link is refused its memory.
+
+- **A command timeout there is no memory for does not leave commands without a deadline (Huly QB-1284).** In 3.3.0 the
+  commands in flight, and those sent after them, then waited for ever on a silent server. The link now ends, and each
+  command in flight fails with `"disconnected"`. Commands held until the client is ready fail with
+  `"no memory for the deadline of the commands held"`. A handshake ends its attempt.
+
+- **A connect refused its memory is told (Huly QB-1284).** In 3.3.0 memory refused in a connect, a handshake or a
+  reconnection left the client `connecting` for good: no answer, no `on_down`, and the work it held never told. It is
+  now an attempt that failed. A run makes its next one, and a client with none left is `down`. A `connect()` or a
   `setup_connection()` that throws in the call leaves the client as it was, and the server without a link.
-- **A retry or a redirection there is no memory for ends with the failure it has (Huly QB-1284).** The command of a
-  `retrying()` or a `following_redirects()` view whose next try could not be made was never told. A consumer's message that
-  cannot be kept is counted among the dropped ones and in the gap `on_gap` tells; it was lost unsaid.
-- **What a view or a handshake's handle starts may outlive it (Huly QB-1284).** `redis.retrying().scan(callback, "user:*")`
-  asked for its second page through the view, a temporary that had ended with the statement: a read of freed memory, in
-  3.3.0 too. The four scans that ask for every page by themselves -- `scan`, `hscan`, `sscan`, `zscan` -- keep the view, or
-  the handle, they were started from. A `multi()`, an `exec()` or a `discard()` that a handshake's hook does not wait for is
-  answered once the handle has ended, and wrote where it had been. `qbm-redis-test-system-view-ends-first` holds both.
-- **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()` -- the client's and the
-  consumer's -- pumps the loop with non-blocking passes until the replies are in, and the loop forgets a break at
-  every pass: called from a watcher's handler of a main loop (`async::run()`), a `break_parent()` that another handler
-  asked meanwhile was lost, and the main loop went on. Both now end their pump with qb-io's
-  `listener::relay_break()` (qb 3.4): the main loop ends when the handler that awaited returns. Called from a
-  deferred callback `await()` needed nothing: there qb's loop says a kept break again by itself. Held by
-  `CommandRetry.ABreakAskedWhileAwaitSpinsEndsTheLoopItWasAskedOf`.
 
-- **The reconnect suite's in-flight disconnect case holds its reply instead of racing it, and the command-timeout
-  case sizes its stall from the fastest of five probes (Huly QB-1272).** `DISCONNECT_WITH_SLOW_COMMAND_IN_FLIGHT`
-  could go red on a loaded host: it needed a Lua `EVAL` busy-loop's reply not to arrive within a 50 ms send-flush
-  settle, and the stall was sized from one probe timed on the test's clock -- a descheduled test process reads the
-  probe slow, the stall comes out short and the reply beats the disconnect. The case sends a `BLPOP` on a key nobody
-  pushes now and waits until a second connection's `CLIENT LIST` shows the server holding it blocked (`flags=b`,
-  `cmd=blpop`): in flight by construction, answered only by the disconnect (`"disconnected"`).
-  `COMMAND_TIMEOUT_DROPS_CONNECTION` keeps the stall -- the client deadline applies to `EVAL`, not to `BLPOP` -- sized
-  from the fastest of five small probes and never fewer than 2e7 iterations, and a stall that comes out under the
-  50 ms deadline fails with how long the command took and what sized it.
+- **A retry or a redirection there is no memory for ends with the failure it has (Huly QB-1284).** This is for a command
+  of a `retrying()` or a `following_redirects()` view whose next try cannot be made. In 3.3.0 such a command of
+  `retrying()` was never told.
 
-- **The retrying view: `await()` waits for a retry in its backoff, and a command behind an unanswered `multi()` is
-  never retried (Huly QB-129).** A retry waiting for its backoff sat outside the client's queues, so `await()`
-  returned before the command was done and `pending_reply_count()` said 0; it is the client's now, for both. "Inside
-  MULTI" was read from MULTI's reply, so a read pipelined behind `multi()` before its `+OK` was retried outside the
-  transaction; it is read from what was submitted. A retry waiting for its backoff when a `multi()` is submitted is
-  not issued at all -- it would be queued inside that transaction, `+QUEUED` coming back as its value -- and its last
-  failure is the outcome; a retry dropped with the loop ends its hold; and `reset()` through either view clears the
-  client's transaction marker, as the client's own `reset()` does. `is_in_multi()` is set by a MULTI's `+OK` only when
-  no EXEC, DISCARD or RESET was submitted after it (`multi(); reset();` pipelined left it `true`). `stats().retries`
-  counts the commands issued again -- a retry a `multi()` cancels is not one -- and `on_retry` announces each one
-  scheduled. Held by `qbm-redis-test-system-command-retry` (a scripted loopback server).
-- **A completion delivered after the thread's loop is destroyed is dropped (Huly QB-1246).** The three completions
-  of the client (`redis.h`: the connect slot, the transport connect, `redis_awaiter`) resumed their coroutine through
-  `coro_scheduler().schedule_resume()`; from the destructor of a client with static storage, after the main thread's
-  `listener::current`, that reached the destroyed listener. They go through
-  `qb::io::async::resume_via_current()`: queued on the thread's current scheduler while the loop lives -- the rule
-  of qb-io's own wakers; it was the thread's listener's scheduler, which is the same one on a core -- and dropped
-  once it is gone. A client with static storage that never connected -- the two unit tests `empty-arg-guards` and
-  `transaction-args-validation` hold one -- is also released without reading the destroyed listener
-  (`listener::release()`, in qb), a read that was silent on 3.3.0. Requires qb of the same version.
-- **An awaited variadic command takes a string literal, and keeps its text (Huly QB-1284).** `co_await redis.xdel("s",
-  "1-0")`, and the same for `xack`, `cluster_addslots` and `cluster_delslots`, did not compile: the 28 variadic commands
-  take a literal, a `const char *`, a `std::string`, a `std::string_view` or a number in both forms. An awaitable that
-  is awaited later wrote whatever a `std::string_view` or a `const char *` it was given pointed at by then; the 28
-  commands and the raw `command<Ret>(name, args...)` copy that text, inside a pair, a tuple, an optional or a container
-  too. The callback form writes its arguments inside the call and copies nothing. Held by
-  `qbm-redis-test-system-variadic-commands`.
+- **A consumer's message there is no memory to keep is counted as dropped (Huly QB-1284).** It counts in
+  `stats().messages_dropped`, and in the gap that `on_gap` tells. In 3.3.0 it was lost without a word.
+
+- **What a view or a handshake's handle starts may outlive it (Huly QB-1284).**
+  `redis.retrying().scan(callback, "user:*")` asked for its second page through the view, a temporary that had ended
+  with the statement, in 3.3.0 too. The four scans that ask for every page by themselves, `scan`, `hscan`, `sscan` and
+  `zscan`, now keep the view or the handle they were started from. A `multi()`, an `exec()` or a `discard()` that a
+  handshake's hook does not wait for may be answered after its handle has ended: in 3.3.0 that answer used the handle.
+
+- **`await()` relays a `break_parent()` asked while it spins (Huly QB-1246).** `await()`, the client's and the
+  consumer's, runs the loop until the replies are in. In 3.3.0, when a handler of the main loop (`async::run()`) called
+  it and another handler asked for a `break_parent()` meanwhile, that break was lost and the main loop went on. The main
+  loop now ends when the handler that called `await()` returns. This requires qb 3.4 (`listener::relay_break()`).
+
+- **The reconnect suite's in-flight disconnect case holds its reply instead of racing it, and the command-timeout case
+  sizes its stall from the fastest of five probes (Huly QB-1272).** Only the module's own tests change: they no longer
+  depend on how fast the host is. A program sees no difference.
+
+- **The retrying view: `await()` waits for a retry in its backoff, and a command behind an unanswered `multi()` is never
+  retried (Huly QB-129).** In 3.3.0 `await()` returned while a retry waited for its backoff, and `pending_reply_count()`
+  read 0. Both count it now. In 3.3.0 a read pipelined behind a `multi()` not yet answered was retried outside the
+  transaction. "Inside `MULTI`" is now read from what was submitted, not from the server's answer.
+
+- **A retry in its backoff when a `multi()` is submitted is not issued (Huly QB-129).** It would be queued inside that
+  transaction, and `QUEUED` would come back as its value. Its last failure is the outcome.
+
+- **`reset()` clears `is_in_multi()` (Huly QB-129).** This holds for the client's own `reset()` and for one made through
+  a `retrying()` or a `following_redirects()` view, since the server discards an open transaction on `RESET`. In 3.3.0
+  `is_in_multi()` stayed `true` after it. The answer to a `multi()` sets it only when no `exec()`, `discard()` or
+  `reset()` was submitted after that `multi()`.
+
+- **`stats().retries` counts the commands issued again (Huly QB-129).** 3.3.0 counted the retries scheduled. A retry
+  that a `multi()` cancels is no longer counted. `on_retry` still announces each one scheduled.
+
+- **A completion delivered after the thread's loop is destroyed is dropped (Huly QB-1246).** This is for a client with
+  static storage, whose destructor runs after the loop. In 3.3.0 its completions reached the destroyed listener. While
+  the loop lives, a completion is queued on the thread's current scheduler. A client with static storage that never
+  connected is also released without reading the destroyed listener. This requires qb of the same version.
+
+- **An awaited variadic command takes a string literal, and keeps its text (Huly QB-1284).**
+  `co_await redis.xdel("s", "1-0")`, and the same for `xack`, `cluster_addslots` and `cluster_delslots`, did not compile
+  in 3.3.0. The 28 variadic commands now take a literal, a `const char *`, a `std::string`, a `std::string_view` or a
+  number in both forms. In 3.3.0 an awaitable awaited later sent what the `std::string_view` or the `const char *` it
+  was given pointed at by then. The 28 commands and `command<Ret>(name, args...)` now copy that text, inside a pair, a
+  tuple, an optional or a container too. The callback form writes its arguments inside the call and copies nothing.
+
 - **`exec<qb::redis::pipeline_result>()` reads a committed transaction of mixed replies as committed (Huly QB-1284).**
-  The call the pages give for mixed replies decoded each command's reply as a list of its own, so a transaction with one
-  `SET` or `INCR` in it read `ok() == false`, as an aborted one does, and a program that retries on that ran it twice.
-  It is `ok()` now whenever the server committed, one command's error included. Its type is unchanged,
-  `Reply<std::vector<pipeline_result>>`: one summary a command, the values in `raw()`. An aborted transaction is not
-  `ok()`, and its raw value is null. `exec<Result>()` with a type of one's own decodes as it did. Held by
-  `qbm-redis-test-system-transaction-replies`.
-- **`AsyncResult<T>` is one type in C++20 and in C++23 (Huly QB-1284).** It held a `qb::expected`, which is
-  `std::expected` in C++23 and qb's own type in C++20: an `AsyncResult` handed from a file compiled in one mode to a
-  file compiled in the other read a value as an error, and an error as a value. It has its own storage now, the size is
-  the one it had, and `value()` of a failure throws `std::logic_error` in both modes, as it did in C++20; in C++23 it
-  threw `std::bad_expected_access<std::string>`. One C++20 case changes: `AsyncResult<qb::unexpected<std::string>>`
-  made from a string is an error, as for every other `T`; it was a value, and C++23 refused the type.
-- **An awaited command that throws as it starts unwinds its coroutine rightly under MSVC (Huly QB-1284).** MSVC 19.51,
-  optimising, unwinds a coroutine wrongly for an exception that leaves an `await_suspend` returning `void`: it can destroy
-  objects declared after the `co_await`, which nothing had constructed. In 3.3.0 as well. The awaiters of the module --
-  the command's, the connect's, the teardown's -- return `bool`, always `true`, which means the same and is unwound
-  rightly.
+  In 3.3.0 a transaction with one `SET` or `INCR` in it read `ok() == false`, as an aborted one does, and a program that
+  retried on that ran it twice. It is now `ok()` whenever the server committed, although a command of it failed: read
+  `error_count` or `all_succeeded` of each summary. Its type is unchanged, `Reply<std::vector<pipeline_result>>`, one
+  summary for each command, with the values in `raw()`. An aborted transaction is not `ok()`, and its `raw()` is a null
+  value. `exec<Result>()` with another type decodes as it did.
+
+- **`AsyncResult<T>` is one type in C++20 and in C++23 (Huly QB-1284).** In 3.3.0 it held a `qb::expected`, which is
+  `std::expected` in C++23 and qb's own type in C++20. An `AsyncResult` handed from a file compiled in one mode to a
+  file compiled in the other read a value as an error, and an error as a value. It now has its own storage, of the same
+  size. `value()` of a failure throws `std::logic_error` in both modes. In C++23 it threw
+  `std::bad_expected_access<std::string>`: catch `std::logic_error` instead. In C++20 an
+  `AsyncResult<qb::unexpected<std::string>>` made from a string was a value. It is an error now, as for every other `T`.
+
+- **An awaited command that throws as it starts unwinds its coroutine rightly under MSVC (Huly QB-1284).** With `cl`
+  19.51 and optimisation, in 3.3.0 too, the exception could destroy objects declared after the `co_await`, which nothing
+  had constructed. It now reaches the coroutine that awaits, and nothing else is destroyed. This holds for a command and
+  for a `connect()`.
 
 ## [3.3.0] - 2026-10-26
 
