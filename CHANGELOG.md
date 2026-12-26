@@ -240,24 +240,23 @@ All notable changes to the qbm-redis module are documented here. The format is b
   its 3 s the same way. Zero or less still means the 3 s of `connect()`.
 
 - **`connect()` on a client that is already ready answers `true`, and one given another address is refused (Huly
-  QB-1284, QB-1308).** A ready client answered `false` to every connect form, as of a connection that failed: `if (!co_await
-  redis.connect()) redis.disconnect();` dropped a healthy session. `connect()`, `connect(timeout)`,
-  `connect(callback)` and `connect_with_retry()` now answer `true` there and start nothing. A form given an address
-  answers `true` only when it is the one the session was made for -- its host and port, or its Unix socket --, else
-  `false`, logged, the session left as it is. Each await of a named connect answers of the client as it is then, and
-  dials the address it was given, which becomes the client's when that attempt begins; `connect(uri)` moved `uri()` at
-  the call. One made while an attempt is in progress is refused until the client is ready. `true` is told of a session
-  that still has its link, to a callback too. The awaitable forms are `[[nodiscard]]`.
+  QB-1284, QB-1308).** A ready client answered `false` to every connect form: `if (!co_await redis.connect())
+  redis.disconnect();` dropped a healthy session. `connect()`, `connect(timeout)`, `connect(callback)` and
+  `connect_with_retry()` now answer `true` there and start nothing. A form given an address answers `true` only when
+  it is the one the session was made for -- its host and port, or its Unix socket --, else `false`, logged, the session
+  left as it is. Each await of a named connect answers of the client as it is then, and dials the address it was given.
+  That address becomes the client's when the attempt begins; `connect(uri)` moved `uri()` at the call. One made while
+  an attempt is in progress is refused until the client is ready. The awaitable forms are `[[nodiscard]]`.
 
-- **A reply that is a temporary gives its error and its result by value (Huly QB-1308).** `auto const &why =
-  (co_await redis.get(k)).error();` and `for (auto const &m : (co_await redis.smembers(k)).result())` kept a reference
-  into a reply destroyed with the statement. `error()`, `result()`, `value()` and `raw()` return a reference only of a
-  reply that has a name; of a temporary one they return the `std::string`, the `T` or the `reply_ptr` itself, moved out
-  of it, and `attributes()` returns a `std::optional<parser::Map>` in place of a pointer. A const temporary's result and
-  error are copied; its `raw()` and `attributes()`, which have no copy, do not compile. A program written for 3.3.0 can
-  see that `auto v = (co_await redis.get(k)).result();` moves where it copied, that a non-const reference bound to such
-  a call -- `std::string &e = f().error();`, a `T &` parameter -- no longer compiles: name the reply first; and that the
-  type of a pointer to these members has changed.
+- **A reply that is a temporary gives what it holds by value (Huly QB-1308).** `auto const &why = (co_await
+  redis.get(k)).error();` and `for (auto const &m : (co_await redis.smembers(k)).result())` kept a reference into a
+  reply destroyed with the statement. `error()`, `result()`, `value()` and `raw()` return a reference only of a reply
+  that has a name; of a temporary one they return the object itself, moved out, and `attributes()` returns a
+  `std::optional<parser::Map>` in place of a pointer. A const temporary's result and error are copied; its `raw()` and
+  `attributes()` do not compile. A program written for 3.3.0 can see three things: `auto v = (co_await
+  redis.get(k)).result();` moves where it copied; a non-const reference bound to such a call -- `std::string &e =
+  f().error();`, a `T &` parameter -- no longer compiles: name the reply first; and the type of a pointer to these
+  members has changed.
 
 - **The setter of a hook may throw, `enable_auto_reconnect()` may not (Huly QB-1308).** `on_connected()`,
   `on_disconnected()`, `on_down()`, `set_handshake()` and `on_command_complete()` now ask for memory to keep the hook,
