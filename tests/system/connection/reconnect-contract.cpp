@@ -270,6 +270,54 @@ connect_and_ask(Client *client, Why *why, Args... args) {
     why->ok               = ok;
 }
 
+/// The clients of the module that connect, each made for `uri`.
+template <typename C>
+std::unique_ptr<C>
+make_client(qb::io::uri uri) {
+    if constexpr (std::is_same_v<C, qb::redis::tcp::cb_consumer>)
+        return std::make_unique<C>(std::move(uri), [](auto &&) {});
+    else
+        return std::make_unique<C>(std::move(uri));
+}
+
+/// What the awaits of one connect(), awaited by its name, answered in turn, and why.
+struct Answers {
+    std::vector<bool>        ok;
+    std::vector<std::string> why;
+
+    template <typename Awaiter>
+    void
+    add(Awaiter const &connecting, bool const answer) {
+        ok.push_back(answer);
+        why.push_back(connecting.message());
+    }
+};
+
+/// `auto connecting = client.connect(to); while (!co_await connecting) ...;`, twice at most.
+template <typename C>
+qb::io::async::task<void>
+connect_twice_at_most(C *client, qb::io::uri to, Answers *answers) {
+    auto connecting = client->connect(std::move(to));
+    while (answers->ok.size() < 2 && (answers->ok.empty() || !answers->ok.back())) {
+        const bool ok = co_await connecting;
+        answers->add(connecting, ok);
+    }
+}
+
+/// connect(to) made on an idle client, awaited while another attempt is in progress, and again once that one has failed.
+template <typename C>
+qb::io::async::task<void>
+connect_behind_another(C *client, qb::io::uri to, Answers *answers) {
+    auto connecting = client->connect(std::move(to));
+    client->connect([](bool) {}, 200ms);
+    bool ok = co_await connecting;
+    answers->add(connecting, ok);
+    while (client->state() != qb::io::connection_state::down)
+        co_await qb::io::async::sleep(5ms);
+    ok = co_await connecting;
+    answers->add(connecting, ok);
+}
+
 /// A callback command whose outcome the case reads back.
 struct Outcome {
     int         calls = 0;
@@ -312,6 +360,21 @@ protected:
         return verdict;
     }
 };
+
+/// What a connect() answers is one contract for the client and the two consumers.
+template <typename C>
+class ConnectOfEachClient : public ReconnectContract {
+protected:
+    /// The client connected to `server`; null when it is not.
+    static std::unique_ptr<Peer>
+    connected(C &client, FakeRedis &server) {
+        client.connect([](bool) {});
+        auto peer = server.accept();
+        return peer && run_until([&] { return client.is_connected(); }) ? std::move(peer) : nullptr;
+    }
+};
+using EachClient = ::testing::Types<Client, qb::redis::tcp::cb_consumer, qb::redis::tcp::co_consumer>;
+TYPED_TEST_SUITE(ConnectOfEachClient, EachClient);
 
 } // namespace reconnect_contract_test
 
@@ -1306,6 +1369,49 @@ TEST_F(ReconnectContract, AConnectGivenAnAddressChangesNothingOfTheClientBeforeI
     EXPECT_EQ(meanwhile, server.uri().source());
     EXPECT_EQ(client.uri().source(), other.uri().source()) << "the address is the client's once its attempt has begun";
     EXPECT_FALSE(server.has_pending_connection(0ms));
+}
+
+// ---------------------------------------------------------------------------------------- QB-1308: a connect awaited later, or again
+
+// The address given to a connect is the one each of its awaits dials. The first await moved it out: the second dialled an
+// empty address, which became the client's.
+TYPED_TEST(ConnectOfEachClient, AnAddressIsDialledByEveryAwaitOfTheConnectItWasGivenTo) {
+    FakeRedis server, other;
+    auto      client = make_client<TypeParam>(server.uri());
+    client->with_auth("s3cret");
+    Answers answers;
+    qb::io::async::coro_scheduler().spawn(connect_twice_at_most(client.get(), other.uri(), &answers));
+    for (auto const &reply : {std::string{"-WRONGPASS not yet\r\n"}, kOk}) {
+        auto peer = other.accept();
+        ASSERT_TRUE(peer) << "an await did not dial the address of its connect, answers so far: " << answers.ok.size();
+        ASSERT_EQ(peer->expect(1).size(), 1u);
+        peer->send(reply);
+        const auto told = answers.ok.size() + 1;
+        ASSERT_TRUE(run_until([&] { return answers.ok.size() == told; }));
+        EXPECT_EQ(client->uri().source(), other.uri().source());
+    }
+    EXPECT_EQ(answers.ok, (std::vector<bool>{false, true}));
+    EXPECT_FALSE(server.has_pending_connection(0ms));
+}
+
+// Refused because another attempt was in progress, it has its address still.
+TYPED_TEST(ConnectOfEachClient, AConnectRefusedWhileAnotherIsInProgressKeepsItsAddress) {
+    FakeRedis server, other;
+    auto      client = make_client<TypeParam>(server.uri());
+    client->with_auth("s3cret");
+    Answers answers;
+    qb::io::async::coro_scheduler().spawn(connect_behind_another(client.get(), other.uri(), &answers));
+    auto first = server.accept();
+    ASSERT_TRUE(first);
+    ASSERT_EQ(first->expect(1).size(), 1u); // AUTH, never answered: that attempt ends at its deadline
+    auto second = other.accept();
+    ASSERT_TRUE(second) << "the second await did not dial the address of its connect";
+    ASSERT_EQ(second->expect(1).size(), 1u);
+    second->send(kOk);
+    ASSERT_TRUE(run_until([&] { return answers.ok.size() == 2; }));
+    EXPECT_EQ(answers.ok, (std::vector<bool>{false, true}));
+    EXPECT_EQ(answers.why[0], "a connection, a handshake or a run is already in progress");
+    EXPECT_EQ(client->uri().source(), other.uri().source());
 }
 
 // ---------------------------------------------------------------------------------------- QB-1284: why a connect failed

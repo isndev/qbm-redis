@@ -2168,7 +2168,7 @@ public:
             _wake.prepare(h);
             _done         = std::make_shared<connect_completion>();
             _done->waiter = h;
-            if (_client.begin_connect_(_timeout, _done, std::move(_uri)))
+            if (_client.begin_connect_(_timeout, _done, _uri)) // a copy: each await dials the address it was given (Huly QB-1308)
                 return true;
             _done->waiter  = {};
             _done->message = busy_text;
