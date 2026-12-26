@@ -43,12 +43,19 @@
  *     reconnection and ends only when the consumer goes down, with down_reason();
  *   - R7: a full queue drops, on_message_dropped fires for each loss, and ONE marker carrying the count sits
  *     where the messages were lost.
+ *
+ * And the end of a stream (Huly QB-1284), each case but the last two failing on the code before it: a stream that ends on
+ * a hole no marker told -- messages dropped and none received after, a reconnection the queue had no room to tell -- gives
+ * that marker once, after what was queued and before nullopt, to a reader that comes later and to one that was parked; the
+ * loss the stream ended on is told to the next lifecycle, as when nothing was dropped; what nobody read before the next
+ * lifecycle is told there once; a consumer destroyed with a hole pending, or by on_gap as the marker is given, is not read.
  */
 
 #include <gtest/gtest.h>
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -132,6 +139,17 @@ qb::io::async::task<void>
 drain(qb::redis::tcp::co_consumer *consumer, Drain *out) {
     while (auto msg = co_await consumer->receive())
         out->got.push_back(item(*msg));
+    out->ended = true;
+}
+
+/// The receive loop of a reader that stops at the first gap marker: it calls receive() no more after it.
+qb::io::async::task<void>
+drain_to_a_gap(qb::redis::tcp::co_consumer *consumer, Drain *out) {
+    while (auto msg = co_await consumer->receive()) {
+        out->got.push_back(item(*msg));
+        if (msg->is_gap())
+            break;
+    }
     out->ended = true;
 }
 
@@ -448,4 +466,198 @@ TEST_F(CoConsumerLifecycle, AReconnectionReplaysTheConfirmedShardChannelsOneByOn
     ASSERT_TRUE(run_until([&] { return all_gone; })) << "resolved on the second confirmation, the one per predicted shard";
     EXPECT_EQ(consumer.pending_reply_count(), 0u);
     consumer.disconnect();
+}
+
+// ---------------------------------------------------------------------------------------- QB-1284
+
+// The queue is full, the last messages are dropped, and the consumer goes down before another arrives: no marker ever had
+// a place in the queue. The stream says so before it ends, once.
+TEST_F(CoConsumerLifecycle, AStreamThatEndsOnDroppedMessagesSaysSoBeforeItEnds) {
+    LoopbackServer                server;
+    qb::redis::tcp::co_consumer   consumer{qb::io::uri{server.uri()}, 4};
+    std::vector<qb::io::gap_info> gaps;
+    consumer.on_gap([&gaps](qb::io::gap_info const &g) { gaps.push_back(g); });
+    ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
+    auto peer = server.accept_one();
+
+    for (int i = 0; i < 7; ++i)
+        push(peer, "m" + std::to_string(i)); // capacity 4: m4, m5, m6 do not fit
+    settle(100ms);
+    ASSERT_EQ(consumer.stats().messages_dropped, 3u);
+    consumer.disconnect();
+    EXPECT_TRUE(gaps.empty()) << "told when it is given, not before";
+
+    Drain d;
+    qb::io::async::coro_scheduler().spawn(drain(&consumer, &d));
+    ASSERT_TRUE(run_until([&] { return d.ended; }));
+    EXPECT_EQ(d.got, (std::vector<std::string>{"m0", "m1", "m2", "m3", "<gap:overflow:3>"}))
+        << "a reader that counts what it lost from the markers must not see a clean end";
+    ASSERT_EQ(gaps.size(), 1u);
+    EXPECT_EQ(gaps[0].reason, qb::io::gap_reason::overflow);
+    EXPECT_EQ(gaps[0].lost, 3u);
+    EXPECT_EQ(consumer.stats().gaps, 1u);
+
+    Drain again;
+    qb::io::async::coro_scheduler().spawn(drain(&consumer, &again));
+    ASSERT_TRUE(run_until([&] { return again.ended; }));
+    EXPECT_TRUE(again.got.empty()) << "told once";
+    EXPECT_EQ(gaps.size(), 1u);
+    EXPECT_EQ(consumer.stats().gaps, 1u);
+}
+
+TEST_F(CoConsumerLifecycle, AReaderParkedWhenTheStreamEndsOnAHoleIsToldOfIt) {
+    LoopbackServer              server;
+    qb::redis::tcp::co_consumer consumer{qb::io::uri{server.uri()}, 1};
+    ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
+    auto peer = server.accept_one();
+
+    push(peer, "m0");
+    push(peer, "m1"); // capacity 1: dropped
+    settle(100ms);
+    ASSERT_EQ(consumer.stats().messages_dropped, 1u);
+
+    Drain d;
+    qb::io::async::coro_scheduler().spawn(drain(&consumer, &d));
+    ASSERT_TRUE(run_until([&] { return d.got.size() == 1; }));
+    settle(20ms); // parked on an empty queue
+    EXPECT_FALSE(d.ended);
+
+    consumer.disconnect();
+    ASSERT_TRUE(run_until([&] { return d.ended; }));
+    EXPECT_EQ(d.got, (std::vector<std::string>{"m0", "<gap:overflow:1>"}));
+    EXPECT_EQ(consumer.stats().gaps, 1u);
+}
+
+// The marker a stream ends on tells the messages dropped. The loss it ended on is the next lifecycle's to tell, at its ready,
+// as when nothing was dropped (AfterAReconnectReceiveServesTheNewConnection).
+TEST_F(CoConsumerLifecycle, TheLossAStreamEndedOnIsStillToldToTheNextLifecycle) {
+    LoopbackServer              server;
+    qb::redis::tcp::co_consumer consumer{qb::io::uri{server.uri()}, 4};
+    ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
+    auto first = server.accept_one();
+
+    for (int i = 0; i < 5; ++i)
+        push(first, "m" + std::to_string(i)); // m4 does not fit
+    settle(100ms);
+    consumer.disconnect();
+
+    Drain d;
+    qb::io::async::coro_scheduler().spawn(drain(&consumer, &d));
+    ASSERT_TRUE(run_until([&] { return d.ended; }));
+    EXPECT_EQ(d.got, (std::vector<std::string>{"m0", "m1", "m2", "m3", "<gap:overflow:1>"}));
+
+    ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
+    auto  second = server.accept_one();
+    Drain next;
+    qb::io::async::coro_scheduler().spawn(drain(&consumer, &next));
+    push(second, "after");
+    ASSERT_TRUE(run_until([&] { return next.got.size() == 2; }));
+    EXPECT_EQ(next.got, (std::vector<std::string>{"<gap:reconnect:0>", "after"}));
+    EXPECT_EQ(consumer.stats().gaps, 2u);
+
+    consumer.disconnect();
+    ASSERT_TRUE(run_until([&] { return next.ended; }));
+    EXPECT_EQ(next.got.size(), 2u) << "no message was dropped since: this stream ends on no hole";
+}
+
+// A reconnection the stream went past with a full queue: its marker had no room at ready, and no message came after.
+TEST_F(CoConsumerLifecycle, AStreamThatEndsPastAReconnectionItHadNoRoomToTellSaysSo) {
+    LoopbackServer              server;
+    qb::redis::tcp::co_consumer consumer{qb::io::uri{server.uri()}, 2};
+    consumer.enable_auto_reconnect(qb::redis::RetryPolicy{}.with_initial_delay(1ms).with_jitter(false));
+    std::vector<qb::io::gap_info> gaps;
+    consumer.on_gap([&gaps](qb::io::gap_info const &g) { gaps.push_back(g); });
+    ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
+    auto first = server.accept_one();
+
+    push(first, "a");
+    push(first, "b"); // the queue is full, and nothing was dropped
+    settle(100ms);
+    first.disconnect();
+    ASSERT_TRUE(run_until([&] { return consumer.stats().reconnects == 1 && consumer.is_connected(); }));
+    EXPECT_TRUE(gaps.empty()) << "no room for the marker and the message behind it";
+    consumer.disconnect();
+
+    Drain d;
+    qb::io::async::coro_scheduler().spawn(drain(&consumer, &d));
+    ASSERT_TRUE(run_until([&] { return d.ended; }));
+    EXPECT_EQ(d.got, (std::vector<std::string>{"a", "b", "<gap:reconnect:0>"}));
+    ASSERT_EQ(gaps.size(), 1u);
+    EXPECT_EQ(gaps[0].reason, qb::io::gap_reason::reconnect);
+    EXPECT_EQ(consumer.stats().gaps, 1u);
+}
+
+// What was dropped and that nobody read before the next lifecycle is told in it, by one marker, as it was: the stream that
+// ended was not read to its end.
+TEST_F(CoConsumerLifecycle, DropsNobodyReadBeforeTheNextLifecycleAreToldInItOnce) {
+    LoopbackServer                server;
+    qb::redis::tcp::co_consumer   consumer{qb::io::uri{server.uri()}, 4};
+    std::vector<qb::io::gap_info> gaps;
+    consumer.on_gap([&gaps](qb::io::gap_info const &g) { gaps.push_back(g); });
+    ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
+    auto first = server.accept_one();
+
+    for (int i = 0; i < 6; ++i)
+        push(first, "m" + std::to_string(i)); // m4 and m5 do not fit
+    settle(100ms);
+    consumer.disconnect();
+    ASSERT_TRUE(qb::io::async::run_sync(consumer.connect()));
+    auto second = server.accept_one();
+
+    Drain d;
+    qb::io::async::coro_scheduler().spawn(drain(&consumer, &d));
+    ASSERT_TRUE(run_until([&] { return d.got.size() == 4; }));
+    push(second, "after");
+    ASSERT_TRUE(run_until([&] { return d.got.size() == 6; }));
+    EXPECT_EQ(d.got, (std::vector<std::string>{"m0", "m1", "m2", "m3", "<gap:reconnect:2>", "after"}));
+    consumer.disconnect();
+    ASSERT_TRUE(run_until([&] { return d.ended; }));
+    EXPECT_EQ(d.got.size(), 6u);
+    EXPECT_EQ(gaps.size(), 1u);
+}
+
+// A receive() parked when its consumer is destroyed resumes into nullopt, and reads nothing of the consumer: not its pending
+// gap either.
+TEST_F(CoConsumerLifecycle, AParkedReceiveOfAConsumerDestroyedWithAHolePendingReadsNothingOfIt) {
+    LoopbackServer server;
+    auto           consumer = std::make_unique<qb::redis::tcp::co_consumer>(qb::io::uri{server.uri()}, 1);
+    ASSERT_TRUE(qb::io::async::run_sync(consumer->connect()));
+    auto peer = server.accept_one();
+
+    push(peer, "m0");
+    push(peer, "m1"); // dropped: a hole is pending
+    settle(100ms);
+    Drain d;
+    qb::io::async::coro_scheduler().spawn(drain(consumer.get(), &d));
+    ASSERT_TRUE(run_until([&] { return d.got.size() == 1; }));
+    settle(20ms);
+
+    consumer.reset();
+    ASSERT_TRUE(run_until([&] { return d.ended; }));
+    EXPECT_EQ(d.got, (std::vector<std::string>{"m0"}));
+}
+
+// on_gap is told as the marker is given, and may destroy the consumer there: the marker is given all the same.
+TEST_F(CoConsumerLifecycle, OnGapMayDestroyTheConsumerAsTheMarkerOfItsEndIsGiven) {
+    LoopbackServer server;
+    auto           consumer = std::make_unique<qb::redis::tcp::co_consumer>(qb::io::uri{server.uri()}, 1);
+    int            told     = 0;
+    consumer->on_gap([&](qb::io::gap_info const &) {
+        ++told;
+        consumer.reset();
+    });
+    ASSERT_TRUE(qb::io::async::run_sync(consumer->connect()));
+    auto peer = server.accept_one();
+
+    push(peer, "m0");
+    push(peer, "m1"); // dropped
+    settle(100ms);
+    consumer->disconnect();
+
+    Drain d;
+    qb::io::async::coro_scheduler().spawn(drain_to_a_gap(consumer.get(), &d));
+    ASSERT_TRUE(run_until([&] { return d.ended; }));
+    EXPECT_EQ(d.got, (std::vector<std::string>{"m0", "<gap:overflow:1>"}));
+    EXPECT_EQ(told, 1);
+    EXPECT_FALSE(consumer);
 }

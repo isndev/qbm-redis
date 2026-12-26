@@ -1676,6 +1676,11 @@ TYPED_TEST(RefusedConsumer, EveryMessageIsGivenOrToldLost) {
             EXPECT_EQ(f.got.size() + f.lost(), 5u) << f.got.size() << " given, " << f.lost() << " told lost";
             EXPECT_EQ(f.consumer.stats().messages_received, 5u);
             EXPECT_EQ(f.consumer.stats().messages_dropped, f.lost());
+        } else if constexpr (Feed<TypeParam>::awaited) {
+            // The link was lost and the stream ended: what it had dropped with no message behind is told before its end.
+            EXPECT_TRUE(f.until([&] { return f.stream_ended; }));
+            EXPECT_EQ(f.got.size() + f.lost(), f.consumer.stats().messages_received) << f.got.size() << " given, " << f.lost() << " told lost";
+            EXPECT_EQ(f.consumer.stats().messages_dropped, f.lost());
         }
         if (!refused) {
             EXPECT_EQ(f.got.size(), 5u);

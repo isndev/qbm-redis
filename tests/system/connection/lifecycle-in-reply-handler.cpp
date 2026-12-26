@@ -809,7 +809,8 @@ TEST_F(LifecycleInReplyHandler, ACoroutineConsumersGapCallbackThatDisconnectsIsT
             scene.play(consumer, push_message("news", "early") + "+OK\r\n");
             std::vector<std::string> expected{"on_gap"};
             if (again) {
-                if (capacity > 1) // the unread marker leaves no room for another in a queue of one: that gap waits
+                // The unread marker leaves no room for another in a queue of one: that gap waits for the end of the stream.
+                if (capacity > 1)
                     expected.push_back("on_gap");
                 expected.insert(expected.end(), {"up", "next:up", "held", "back"});
             }
@@ -823,7 +824,8 @@ TEST_F(LifecycleInReplyHandler, ACoroutineConsumersGapCallbackThatDisconnectsIsT
                     over = true;
                 }(consumer, received, over));
             ASSERT_TRUE(run_until([&] { return over; }));
-            EXPECT_EQ(received, std::vector<std::string>(again && capacity > 1 ? 2 : 1, "marker")) << "the ended link's message was queued";
+            // The gap a queue of one had no room for is given in front of the stream's end: no marker had told it (Huly QB-1284).
+            EXPECT_EQ(received, std::vector<std::string>(again ? 2 : 1, "marker")) << "the ended link's message was queued";
         }
 }
 

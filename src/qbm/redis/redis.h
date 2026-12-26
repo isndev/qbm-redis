@@ -4068,6 +4068,12 @@ protected:
         const qb::io::gap_info gap = _gap;
         _gap_pending               = false;
         _gap                       = qb::io::gap_info{};
+        gap_told_(gap);
+    }
+
+    /// A marker has entered the stream, or ended it: counted, and on_gap is told. Last: the hook may destroy the consumer.
+    void
+    gap_told_(qb::io::gap_info const gap) {
         ++this->stats_mut_().gaps;
         const auto hook = _on_gap; // shared with this call: the hook may replace itself, or destroy the consumer
         if (!hook)
@@ -4701,7 +4707,8 @@ public:
      * @brief Called each time a gap marker enters the stream, with what it carries (R5, R7).
      * @details A reconnection leaves a gap of unknown size (`gap_reason::reconnect`); a full queue one of
      *          `lost` dropped messages (`gap_reason::overflow`). Consecutive losses coalesce into one marker.
-     *          Told just before `cb_consumer`'s `on_message` is given the marker, or once `co_consumer`'s queue has taken it. A
+     *          Told just before `cb_consumer`'s `on_message` is given the marker, once `co_consumer`'s queue has taken it, or
+     *          as its `receive()` gives the marker of a hole the stream ended on. A
      *          `disconnect()` made here is the last word on that link: the message behind the marker goes with it, and so
      *          does the marker of a `cb_consumer`; a `co_consumer` still receives the marker it had queued.
      */
@@ -4854,8 +4861,9 @@ public:
  * when the buffer is full (otherwise a warning is logged).
  *
  * A disconnect -- disconnect(), a peer drop -- closes the queue: receive() yields
- * what was already received, then std::nullopt for as long as the consumer stays
- * disconnected, so the loop above ends. After the next connect() (or an
+ * what was already received, the gap marker of messages dropped that none told yet,
+ * then std::nullopt for as long as the consumer stays disconnected, so the loop
+ * above ends. After the next connect() (or an
  * auto-reconnect) receive() serves the new connection, starting with anything
  * received before the disconnect and not yet read. Subscriptions are not replayed:
  * subscribe again.
@@ -4873,6 +4881,9 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
     size_t                                 _msg_capacity = DEFAULT_MSG_CAPACITY;
     std::unique_ptr<message_channel>       _msg_channel  = std::make_unique<message_channel>(DEFAULT_MSG_CAPACITY);
     detail::hook_of<message_drop_callback> _on_message_dropped;
+    /// The pending gap holds a reconnection the stream went past -- ready again, and no room for its marker: a hole inside
+    /// the stream, as a dropped message is, where the loss of the last link is only what the stream ended on.
+    bool _hole_untold = false;
 
     /**
      * @brief Queue the pending gap's marker, with room left for the item behind it (R5, R7).
@@ -4887,8 +4898,34 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
             return false; // no room for the marker AND what follows it: keep coalescing
         if (!queued_(this->gap_marker_()))
             return false;
+        _hole_untold = false;
         this->gap_flushed_();
         return true;
+    }
+
+    /// Whether the stream, if it ended now, would end on a hole no marker told: messages dropped, or a reconnection it went past.
+    [[nodiscard]] bool
+    ends_on_a_hole_() const noexcept {
+        return this->_gap_pending && (this->_gap.lost != 0 || _hole_untold);
+    }
+
+    /**
+     * @brief The marker of the hole a stream ended on, which the queue never had a place for: given once, by receive(), in
+     *        front of the stream's end (Huly QB-1284).
+     * @details It says what a marker queued before the last link was lost would have said: `overflow` and the messages
+     *          dropped, `reconnect` when the stream went past one. The loss the stream ended on stays pending, for the next
+     *          lifecycle's ready, as when nothing was dropped. on_gap is told last: it may destroy the consumer.
+     */
+    [[nodiscard]] QB_NOINLINE qb::redis::message
+                              last_gap_() {
+        qb::redis::message marker;
+        marker.kind        = qb::redis::message_kind::gap;
+        marker.gap         = qb::io::gap_info{_hole_untold ? qb::io::gap_reason::reconnect : qb::io::gap_reason::overflow, this->_gap.lost};
+        _hole_untold       = false;
+        this->_gap         = qb::io::gap_info{};
+        this->_gap_pending = this->ever_ready_();
+        this->gap_told_(marker.gap);
+        return marker;
     }
 
     /// Whether `item` joined the queue. A place there is no memory for is a place there is not (Huly QB-1284).
@@ -4934,14 +4971,15 @@ class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>
         drop_message_(std::move(msg));
     }
 
-    /// Ready: the pending gap's marker joins the stream even when no message follows yet.
+    /// Ready: the pending gap's marker joins the stream even when no message follows yet. With no room for it, the stream
+    /// goes on past the reconnection it tells.
     void
     consumer_ready_() {
-        if (this->_gap_pending)
-            (void) queue_gap_();
+        if (this->_gap_pending && !queue_gap_())
+            _hole_untold = this->_gap.reason == qb::io::gap_reason::reconnect;
     }
 
-    /// Down: the stream ends -- receive() delivers what was queued, then std::nullopt (R6).
+    /// Down: the stream ends -- receive() delivers what was queued, the marker of a hole none told, then std::nullopt (R6).
     void
     consumer_down_() {
         _msg_channel->close();
@@ -5012,6 +5050,12 @@ public:
      *         queued is read -- `down_reason()` says why. A loss an armed run
      *         recovers from does not end it (Huly QB-126b).
      *
+     * A stream that ends on a hole no marker told -- the queue was full, or had no
+     * memory, when messages were dropped, and none came after; or it went past a
+     * reconnection the same way -- gives that marker once, after what was queued and
+     * before the first nullopt: it is counted and `on_gap` told then (Huly QB-1284).
+     * The loss of the link the stream ended on is no such hole.
+     *
      * Direct coroutine member (NOT an immediately-invoked lambda `[this]{...}()`):
      * the lambda closure would be a temporary destroyed at the end of this call,
      * leaving the coroutine frame referencing freed memory for `this`
@@ -5020,7 +5064,19 @@ public:
      */
     [[nodiscard]] qb::io::async::task<std::optional<qb::redis::message>>
     receive() {
-        co_return co_await _msg_channel->recv();
+        // What is queued is taken at once: nothing runs in between, and no wait is made.
+        if (auto queued = _msg_channel->try_recv())
+            co_return queued;
+        if (!_msg_channel->is_closed()) {
+            const auto alive  = this->connector_alive(); // the consumer may be destroyed while this waits
+            auto       waited = co_await _msg_channel->recv();
+            if (waited || !*alive)
+                co_return waited;
+        }
+        // The stream has ended, and what it queued is read: the hole it ended on, once, then nothing.
+        if (_msg_channel->is_closed() && ends_on_a_hole_()) [[unlikely]]
+            co_return last_gap_();
+        co_return std::nullopt;
     }
 
     ~RedisCoroConsumer() {
