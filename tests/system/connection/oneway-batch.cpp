@@ -35,7 +35,10 @@
  *   - a lost link and the command timeout fail the batch; a batch submitted while connecting is held and leaves once
  *     the client is ready; an idle client fails it on the next loop pass;
  *   - a RESP3 push arriving during the batch is not taken for a reply;
- *   - the coroutine form completes the same way.
+ *   - the coroutine form completes the same way;
+ *   - a batch that fails says whether it may be sent again (Huly QB-1284): yes when no octet of it left the client --
+ *     refused, the client idle or down, held and failed while it waited --, no once a link took it, whatever the error
+ *     reads: "command timed out" and "disconnected" are said of both.
  */
 
 #include <gtest/gtest.h>
@@ -174,6 +177,19 @@ struct Outcomes {
     status_sink(std::string what) {
         return [this, what = std::move(what)](qb::redis::Reply<qb::redis::status> &&r) {
             seen.push_back(what + (r.ok() ? std::string{" ok"} : " error:" + r.error()));
+        };
+    }
+};
+
+/// What a batch was told, and whether it may be sent again.
+struct Verdicts {
+    std::vector<std::string> seen; ///< "<what> ok" or "<what> error:<text>", then "[never left]" or "[may have run]"
+
+    auto
+    sink(std::string what) {
+        return [this, what = std::move(what)](qb::redis::Reply<qb::redis::oneway_result> &&r) {
+            seen.push_back(what + (r.ok() ? std::string{" ok"} : " error:" + r.error())
+                           + (r.result().safe_to_send_again ? " [never left]" : " [may have run]"));
         };
     }
 };
@@ -644,4 +660,129 @@ TEST_F(OnewayBatch, IsInMultiIsOpenedOnlyByAMultiNothingClosedSince) {
     peer->send("+OK\r\n-ERR MULTI calls can not be nested\r\n");
     ASSERT_TRUE(run_until([&] { return out.seen.size() == 4; }));
     EXPECT_TRUE(client.is_in_multi());
+}
+
+// ---- Whether a failed batch may be sent again (Huly QB-1284) ---------------------------------------------------
+
+TEST_F(OnewayBatch, ABatchRefusedOrFailedOnAClientThatIsNotConnectedMayBeSentAgain) {
+    FakeServer server;
+    Client     client{server.uri()};
+    Verdicts   told;
+
+    client.send_oneway(batch_of({{"k", "v"}}), told.sink("idle"));
+    ASSERT_TRUE(run_until([&] { return told.seen.size() == 1; }));
+    EXPECT_EQ(told.seen[0], "idle error:not connected [never left]");
+
+    auto peer = connect(client, server);
+    ASSERT_TRUE(peer);
+    client.multi([](auto &&) {});
+    client.send_oneway(batch_of({{"k", "v"}}), told.sink("in a multi"));
+    ASSERT_EQ(told.seen.size(), 2u);
+    EXPECT_EQ(told.seen[1].rfind("in a multi error:a MULTI is open", 0), 0u) << told.seen[1];
+    EXPECT_NE(told.seen[1].find(" [never left]"), std::string::npos) << told.seen[1];
+
+    client.disconnect();
+    client.send_oneway(batch_of({{"k", "v"}}), told.sink("down"));
+    ASSERT_TRUE(run_until([&] { return told.seen.size() == 3; }));
+    EXPECT_EQ(told.seen[2], "down error:disconnected [never left]");
+}
+
+TEST_F(OnewayBatch, ABatchRefusedUnderMonitorMayBeSentAgain) {
+    FakeServer server;
+    Client     client{server.uri()};
+    auto       peer = connect(client, server);
+    ASSERT_TRUE(peer);
+    Verdicts told;
+    int      lines = 0;
+
+    client.monitor([&](qb::redis::Reply<std::string> &&) { ++lines; });
+    EXPECT_EQ(peer->expect(1), (std::vector<Command>{{"MONITOR"}}));
+    peer->send("+OK\r\n");
+    ASSERT_TRUE(run_until([&] { return lines == 1; }));
+    client.send_oneway(batch_of({{"k", "v"}}), told.sink("monitor"));
+    ASSERT_EQ(told.seen.size(), 1u);
+    EXPECT_NE(told.seen[0].find(" [never left]"), std::string::npos) << told.seen[0];
+}
+
+// The two failures a caller cannot tell apart by their text: the same words, of a batch held that never left and of one
+// a link took.
+TEST_F(OnewayBatch, TheCommandTimeoutOfABatchHeldAndOfABatchSentReadTheSameAndOnlyTheFirstMayBeSentAgain) {
+    FakeServer server;
+    Verdicts   told;
+
+    Client held{server.uri()};
+    bool   release = false;
+    held.set_handshake([&](Client::handshake_client &) -> qb::io::async::task<bool> {
+        while (!release)
+            co_await qb::io::async::sleep(1ms);
+        co_return true;
+    });
+    held.set_command_timeout(100ms);
+    held.connect([](bool) {}, held.uri());
+    auto waiting = server.accept();
+    ASSERT_TRUE(waiting);
+    ASSERT_TRUE(run_until([&] { return held.state() == qb::io::connection_state::handshaking; }));
+    held.send_oneway(batch_of({{"k", "v"}}), told.sink("held"));
+    ASSERT_TRUE(run_until([&] { return told.seen.size() == 1; }));
+    EXPECT_EQ(told.seen[0], "held error:command timed out [never left]");
+    EXPECT_TRUE(waiting->expect(1, 100ms).empty()) << "nothing of it was written";
+    release = true;
+    ASSERT_TRUE(run_until([&] { return held.is_connected(); }));
+
+    Client sent{server.uri()};
+    auto   peer = connect(sent, server);
+    ASSERT_TRUE(peer);
+    sent.set_command_timeout(100ms);
+    sent.send_oneway(batch_of({{"k", "v"}}), told.sink("sent"));
+    EXPECT_EQ(peer->expect(3).size(), 3u);
+    ASSERT_TRUE(run_until([&] { return told.seen.size() == 2; }, 5000ms));
+    EXPECT_EQ(told.seen[1], "sent error:command timed out [may have run]");
+}
+
+// "disconnected" too is said of both.
+TEST_F(OnewayBatch, DisconnectedIsSaidOfABatchHeldAndOfABatchSentAndOnlyTheFirstMayBeSentAgain) {
+    FakeServer server;
+    Verdicts   told;
+
+    Client held{server.uri()};
+    held.connect([](bool) {}, held.uri());
+    held.send_oneway(batch_of({{"k", "v"}}), told.sink("held")); // connecting: held
+    EXPECT_EQ(held.stats().held, 1u);
+    held.disconnect();
+    ASSERT_EQ(told.seen.size(), 1u) << "what was held fails inside disconnect()";
+    EXPECT_EQ(told.seen[0], "held error:disconnected [never left]");
+
+    Client sent{server.uri()};
+    auto   peer = connect(sent, server);
+    ASSERT_TRUE(peer);
+    sent.send_oneway(batch_of({{"k", "v"}}), told.sink("sent"));
+    EXPECT_EQ(peer->expect(3).size(), 3u);
+    peer->sock.disconnect();
+    ASSERT_TRUE(run_until([&] { return told.seen.size() == 2; }));
+    EXPECT_EQ(told.seen[1], "sent error:disconnected [may have run]");
+}
+
+TEST_F(OnewayBatch, ABatchTheServerAnsweredIsNeverSafeToSendAgain) {
+    FakeServer server;
+    Client     client{server.uri()};
+    auto       peer = connect(client, server);
+    ASSERT_TRUE(peer);
+    Verdicts told;
+
+    client.send_oneway(batch_of({{"k", "v"}}), told.sink("confirmed"));
+    EXPECT_EQ(peer->expect(3).size(), 3u);
+    peer->send("+OK\r\n");
+    ASSERT_TRUE(run_until([&] { return told.seen.size() == 1; }));
+    EXPECT_EQ(told.seen[0], "confirmed ok [may have run]");
+
+    client.send_oneway(qb::redis::oneway_batch{}, told.sink("empty"));
+    ASSERT_EQ(told.seen.size(), 2u);
+    EXPECT_EQ(told.seen[1], "empty ok [may have run]") << "nothing failed: nothing to send again";
+
+    client.send_oneway(batch_of({{"k", "v"}}), told.sink("not honoured"));
+    EXPECT_EQ(peer->expect(3).size(), 3u);
+    peer->send("-ERR unknown subcommand\r\n");
+    ASSERT_TRUE(run_until([&] { return told.seen.size() == 3; }));
+    EXPECT_EQ(told.seen[2].rfind("not honoured error:the server did not honour CLIENT REPLY OFF", 0), 0u) << told.seen[2];
+    EXPECT_NE(told.seen[2].find(" [may have run]"), std::string::npos) << told.seen[2];
 }

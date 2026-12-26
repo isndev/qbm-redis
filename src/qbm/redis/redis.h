@@ -335,6 +335,12 @@ oneway_refusal(std::string_view const verb) noexcept {
 struct oneway_result {
     /// The commands the batch carried.
     std::size_t commands = 0;
+    /// Whether the batch may be sent again with no command of it run twice. True only for a failure that left no octet of
+    /// the batch on a link: refused, the client idle or down, the batch held and failed there -- the client went down, or
+    /// the command timeout fell while it waited. False once a link took it, lost or timed out there (how much of it ran is
+    /// unknown), and for a batch the server confirmed. The error's text does not tell them apart: "command timed out"
+    /// and "disconnected" are both said of a batch that left and of one that did not.
+    bool safe_to_send_again = false;
 };
 
 /**
@@ -1752,7 +1758,7 @@ protected:
             --_failing_soon;
             const last_call last{*this, *shared};
             try {
-                (*shared)->fail(reason);
+                (*shared)->fail_unsent(reason);
             } catch (const std::exception &ex) {
                 QB_LOG_WARN("[qbm][redis] callback error: " << ex.what());
             } catch (...) {
@@ -2697,7 +2703,7 @@ private:
     refuse_(std::unique_ptr<IReply> handler, std::uint16_t const verb, std::string const &reason) {
         complete_failed_(verb, verb_family_(verb), qb::mono_time{}, reason);
         const last_call last{*this, handler};
-        handler->fail(reason);
+        handler->fail_unsent(reason);
     }
 
     /// The histograms and the hook. An exception escaping the hook is contained and logged.
@@ -3124,7 +3130,7 @@ private:
         }
         const last_call last{*this, entry.handler};
         try {
-            entry.handler->fail(reason);
+            entry.handler->fail_unsent(reason);
         } catch (const std::exception &ex) {
             QB_LOG_WARN("[qbm][redis] callback error: " << ex.what());
         } catch (...) {
@@ -3320,7 +3326,8 @@ private:
      *          `CLIENT REPLY OFF` that opened it -- a proxy without the command, an ACL that denies it: then the
      *          batch's own replies follow, unclaimed, and every later reply would complete the wrong command. The
      *          link is dropped first, so what was sent behind the batch fails as on a lost connection and none of
-     *          those replies is read.
+     *          those replies is read. A batch that fails says whether it may be sent again
+     *          (`oneway_result::safe_to_send_again`): only one told that it never left (`fail_unsent()`) may.
      */
     template <typename Func>
     class OnewayReply final : public detail::ending_reply {
@@ -3337,9 +3344,16 @@ private:
             , _client(client)
             , _alive(std::move(alive)) {}
 
+        /// A link took the batch and was lost, or timed out, before the ON's reply: how much of it ran is unknown.
         void
         fail(const std::string &reason) final {
-            _func(Reply<oneway_result>{false, oneway_result{_commands}, nullptr, detail::told_text(reason)});
+            _func(Reply<oneway_result>{false, oneway_result{_commands, false}, nullptr, detail::told_text(reason)});
+        }
+
+        /// Refused, or held and failed there: no octet of the batch left the client.
+        void
+        fail_unsent(const std::string &reason) final {
+            _func(Reply<oneway_result>{false, oneway_result{_commands, true}, nullptr, detail::told_text(reason)});
         }
 
         void
@@ -3581,7 +3595,9 @@ public:
      *     would queue the batch inside the transaction) --, when the client is
      *     down or the link is lost first (how much of the batch ran is then unknown), at the command timeout, or
      *     when the server answers the ON otherwise than `+OK` (it did not honour `CLIENT REPLY OFF`: the link is
-     *     dropped, see the error).
+     *     dropped, see the error). `result().safe_to_send_again` then says whether no octet of the batch left the
+     *     client -- refused, the client idle or down, held and failed while it waited -- so that sending it again
+     *     runs nothing twice; it is false once a link took the batch, whatever the error reads.
      * An empty batch sends nothing and succeeds at once. While the client is not ready the batch is held like any
      * command, and leaves once it is; a reconnected link starts with replies on. The batch is one command for the
      * command timeout and the counts: its ON completes in `stats().commands` (family `server`), and `stats().oneway`

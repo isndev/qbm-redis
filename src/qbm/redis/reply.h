@@ -1564,6 +1564,13 @@ public:
         (void) reason;
         operator()(nullptr);
     }
+    /// Fail a command no octet of which left the client -- refused, or held and failed while it waited: fail() by default.
+    /// For a handler that tells its caller whether sending again is safe (a one-way batch's): what is failed any other
+    /// way may have reached the server.
+    virtual void
+    fail_unsent(const std::string &reason) {
+        fail(reason);
+    }
     /// The command is over: this handler, which its owner has released, ends -- once the client's read is over, if it reads.
     virtual void
     end(detail::ended_callables &) noexcept {
