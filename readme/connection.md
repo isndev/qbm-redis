@@ -160,9 +160,13 @@ On a client that is **already ready** every form answers `true` at once and star
 the callback form too (since 3.4; it answered `false`, so `if (!co_await redis.connect()) redis.disconnect();` dropped a
 healthy session). A form given an address answers `true` there only when it is the address the session was made for --
 the same host, whatever its case, and port, or the same Unix socket; the scheme is no part of it --, else `false`,
-logged, the session left as it is. That form is judged when it is made and changes nothing of the client before its
-attempt begins: made while an attempt is in progress it answers `false` whenever it is awaited, and made on a client
-idle or down it keeps the address, which becomes `uri()` when its own attempt begins (`set_uri()` sets it at once).
+logged, the session left as it is. `true` is said of a session that has its link when it is said: a callback whose
+session ended between the call and its turn is told `false`, and so is a connect made or awaited under a callback after
+the link was dropped (a command timeout, a one-way batch the server did not honour), as while an attempt is in progress.
+A named awaiter may be awaited again, and **each await answers of the client as it is then**: `true` on a ready client,
+whatever an earlier await answered, else one more attempt. It keeps the address it was given and dials it each time; the
+address becomes `uri()` when an attempt begins, not at the call (`set_uri()` sets it at once). Given an address while an
+attempt is in progress, it is refused there and then: it answers `false` until an await finds the client ready.
 There is no exception on a failed connect — check the boolean. Commands submitted before it resolves are not lost:
 they are **held**, and leave after the handshake (below).
 

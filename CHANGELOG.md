@@ -240,14 +240,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   its 3 s the same way. Zero or less still means the 3 s of `connect()`.
 
 - **`connect()` on a client that is already ready answers `true`, and one given another address is refused (Huly
-  QB-1284).** A ready client answered `false` to every connect form, as of a connection that failed: `if (!co_await
+  QB-1284, QB-1308).** A ready client answered `false` to every connect form, as of a connection that failed: `if (!co_await
   redis.connect()) redis.disconnect();` dropped a healthy session. `connect()`, `connect(timeout)`,
   `connect(callback)` and `connect_with_retry()` now answer `true` there and start nothing. A form given an address
   answers `true` only when it is the one the session was made for -- its host and port, or its Unix socket --, else
-  `false`, logged, the session left as it is. That form is judged when it is made: while an attempt is in progress it is
-  refused whenever it is awaited, and on a client idle or down the address becomes the client's when its attempt
-  begins, where `connect(uri)` moved `uri()` at the call. The awaitable forms are `[[nodiscard]]`. As qbm-pgsql
-  answers.
+  `false`, logged, the session left as it is. Each await of a named connect answers of the client as it is then, and
+  dials the address it was given, which becomes the client's when that attempt begins; `connect(uri)` moved `uri()` at
+  the call. One made while an attempt is in progress is refused until the client is ready. `true` is told of a session
+  that still has its link, to a callback too. The awaitable forms are `[[nodiscard]]`.
 
 - **A reply that is a temporary gives its error and its result by value (Huly QB-1308).** `auto const &why =
   (co_await redis.get(k)).error();` and `for (auto const &m : (co_await redis.smembers(k)).result())` kept a reference

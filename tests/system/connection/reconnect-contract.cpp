@@ -46,8 +46,11 @@
  *   - QB-1284: the connect timeout is one clock an attempt -- each attempt of a run has the whole of it, and a policy
  *     that gives zero or less takes the client's own 3 s;
  *   - QB-1284: every connect form answers `true` on a client that is already ready, and starts nothing; one given an
- *     address answers `true` only when it is the session's own, is judged when it is made, and changes nothing of the
- *     client before its attempt begins;
+ *     address answers `true` only when it is the session's own, and changes nothing of the client before its attempt
+ *     begins;
+ *   - QB-1308: each await of a connect answers of the client as it is then, and dials the address it was given; one made
+ *     while an attempt is in progress stays refused until an await finds the client ready. `true` is told of a session
+ *     that is there when it is told, and whose link has not been dropped;
  *   - QB-1284: a named connect awaiter says why it answered `false` -- `error()`, the transport's own when the transport
  *     failed, and `message()`, the words the work it held fails with, or why the call was refused at once;
  *   - QB-1284: `enable_auto_reconnect()` has the type it has in 3.3.0: it throws nothing.
@@ -55,6 +58,7 @@
 
 #include <gtest/gtest.h>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -315,6 +319,54 @@ connect_behind_another(C *client, qb::io::uri to, Answers *answers) {
     while (client->state() != qb::io::connection_state::down)
         co_await qb::io::async::sleep(5ms);
     ok = co_await connecting;
+    answers->add(connecting, ok);
+}
+
+/// Three connects given an address, made on an idle client and awaited in turn: two to `to`, one to `elsewhere`.
+template <typename C>
+qb::io::async::task<void>
+connect_three_at_once(C *client, qb::io::uri to, qb::io::uri elsewhere, Answers *answers) {
+    auto first = client->connect(to), second = client->connect(to), other = client->connect(std::move(elsewhere));
+    bool ok = co_await first;
+    answers->add(first, ok);
+    ok = co_await second;
+    answers->add(second, ok);
+    ok = co_await other;
+    answers->add(other, ok);
+}
+
+/// connect(to) made while the client connects, and awaited once it is ready.
+template <typename C>
+qb::io::async::task<void>
+connect_once_ready(C *client, qb::io::uri to, Answers *answers) {
+    auto connecting = client->connect(std::move(to));
+    while (client->state() != qb::io::connection_state::ready)
+        co_await qb::io::async::sleep(5ms);
+    const bool ok = co_await connecting;
+    answers->add(connecting, ok);
+}
+
+/// connect(), awaited until it has failed, then again once another connect has made the client ready.
+template <typename C>
+qb::io::async::task<void>
+connect_again_once_ready(C *client, Answers *answers) {
+    auto connecting = client->connect();
+    bool ok         = co_await connecting;
+    answers->add(connecting, ok);
+    while (client->state() != qb::io::connection_state::ready)
+        co_await qb::io::async::sleep(5ms);
+    ok = co_await connecting;
+    answers->add(connecting, ok);
+}
+
+/// connect(to) made on a ready client, and awaited once `ended()` holds.
+template <typename C>
+qb::io::async::task<void>
+connect_after(C *client, qb::io::uri to, std::function<bool()> ended, Answers *answers) {
+    auto connecting = client->connect(std::move(to));
+    while (!ended())
+        co_await qb::io::async::sleep(1ms);
+    const bool ok = co_await connecting;
     answers->add(connecting, ok);
 }
 
@@ -1327,8 +1379,8 @@ TEST_F(ReconnectContract, TheHostOfAnAddressIsTheSessionsOwnWhateverItsCase) {
     EXPECT_EQ(client.state(), qb::io::connection_state::ready);
 }
 
-// A form given an address is judged when it is made. Made while an attempt is in progress it is refused, whenever it is
-// awaited: awaited once that attempt had failed, it began one more to the address the client had, its own dropped.
+// A form given an address, made while an attempt is in progress, is refused there and then: awaited once that attempt had
+// failed, it began one more to the address the client had, its own dropped.
 TEST_F(ReconnectContract, AConnectGivenAnAddressWhileAnAttemptIsInProgressIsRefusedWheneverItIsAwaited) {
     FakeRedis server, other;
     Client    client{server.uri()};
@@ -1412,6 +1464,114 @@ TYPED_TEST(ConnectOfEachClient, AConnectRefusedWhileAnotherIsInProgressKeepsItsA
     EXPECT_EQ(answers.ok, (std::vector<bool>{false, true}));
     EXPECT_EQ(answers.why[0], "a connection, a handshake or a run is already in progress");
     EXPECT_EQ(client->uri().source(), other.uri().source());
+}
+
+// `auto a = redis.connect(uri), b = redis.connect(uri); co_await a; if (!co_await b) redis.disconnect();`: the client is ready at
+// that address when `b` is awaited, and `b` was told that an attempt was in progress.
+TYPED_TEST(ConnectOfEachClient, AConnectGivenAnAddressIsAnsweredByTheSessionThereIsWhenItIsAwaited) {
+    FakeRedis server, other;
+    auto      client = make_client<TypeParam>(server.uri());
+    Answers   answers;
+    qb::io::async::coro_scheduler().spawn(connect_three_at_once(client.get(), server.uri(), other.uri(), &answers));
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_TRUE(run_until([&] { return answers.ok.size() == 3; }));
+    EXPECT_EQ(answers.ok, (std::vector<bool>{true, true, false}));
+    EXPECT_EQ(answers.why,
+              (std::vector<std::string>{"", "", "the client is ready for another address (port differs): the session is left as it is"}));
+    EXPECT_TRUE(client->is_connected());
+    EXPECT_EQ(client->uri().source(), server.uri().source());
+    EXPECT_FALSE(server.has_pending_connection(50ms) || other.has_pending_connection(0ms)) << "it opened another connection";
+}
+
+// The same of one made while the attempt was in progress: refused then, it is answered by the session that attempt made.
+TYPED_TEST(ConnectOfEachClient, AConnectMadeUnderAnAttemptIsAnsweredByTheSessionThatAttemptMade) {
+    FakeRedis server, other;
+    auto      client = make_client<TypeParam>(server.uri());
+    client->with_auth("s3cret");
+    client->connect([](bool) {});
+    auto peer = server.accept();
+    ASSERT_TRUE(peer);
+    ASSERT_EQ(peer->expect(1).size(), 1u);
+    Answers own, elsewhere;
+    qb::io::async::coro_scheduler().spawn(connect_once_ready(client.get(), server.uri(), &own));
+    qb::io::async::coro_scheduler().spawn(connect_once_ready(client.get(), other.uri(), &elsewhere));
+    settle(20ms); // both are made
+    ASSERT_EQ(client->state(), qb::io::connection_state::handshaking);
+    peer->send(kOk);
+    ASSERT_TRUE(run_until([&] { return own.ok.size() == 1 && elsewhere.ok.size() == 1; }));
+    EXPECT_TRUE(own.ok[0]) << own.why[0];
+    EXPECT_FALSE(elsewhere.ok[0]);
+    EXPECT_EQ(elsewhere.why[0], "the client is ready for another address (port differs): the session is left as it is");
+    EXPECT_TRUE(client->is_connected());
+}
+
+// A connect without an address that has failed once is not told that failure again of a client that is ready.
+TYPED_TEST(ConnectOfEachClient, AConnectAwaitedAgainOnAClientThatIsReadyIsNotToldItsOwnEarlierFailure) {
+    FakeRedis server;
+    auto      client = make_client<TypeParam>(server.uri());
+    client->with_auth("s3cret");
+    Answers answers;
+    qb::io::async::coro_scheduler().spawn(connect_again_once_ready(client.get(), &answers));
+    auto first = server.accept();
+    ASSERT_TRUE(first);
+    ASSERT_EQ(first->expect(1).size(), 1u);
+    first->send("-WRONGPASS not yet\r\n");
+    ASSERT_TRUE(run_until([&] { return answers.ok.size() == 1; }));
+    client->connect([](bool) {});
+    auto second = server.accept();
+    ASSERT_TRUE(second);
+    ASSERT_EQ(second->expect(1).size(), 1u);
+    second->send(kOk);
+    ASSERT_TRUE(run_until([&] { return answers.ok.size() == 2; }));
+    EXPECT_EQ(answers.ok, (std::vector<bool>{false, true}));
+    EXPECT_EQ(answers.why[1], "");
+    EXPECT_TRUE(client->is_connected());
+}
+
+// `true` is said of a session, never of a client that is down: a connect made on a ready client and awaited once it is down
+// connects, as any connect awaited there. It answered `true`, and dialled nothing. Given another address, it dials that one.
+TYPED_TEST(ConnectOfEachClient, AConnectMadeOnAReadyClientAndAwaitedOnceItIsDownConnects) {
+    FakeRedis server, other;
+    for (FakeRedis *const to : {&server, &other}) {
+        auto client = make_client<TypeParam>(server.uri());
+        auto first  = this->connected(*client, server);
+        ASSERT_TRUE(first);
+        bool    ended = false;
+        Answers answers;
+        qb::io::async::coro_scheduler().spawn(connect_after(client.get(), to->uri(), [&] { return ended; }, &answers));
+        settle(20ms); // it is made
+        client->disconnect();
+        ASSERT_EQ(client->state(), qb::io::connection_state::down);
+        ended       = true;
+        auto second = to->accept();
+        EXPECT_TRUE(second) << "it was answered with no session, and dialled nothing";
+        ASSERT_TRUE(run_until([&] { return answers.ok.size() == 1; }));
+        EXPECT_TRUE(answers.ok[0]) << answers.why[0];
+        EXPECT_EQ(client->state(), second ? qb::io::connection_state::ready : qb::io::connection_state::down);
+        EXPECT_EQ(client->uri().source(), to->uri().source());
+    }
+}
+
+// Awaited while the client reconnects, it is refused as any connect made there.
+TYPED_TEST(ConnectOfEachClient, AConnectMadeOnAReadyClientAndAwaitedWhileItReconnectsIsRefused) {
+    FakeRedis server;
+    auto      client = make_client<TypeParam>(server.uri());
+    auto      first  = this->connected(*client, server);
+    ASSERT_TRUE(first);
+    client->with_auth("s3cret"); // the next link's handshake waits for an answer
+    client->enable_auto_reconnect(qb::redis::RetryPolicy{}.with_max_attempts(1));
+    Answers answers;
+    qb::io::async::coro_scheduler().spawn(
+        connect_after(client.get(), server.uri(), [&] { return client->state() == qb::io::connection_state::handshaking; }, &answers));
+    settle(20ms); // it is made
+    first->sock.disconnect();
+    auto second = server.accept();
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(run_until([&] { return answers.ok.size() == 1; }));
+    EXPECT_FALSE(answers.ok[0]) << "the client is not ready";
+    EXPECT_EQ(answers.why[0], "a connection, a handshake or a run is already in progress");
+    client->disconnect();
 }
 
 // The callback form answers from the loop, and the session it found at the call may be gone by then: `true` is told of a

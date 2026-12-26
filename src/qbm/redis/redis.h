@@ -2117,41 +2117,36 @@ public:
      *          handshake or a reconnection run is already in progress, and `true` at once on a client that is
      *          already ready (Huly QB-1284; it answered `false`, as of a lost connection).
      *
-     *          A form given an address is judged when it is made, and changes nothing of the client before its
-     *          attempt begins: on a ready client it answers `true` only when the address is the one the session was
-     *          made for -- its host, whatever its case, and its port, or the name of its Unix socket --, else `false`,
-     *          logged naming what differs, the session left as it is; while a connection, a handshake or a run is in
-     *          progress, `false`, whenever it is awaited; on a client idle or down it keeps the address, which becomes
-     *          the client's when its own attempt begins. A named awaiter says why it answered `false`: `error()`,
-     *          `message()`. Neither copyable nor movable: an awaiter's completion is its own, and a copy would settle
-     *          the original's (QB-1000).
+     *          Each await answers of the client as it is then (Huly QB-1308), and nothing of the client changes before an
+     *          attempt begins. A form given an address keeps it for all its awaits: on a ready client it answers `true`
+     *          only when the address is the one the session was made for -- its host, whatever its case, and its port, or
+     *          the name of its Unix socket --, else `false`, logged naming what differs, the session left as it is; on a
+     *          client idle or down it dials that address, which becomes the client's when the attempt begins. Made while
+     *          a connection, a handshake or a run is in progress it is refused there and then: it answers `false`
+     *          whenever it is awaited, until an await finds the client ready. A named awaiter says why it answered
+     *          `false`: `error()`, `message()`. Neither copyable nor movable: an awaiter's completion is its own, and a
+     *          copy would settle the original's (QB-1000).
      */
     struct connect_awaiter {
         connector                          &_client;
         qb::duration                        _timeout;
-        std::shared_ptr<connect_completion> _done;
-        std::optional<qb::io::uri>          _uri;     ///< the address of its attempt, the client's once that attempt begins
-        std::optional<bool>                 _decided; ///< what the call decided, on a client ready or busy: answered as is
-        std::string                         _refused; ///< why the call decided `false`
-        qb::io::async::detail::foreign_wait _wake{};  ///< of a coroutine type of the program: its wake's place, and its wake
+        std::shared_ptr<connect_completion> _done;             ///< of the last await, when it asked for an attempt
+        std::optional<qb::io::uri>          _uri;              ///< the address of its attempts, the client's once one begins
+        std::string                         _refused;          ///< why it answers `false` with no attempt asked for
+        bool                                _made_busy{false}; ///< refused by the call, until an await finds the client ready
+        qb::io::async::detail::foreign_wait _wake{};           ///< of a coroutine type of the program: its wake's place, and its wake
 
         explicit connect_awaiter(connector &client, qb::duration timeout = std::chrono::seconds(3))
             : _client(client)
             , _timeout(timeout) {}
         connect_awaiter(connector &client, qb::io::uri uri, qb::duration timeout = std::chrono::seconds(3))
             : _client(client)
-            , _timeout(timeout) {
-            if (client.in_session_()) {
-                char const *const part = client.refused_address_(uri);
-                _decided               = part == nullptr;
-                if (part != nullptr)
-                    _refused = std::string{"the client is ready for another address ("} + part + " differs): the session is left as it is";
-            } else if (client._state != qb::io::connection_state::idle && client._state != qb::io::connection_state::down) {
-                _decided = false; // its address cannot be the attempt's in progress
-                _refused = busy_text;
-            } else {
-                _uri = std::move(uri);
-            }
+            , _timeout(timeout)
+            , _uri(std::move(uri)) {
+            if (client.in_session_() || client._state == qb::io::connection_state::idle || client._state == qb::io::connection_state::down)
+                return;
+            _refused   = busy_text; // its address cannot be the attempt's in progress
+            _made_busy = true;
         }
         connect_awaiter(connect_awaiter const &)            = delete;
         connect_awaiter(connect_awaiter &&)                 = delete;
@@ -2163,15 +2158,27 @@ public:
                 _done->waiter = {}; // a frame destroyed while connecting is never resumed
         }
 
-        /// Nothing to wait for: the call decided, or a form without an address finds the client ready.
+        /// Never: await_suspend() decides, and resumes at once when there is nothing to wait for.
         bool
         await_ready() const noexcept {
-            return _decided.has_value() || (!_uri && _client.in_session_());
+            return false;
         }
 
         template <typename Promise>
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
+            _done.reset(); // what an earlier await was answered is no word on this one
+            if (_client.in_session_()) {
+                char const *const part = _uri ? _client.refused_address_(*_uri) : nullptr;
+                _made_busy             = false;
+                _refused.clear();
+                if (part != nullptr)
+                    _refused = std::string{"the client is ready for another address ("} + part + " differs): the session is left as it is";
+                return false;
+            }
+            if (_made_busy)
+                return false;
+            _refused.clear();
             qb::io::async::track_suspension(h, "redis connect");
             _wake.prepare(h);
             _done         = std::make_shared<connect_completion>();
@@ -2186,7 +2193,7 @@ public:
         bool
         await_resume() noexcept {
             _wake.resumed();
-            return _decided ? *_decided : !_done || _done->ok; // no completion: it did not wait, the client was ready
+            return _done ? _done->ok : _refused.empty(); // no completion: no attempt was asked for
         }
 
         /**
@@ -2207,8 +2214,8 @@ public:
          * @brief Why the connect answered `false`, in words: what the work the client held fails with -- `connect failed
          *        -- the attempt: ` and how the attempt ended, `handshake refused: ` and the server's answer, `disconnected`
          *        for a `disconnect()` --, followed by the transport's own reason when it has one (OpenSSL's, the
-         *        resolver's); or why the call was refused at once. Empty when it answered `true`, and until it has
-         *        answered -- a form refused when it was made says so from then.
+         *        resolver's); or why the call was refused at once. Of its last await: empty when that answered `true`, and
+         *        until it has answered -- a form refused when it was made says so from then.
          */
         [[nodiscard]] std::string const &
         message() const noexcept {
