@@ -65,8 +65,8 @@ llm/qbm-redis.llm.api.md	redis.h:5853-5853	97c8e8c3b177	struct ssl {
 llm/qbm-redis.llm.api.md	redis.h:5892-5969	e2fdb39a535f	class node_pool {
 llm/qbm-redis.llm.api.md	redis.h:5971-5971	5162a55f7775	inline constexpr auto no_check = [](auto &&) {
 llm/qbm-redis.llm.api.md	redis.h:95-96	fec8f2f5d4ae	template <typename IO_>
-llm/qbm-redis.llm.api.md	reply.cpp:102-133	beeec2051461	parse_string_view_mismatch(const ReplyValue &reply) {
-llm/qbm-redis.llm.api.md	reply.cpp:67-76	d92ca935c8c4	unwrap_attributes(const ReplyValue &reply) noexcept {
+llm/qbm-redis.llm.api.md	reply.cpp:103-134	beeec2051461	parse_string_view_mismatch(const ReplyValue &reply) {
+llm/qbm-redis.llm.api.md	reply.cpp:68-77	d92ca935c8c4	unwrap_attributes(const ReplyValue &reply) noexcept {
 llm/qbm-redis.llm.api.md	reply.h:1120-1257	6f172527538f	redis_count(qb::redis::score const &) {
 llm/qbm-redis.llm.api.md	reply.h:122-122	8fb3eba7b399	class ProtoError : public Error {
 llm/qbm-redis.llm.api.md	reply.h:1323-1323	1a5512b24cb3	put_in_pipe(qb::allocator::pipe<char> &pipe, Args &&...args) {
@@ -105,7 +105,7 @@ llm/qbm-redis.llm.api.md	reply.h:868-1115	c137ddf46832	to_redis_string(qb::alloc
 llm/qbm-redis.llm.api.md	reply.h:92-92	dc9252aa4558	[[nodiscard]] std::optional<redirection> parse_redirection(std::strin...
 llm/qbm-redis.llm.api.md	reply.h:98-98	8eb7bb1bf680	class Error : public std::exception {
 llm/qbm-redis.llm.api.md	scripting_commands.h:37-37	ad1c3b4f6a52	class scripting_commands {
-llm/qbm-redis.llm.api.md	server_commands.h:43-43	6b7e173c7bf2	class server_commands {
+llm/qbm-redis.llm.api.md	server_commands.h:42-42	6b7e173c7bf2	class server_commands {
 llm/qbm-redis.llm.api.md	server_reply.h:106-106	85cf63923001	class ValueExtractor {
 llm/qbm-redis.llm.api.md	server_reply.h:274-280	b725f32cfd36	[[nodiscard]] bool extract_string_value(const parser::Value &input, s...
 llm/qbm-redis.llm.api.md	server_reply.h:290-337	463bed51ccbf	extract_string(const parser::Value &input) {
@@ -166,7 +166,7 @@ llm/qbm-redis.llm.md	server_reply.h:362-395	a1f6d9ee0ec3	class AsyncResult {
 llm/qbm-redis.llm.md	server_reply.h:406-409	79d03de029e8	/// @throws std::logic_error if has_error() is true, in C++20 and in ...
 llm/qbm-redis.llm.md	server_reply.h:443-458	a4739270dd02	class AsyncResult<void> {
 llm/qbm-redis.llm.md	server_reply.h:464-475	d632a814f9c9	[[nodiscard]] bool
-llm/qbm-redis.llm.md	src/qbm/redis/reply.cpp:67-76	d92ca935c8c4	unwrap_attributes(const ReplyValue &reply) noexcept {
+llm/qbm-redis.llm.md	src/qbm/redis/reply.cpp:68-77	d92ca935c8c4	unwrap_attributes(const ReplyValue &reply) noexcept {
 llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1409-1423	081505bfa2bb	[[nodiscard]] reply_ptr &
 llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1609-1634	6831dd760386	operator()(std::unique_ptr<ReplyValue> raw) final {
 llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1637-1642	03a196c4580b	QB_NOINLINE void

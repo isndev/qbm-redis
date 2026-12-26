@@ -12,9 +12,10 @@
  * @ingroup Redis
  */
 #include "reply.h"
+#include <algorithm>
 #include <charconv>
-#include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <qb/system/parse.h>
 #include "types.h"
 
@@ -447,18 +448,34 @@ parse(ParseTag<qb::redis::cluster_node>, const ReplyValue &reply) {
     }
 
     qb::redis::cluster_node node;
-    std::istringstream      iss(std::string(reply.as_string_view()));
-    std::string             token;
+    // By views, never a stream: a stream keeps a refused allocation to itself, and the node would read as malformed, or
+    // as one that serves fewer slots than it does (Huly QB-1284).
+    std::string_view line = reply.as_string_view();
+    // The next field of the line, empty past the last one.
+    auto const next = [&line]() -> std::string_view {
+        constexpr std::string_view blank = " \t\n\v\f\r";
+        line.remove_prefix(std::min(line.find_first_not_of(blank), line.size()));
+        auto const field = line.substr(0, line.find_first_of(blank));
+        line.remove_prefix(field.size());
+        return field;
+    };
+    auto const word = [&next](char const *refusal) {
+        auto const field = next();
+        if (field.empty())
+            throw ProtoError(refusal);
+        return field;
+    };
+    auto const number = [&word]<typename T>(T &into, char const *refusal) {
+        auto const value = qb::to_number<T>(word(refusal));
+        if (!value)
+            throw ProtoError(refusal);
+        into = *value;
+    };
 
-    // Node ID
-    if (!(iss >> node.id)) {
-        throw ProtoError("Failed to parse node ID");
-    }
+    node.id = word("Failed to parse node ID");
 
     // IP:port@cport
-    if (!(iss >> token)) {
-        throw ProtoError("Failed to parse node address");
-    }
+    std::string_view token = word("Failed to parse node address");
 
     size_t colon_pos = token.find(':');
     if (colon_pos == std::string::npos) {
@@ -467,8 +484,8 @@ parse(ParseTag<qb::redis::cluster_node>, const ReplyValue &reply) {
 
     node.ip = token.substr(0, colon_pos);
 
-    size_t      at_pos   = token.find('@', colon_pos);
-    std::string port_str = (at_pos != std::string::npos) ? token.substr(colon_pos + 1, at_pos - colon_pos - 1) : token.substr(colon_pos + 1);
+    size_t     at_pos   = token.find('@', colon_pos);
+    auto const port_str = (at_pos != std::string::npos) ? token.substr(colon_pos + 1, at_pos - colon_pos - 1) : token.substr(colon_pos + 1);
 
     auto port = qb::to_number<int>(port_str);
     if (!port) {
@@ -477,38 +494,30 @@ parse(ParseTag<qb::redis::cluster_node>, const ReplyValue &reply) {
     node.port = *port;
 
     // Flags
-    if (!(iss >> token)) {
-        throw ProtoError("Failed to parse flags");
-    }
+    token = word("Failed to parse flags");
 
     size_t start = 0;
     size_t comma_pos;
     do {
         comma_pos = token.find(',', start);
         if (comma_pos == std::string::npos) {
-            node.flags.push_back(token.substr(start));
+            node.flags.emplace_back(token.substr(start));
             break;
         }
-        node.flags.push_back(token.substr(start, comma_pos - start));
+        node.flags.emplace_back(token.substr(start, comma_pos - start));
         start = comma_pos + 1;
     } while (true);
 
     // Master, ping-sent, pong-recv, epoch, link-state
-    if (!(iss >> node.master))
-        throw ProtoError("Failed to parse master");
-    if (!(iss >> node.ping_sent))
-        throw ProtoError("Failed to parse ping-sent");
-    if (!(iss >> node.pong_received))
-        throw ProtoError("Failed to parse pong-recv");
-    if (!(iss >> node.epoch))
-        throw ProtoError("Failed to parse epoch");
-    if (!(iss >> node.link_state))
-        throw ProtoError("Failed to parse link-state");
+    node.master = word("Failed to parse master");
+    number(node.ping_sent, "Failed to parse ping-sent");
+    number(node.pong_received, "Failed to parse pong-recv");
+    number(node.epoch, "Failed to parse epoch");
+    node.link_state = word("Failed to parse link-state");
 
     // Slots
-    while (iss >> token) {
-        node.slots.push_back(token);
-    }
+    for (token = next(); !token.empty(); token = next())
+        node.slots.emplace_back(token);
 
     return node;
 }

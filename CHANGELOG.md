@@ -322,6 +322,10 @@ All notable changes to the qbm-redis module are documented here. The format is b
   a key, a value, a list -- until it is awaited. Built by cl as C++20, that copy was made where no exception may leave:
   refused, the program ended, in 3.3.0 too. The call throws `std::bad_alloc` and nothing was sent, as with every other
   compiler. And a command that is moved moves what it keeps, where it copied it again.
+- **A `cluster_node` is read whole or refused (Huly QB-1284).** It was read by a `std::istringstream`, which keeps a refused
+  allocation to itself: a CLUSTER NODES line was then a `ProtoError`, or a node that serves fewer slots than it does. The
+  `std::bad_alloc` now goes to who reads it, as for every other type. Cases: `ReplyAllocFailure`, each allocation of the
+  reading of a node, a list, scores and streams refused in turn.
 - **A reply there is no memory for ends the connection, not the program (Huly QB-1284).** Reading what arrived asked for
   memory in functions that throw nothing: refused, `std::terminate`, in 3.3.0 too. The link ends as on a frame that is not
   valid, and each command in flight is told `disconnected`. So does a command timeout whose watcher there is no memory for,

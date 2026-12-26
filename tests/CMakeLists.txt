@@ -61,6 +61,13 @@ qredis_test(unit resp-types unit/parser/resp-types.cpp EXTRA_LABELS parser)
 qredis_test(unit platform-macros unit/parser/platform-macros.cpp EXTRA_LABELS parser)
 qredis_test(unit program-names unit/parser/program-names.cpp EXTRA_LABELS parser)
 qredis_test(unit reply-parse unit/reply/reply-parse.cpp EXTRA_LABELS reply)
+# It replaces the global allocation functions (each allocation of a reading is refused in turn): not under clang's Thread-,
+# Memory- or DataFlowSanitizer off Apple, nor its LeakSanitizer alone, whose runtimes -- static archives -- define every
+# form strong, each replaced one a duplicate definition at the link (Huly QB-1284; the gate of qb and of the two others).
+if (NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE
+         AND (QB_SANITIZE MATCHES "thread|memory|dataflow" OR (QB_SANITIZE MATCHES "leak" AND NOT QB_SANITIZE MATCHES "address"))))
+    qredis_test(unit reply-alloc-failure unit/reply/reply-alloc-failure.cpp EXTRA_LABELS reply)
+endif ()
 qredis_test(unit redirection unit/reply/redirection.cpp EXTRA_LABELS reply)
 qredis_test(unit reply-serialize unit/reply/reply-serialize.cpp EXTRA_LABELS reply)
 qredis_test(unit reply-wrapper unit/reply/reply-wrapper.cpp EXTRA_LABELS reply)

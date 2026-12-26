@@ -197,7 +197,7 @@ if (ran.ok()) {                                                // committed: do 
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/types.h:457-469, qbm/redis/src/qbm/redis/reply.cpp:561-601 -->
+<!-- src: qbm/redis/src/qbm/redis/types.h:457-469, qbm/redis/src/qbm/redis/reply.cpp:570-610 -->
 
 ### `DISCARD`
 
