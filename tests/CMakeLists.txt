@@ -196,6 +196,11 @@ qredis_test(system reconnect-contract system/connection/reconnect-contract.cpp E
 qredis_test(system client-stats system/connection/client-stats.cpp EXTRA_LABELS coroutine)
 qredis_test(system lifecycle-in-reply-handler system/connection/lifecycle-in-reply-handler.cpp EXTRA_LABELS coroutine)
 qredis_test(system await-under-a-handler system/connection/await-under-a-handler.cpp EXTRA_LABELS coroutine)
+# Most of it is endpoints that never answer, each waited for until its bound, one after another: 59 s on a CI runner, 86 s on
+# Windows, which tells a refused connection after two seconds. The tier above three times the longest (Huly QB-1284).
+if (TEST qbm-redis-test-system-await-under-a-handler)
+    set_tests_properties(qbm-redis-test-system-await-under-a-handler PROPERTIES TIMEOUT 300)
+endif ()
 
 # UNIT -- the command table of stats.h against the command groups' own sources (Huly QB-134).
 qredis_test(unit command-traits unit/stats/command-traits.cpp)

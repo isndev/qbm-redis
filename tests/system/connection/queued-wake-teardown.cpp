@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 
 #include <qb/io/tcp/listener.h>
+#include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
 
 #include "qb_test_queued_wake.h"
@@ -50,12 +51,21 @@ QB_EVERY_STEP_OF(RedisQueuedWake, ACommand, [] {
                 tell(qb::redis::Reply<long long>{});
         });
 })
+/// A bound of its own: a case ends once nothing of the attempt is left, and the attempt's deadline runs its whole time.
 auto const connects = [](unanswered &peer) {
-    return peer.client.connect();
+    return peer.client.connect(100ms);
 };
 
-QB_EVERY_STEP_OF(RedisQueuedWake, AConnectWhoseServerLeaves,
-                 [] { return wait_on(std::make_shared<unanswered>(), connects, [](unanswered &peer) { peer.server.close(); }); })
+/// The server takes the connection, then leaves.
+auto const leaves = [](unanswered &peer) {
+    qb::io::tcp::socket taken;
+    if (qb::io::socket::handle_read_ready(peer.server.native_handle(), 1s) > 0) {
+        EXPECT_EQ(peer.server.accept(taken), qb::io::SocketStatus::Done);
+    }
+    peer.server.close();
+};
+
+QB_EVERY_STEP_OF(RedisQueuedWake, AConnectWhoseServerLeaves, [] { return wait_on(std::make_shared<unanswered>(), connects, leaves); })
 QB_EVERY_STEP_OF(RedisQueuedWake, AConnectGivenUp,
                  [] { return wait_on(std::make_shared<unanswered>(), connects, [](unanswered &peer) { peer.client.disconnect(); }); })
 
