@@ -100,6 +100,76 @@ TEST(ReplyWrapper, NotOkBoolFalseAndError) {
     EXPECT_EQ(r.error(), "some error");
 }
 
+// Huly QB-1284: a reply that is a temporary gives what it holds, it does not lend it. `auto const &why =
+// (co_await redis.send_oneway(...)).error();` kept a reference into a reply destroyed with the statement, and so did
+// `for (auto const &m : (co_await redis.smembers(k)).result())`. The types are read first: where they are references,
+// the lines after them read a reply that is gone.
+TEST(ReplyWrapper, ATemporaryReplyGivesItsErrorByValue) {
+    using R = qb::redis::Reply<long long>;
+    ASSERT_TRUE((std::is_same_v<decltype(std::declval<R>().error()), std::string>) ) << "a temporary reply lends its error";
+    ASSERT_TRUE((std::is_same_v<decltype(std::declval<R const>().error()), std::string>) );
+    EXPECT_TRUE((std::is_same_v<decltype(std::declval<R &>().error()), std::string &>) ) << "a reply that has a name still lends it";
+    EXPECT_TRUE((std::is_same_v<decltype(std::declval<R const &>().error()), std::string const &>) );
+    EXPECT_TRUE(noexcept(std::declval<R>().error()) && noexcept(std::declval<R &>().error()));
+
+    const std::string text(64, 'e'); // more than a string holds in place
+    const auto        failed = [&] {
+        return R{false, 0, nullptr, text};
+    };
+    auto const &why = failed().error(); // a string of its own, kept as long as the reference
+    EXPECT_EQ(why, text);
+
+    R           named = failed();
+    std::string taken = std::move(named).error();
+    EXPECT_EQ(taken, text);
+    EXPECT_TRUE(named.error().empty()) << "moved out of a reply that is given up, not copied"; // NOLINT(bugprone-use-after-move)
+    const R     fixed = failed();
+    std::string copy  = std::move(fixed).error();
+    EXPECT_EQ(copy, text);
+    EXPECT_EQ(fixed.error(), text) << "a const reply keeps its own"; // NOLINT(bugprone-use-after-move)
+}
+
+TEST(ReplyWrapper, ATemporaryReplyGivesItsResultByValue) {
+    using Members = std::vector<std::string>;
+    using R       = qb::redis::Reply<Members>;
+    ASSERT_TRUE((std::is_same_v<decltype(std::declval<R>().result()), Members>) ) << "a temporary reply lends its result";
+    ASSERT_TRUE((std::is_same_v<decltype(std::declval<R>().value()), Members>) );
+    ASSERT_TRUE((std::is_same_v<decltype(std::declval<R const>().result()), Members>) );
+    ASSERT_TRUE((std::is_same_v<decltype(std::declval<R const>().value()), Members>) );
+    EXPECT_TRUE((std::is_same_v<decltype(std::declval<R &>().result()), Members &>) ) << "a reply that has a name still lends it";
+    EXPECT_TRUE((std::is_same_v<decltype(std::declval<R &>().value()), Members &>) );
+    EXPECT_TRUE((std::is_same_v<decltype(std::declval<R const &>().result()), Members const &>) );
+    EXPECT_TRUE((std::is_same_v<decltype(std::declval<R const &>().value()), Members const &>) );
+
+    const Members members{std::string(40, 'a'), std::string(40, 'b')};
+    const auto    answered = [&] {
+        return R{true, members, nullptr, {}};
+    };
+    Members seen;
+    for (auto const &member : answered().result()) // as a program writes it over a co_await
+        seen.push_back(member);
+    EXPECT_EQ(seen, members);
+    auto const &kept = answered().value();
+    EXPECT_EQ(kept, members);
+
+    // Moved out of a reply that is given up, where it was copied.
+    struct Counted {
+        int copies = 0, moves = 0;
+
+        Counted() = default;
+        Counted(Counted const &other)
+            : copies(other.copies + 1)
+            , moves(other.moves) {}
+        Counted(Counted &&other) noexcept
+            : copies(other.copies)
+            , moves(other.moves + 1) {}
+    };
+    qb::redis::Reply<Counted> probed{true, {}, nullptr, {}};
+    const auto                taken = std::move(probed).result();
+    EXPECT_EQ(taken.copies, 0);
+    EXPECT_EQ(taken.moves, 1);
+}
+
 TEST(ReplyWrapper, ValueOrPlainOkReturnsValue) {
     qb::redis::Reply<long long> r{true, 11, nullptr, {}};
     EXPECT_EQ(r.value_or(99LL), 11);

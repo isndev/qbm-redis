@@ -1345,6 +1345,10 @@ struct is_optional_like<std::optional<U>> : std::true_type {};
  * @brief Typed wrapper for Redis command results
  *
  * Holds success flag, parsed result, raw parser::Value, and error message.
+ *
+ * A reply that is a temporary -- `(co_await redis.get(k)).result()`, `(co_await redis.send_oneway(...)).error()` -- gives
+ * what it holds by value, moved out of it: `result()`, `value()` and `error()` return a reference only of a reply that
+ * has a name. A reference into a temporary would not outlive the statement (Huly QB-1284).
  * @tparam T The parsed result type
  */
 template <typename T>
@@ -1369,23 +1373,41 @@ struct Reply {
         return _ok;
     }
 
-    /// Access the parsed result value.
+    /// Access the parsed result value: by reference of a reply that has a name, by value of a temporary one.
     [[nodiscard]] T &
-    result() {
+    result() & {
         return _result;
     }
     [[nodiscard]] T const &
-    result() const {
+    result() const & {
+        return _result;
+    }
+    /// Of a temporary reply: the value itself, moved out -- `for (auto &m : (co_await redis.smembers(k)).result())` and
+    /// `auto const &v = (co_await redis.get(k)).result();` read an object of their own.
+    [[nodiscard]] T
+    result() && {
+        return std::move(_result);
+    }
+    [[nodiscard]] T
+    result() const && {
         return _result;
     }
 
     /// Alias for result() – preferred in new code.
     [[nodiscard]] T &
-    value() {
+    value() & {
         return _result;
     }
     [[nodiscard]] T const &
-    value() const {
+    value() const & {
+        return _result;
+    }
+    [[nodiscard]] T
+    value() && {
+        return std::move(_result);
+    }
+    [[nodiscard]] T
+    value() const && {
         return _result;
     }
 
@@ -1422,12 +1444,23 @@ struct Reply {
         return _raw && _raw->is_attribute() ? &_raw->as_attribute().data : nullptr;
     }
 
+    /// Why the command failed; empty on success. By reference of a reply that has a name.
     [[nodiscard]] std::string &
-    error() noexcept {
+    error() & noexcept {
         return _error;
     }
     [[nodiscard]] std::string const &
-    error() const noexcept {
+    error() const & noexcept {
+        return _error;
+    }
+    /// Of a temporary reply: the text itself, moved out -- `auto const &why = (co_await redis.get(k)).error();` reads a
+    /// string of its own, as qbm-pgsql's `Reply::error() &&` gives its error (Huly QB-1284).
+    [[nodiscard]] std::string
+    error() && noexcept {
+        return std::move(_error);
+    }
+    [[nodiscard]] std::string
+    error() const && {
         return _error;
     }
 };
