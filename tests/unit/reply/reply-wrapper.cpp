@@ -494,6 +494,30 @@ TEST(ReplyWrapper, AttributesAreAbsentWithoutDecoratedRaw) {
     static_assert(std::is_same_v<decltype(std::as_const(plain).attributes()), const qb::redis::parser::Map *>);
 }
 
+// Huly QB-1308: `auto const &raw = (co_await redis.exec<pipeline_result>()).raw();` kept a reference into a reply destroyed
+// with the statement, and `auto const *map = (co_await redis.get(k)).attributes();` a pointer into it. Both are given by value,
+// as result(), value() and error() are.
+TEST(ReplyWrapper, ATemporaryReplyGivesItsRawValueAndItsAttributesByValue) {
+    using R = qb::redis::Reply<long long>;
+    static_assert(std::is_same_v<decltype(std::declval<R>().raw()), qb::redis::reply_ptr>, "a temporary reply lends its raw value");
+    static_assert(std::is_same_v<decltype(std::declval<R>().attributes()), std::optional<qb::redis::parser::Map>>,
+                  "a temporary reply lends its attributes");
+    static_assert(std::is_same_v<decltype(std::declval<R &>().raw()), qb::redis::reply_ptr &>);
+    static_assert(std::is_same_v<decltype(std::declval<R const &>().raw()), qb::redis::reply_ptr const &>);
+    static_assert(std::is_same_v<decltype(std::declval<R &>().attributes()), const qb::redis::parser::Map *>);
+    static_assert(noexcept(std::declval<R>().raw()) && noexcept(std::declval<R>().attributes()));
+
+    auto const &raw = R{true, 7, mk_int(7), {}}.raw(); // a value of its own, kept as long as the reference
+    ASSERT_NE(raw, nullptr);
+    EXPECT_EQ(raw->as_integer().value, 7);
+
+    const auto metadata = R{true, 7, reply_wrapper_test::decorate(mk_int(7), 2), {}}.attributes();
+    ASSERT_TRUE(metadata.has_value());
+    EXPECT_EQ(*metadata, reply_wrapper_test::decorate(mk_int(7), 2)->as_attribute().data);
+    EXPECT_FALSE((R{true, 7, mk_int(7), {}}.attributes().has_value())) << "a value that nothing decorates";
+    EXPECT_FALSE((R{false, 0, nullptr, "no answer"}.attributes().has_value())) << "no answer at all";
+}
+
 TEST(ReplyWrapper, AttributesBorrowOnlyTheOutermostMapAndFollowRawOwnership) {
     auto                        raw      = reply_wrapper_test::decorate(mk_int(7), 2);
     const auto                 *metadata = &raw->as_attribute().data;

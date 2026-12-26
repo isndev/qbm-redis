@@ -134,8 +134,9 @@ string (`reply.h:1344`). Its surface:
 - `reply.value_or(default)` — returns the value when `ok()` (and, for `std::optional<T>`, when it holds a value);
   otherwise `default`. This collapses the common `if (ok && has_value)` dance into one call.
 - `reply.error()` — the owned error message (empty on success). Never a dangling view.
-- Of a reply that is a **temporary** — `(co_await redis.get(k)).result()` — `result()`, `value()` and `error()` return
-  the value itself, moved out of it, not a reference: `auto const &v = (co_await redis.get(k)).result();` and
+- Of a reply that is a **temporary** — `(co_await redis.get(k)).result()` — `result()`, `value()`, `error()` and
+  `raw()` return the value itself, moved out of it, not a reference, and `attributes()` the map in a `std::optional`,
+  not a pointer: `auto const &v = (co_await redis.get(k)).result();` and
   `for (auto const &m : (co_await redis.smembers(k)).result())` read an object of their own (since 3.4; they read a
   reply destroyed with the statement). A reply that has a name lends references, as before; a non-const reference
   cannot be bound to a temporary's — name the reply first.

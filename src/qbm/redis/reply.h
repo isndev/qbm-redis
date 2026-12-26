@@ -1347,8 +1347,9 @@ struct is_optional_like<std::optional<U>> : std::true_type {};
  * Holds success flag, parsed result, raw parser::Value, and error message.
  *
  * A reply that is a temporary -- `(co_await redis.get(k)).result()`, `(co_await redis.send_oneway(...)).error()` -- gives
- * what it holds by value, moved out of it: `result()`, `value()` and `error()` return a reference only of a reply that
- * has a name. A reference into a temporary would not outlive the statement (Huly QB-1284).
+ * what it holds by value, moved out of it: `result()`, `value()`, `error()` and `raw()` return a reference, and
+ * `attributes()` a pointer, only of a reply that has a name. What pointed into a temporary would not outlive the statement
+ * (Huly QB-1284).
  * @tparam T The parsed result type
  */
 template <typename T>
@@ -1429,20 +1430,34 @@ struct Reply {
     /// Needed where the sub-replies are only accessible through the raw
     /// array, as after exec<pipeline_result>().
     [[nodiscard]] reply_ptr &
-    raw() noexcept {
+    raw() & noexcept {
         return _raw;
     }
     [[nodiscard]] reply_ptr const &
-    raw() const noexcept {
+    raw() const & noexcept {
         return _raw;
     }
+    /// Of a temporary reply: the value itself, moved out (Huly QB-1308). A const one could only lend it: a Value has no copy.
+    [[nodiscard]] reply_ptr
+    raw() && noexcept {
+        return std::move(_raw);
+    }
+    reply_ptr raw() const && = delete;
 
     /// Borrow the outermost RESP3 metadata map, or nullptr when absent.
     /// The map belongs to raw(); nested attribute blocks are not merged.
     [[nodiscard]] const parser::Map *
-    attributes() const noexcept {
+    attributes() const & noexcept {
         return _raw && _raw->is_attribute() ? &_raw->as_attribute().data : nullptr;
     }
+    /// Of a temporary reply: the map itself, moved out, or nothing when absent (Huly QB-1308).
+    [[nodiscard]] std::optional<parser::Map>
+    attributes() && noexcept {
+        if (!_raw || !_raw->is_attribute())
+            return std::nullopt;
+        return std::move(_raw->as_attribute().data);
+    }
+    std::optional<parser::Map> attributes() const && = delete;
 
     /// Why the command failed; empty on success. By reference of a reply that has a name.
     [[nodiscard]] std::string &

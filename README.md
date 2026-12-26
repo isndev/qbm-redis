@@ -230,7 +230,7 @@ sequenceDiagram
 | `value_or(default)`               | Returns the value, or `default` when `!ok()` — and for `std::optional<T>` results, when the optional is empty. |
 | `error()`                         | The error string when `!ok()` (Redis error text, `"command timed out"`, `"disconnected"`, or `"String too large"`). |
 | `raw()`                           | The owning original `parser::Value`, needed for the values behind `exec<pipeline_result>()`.                   |
-| `attributes()`                    | Borrowed outermost RESP3 metadata map (`const parser::Map *`), or null; its lifetime follows the raw owner.     |
+| `attributes()`                    | Borrowed outermost RESP3 metadata map (`const parser::Map *`), or null; its lifetime follows the raw owner. Of a temporary reply, the map itself in a `std::optional`. |
 
 Redis-side command errors do **not** throw; they surface as `ok() == false` with `error()` set, and so do a reply that
 does not decode into `T` and a lost connection (`"disconnected"`). So does a usage fault: an argument longer than 512 MiB

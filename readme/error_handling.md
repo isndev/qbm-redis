@@ -101,7 +101,8 @@ internal buffer is moved or freed, so it is always safe to read and store — it
 RESP3 attributes decorate the underlying value without changing its typed result. The dispatcher unwraps
 attributes before error classification, and generic nested decoders unwrap them for container elements too.
 `raw()` retains the complete original tree. `attributes()` borrows its outermost metadata map without
-merging nested blocks or copying them; its lifetime follows the raw owner. A present empty map is distinct
+merging nested blocks or copying them; its lifetime follows the raw owner. Of a temporary reply both give what they
+hold instead, moved out: a `reply_ptr` and a `std::optional<parser::Map>` (since 3.4). A present empty map is distinct
 from an absent map. Attribute traversal is iterative; nesting admission remains the configurable wire
 parser's responsibility. A manually constructed attribute with no payload still maps to null for the JSON
 targets and fails non-JSON decoding.

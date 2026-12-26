@@ -98,8 +98,9 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `parse<T>` facade unwraps it for any other target type, a user's `ParseTag` overload included;
   decorated errors keep the server message. `raw()` owns the complete original value,
   and `attributes()` borrows its outermost `const parser::Map *` (null when absent).
-  `result()`, `value()` and `error()` return references of a NAMED reply and the value itself
-  of a temporary one (`(co_await redis.get(k)).result()` is a `T`, moved out): binding
+  `result()`, `value()`, `error()` and `raw()` return references of a NAMED reply and the value
+  itself of a temporary one (`(co_await redis.get(k)).result()` is a `T`, moved out;
+  `attributes()` is then a `std::optional<parser::Map>`, no pointer): binding
   `auto const &` to it, or a range-for over it, is safe; a non-const `T &` is not accepted.
   Metadata blocks are not merged; moving or releasing `raw()` transfers their lifetime
   (`src/qbm/redis/reply.h:1431-1445`).

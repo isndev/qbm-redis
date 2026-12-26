@@ -251,12 +251,13 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 - **A reply that is a temporary gives its error and its result by value (Huly QB-1308).** `auto const &why =
   (co_await redis.get(k)).error();` and `for (auto const &m : (co_await redis.smembers(k)).result())` kept a reference
-  into a reply destroyed with the statement. `error()`, `result()` and `value()` return a reference only of a reply
-  that has a name; of a temporary one they return the `std::string` or the `T` itself, moved out of it -- copied from a
-  const one --, as qbm-pgsql's `Reply::error() &&` does. Three things a program written for 3.3.0 can see: `auto v =
-  (co_await redis.get(k)).result();` moves where it copied; a non-const reference bound to such a call --
-  `std::string &e = f().error();`, a `T &` parameter -- no longer compiles: name the reply first; and the type of a
-  pointer to these members has changed.
+  into a reply destroyed with the statement. `error()`, `result()`, `value()` and `raw()` return a reference only of a
+  reply that has a name; of a temporary one they return the `std::string`, the `T` or the `reply_ptr` itself, moved out
+  of it, and `attributes()` returns a `std::optional<parser::Map>` in place of a pointer. A const temporary's result and
+  error are copied; its `raw()` and `attributes()`, which have no copy, do not compile. A program written for 3.3.0 can
+  see that `auto v = (co_await redis.get(k)).result();` moves where it copied, that a non-const reference bound to such
+  a call -- `std::string &e = f().error();`, a `T &` parameter -- no longer compiles: name the reply first; and that the
+  type of a pointer to these members has changed.
 
 - **The setter of a hook may throw, `enable_auto_reconnect()` may not (Huly QB-1308).** `on_connected()`,
   `on_disconnected()`, `on_down()`, `set_handshake()` and `on_command_complete()` now ask for memory to keep the hook,
@@ -272,7 +273,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
     command's returns `bool`. Call it with the handle, as `co_await` does;
   - `await_resume()` on a `const` awaitable of `connect()`: it is no longer `const`;
   - a structured binding of `qb::redis::stats` with the ten names of 3.3.0: name `redirects` and `oneway` after them;
-  - a callback given by name whose copy does not compile (an entry above).
+  - a callback given by name whose copy does not compile (an entry above);
+  - a non-const reference to what a temporary reply holds, or a pointer to its `attributes()`: name the reply first.
 
 ### Removed
 
