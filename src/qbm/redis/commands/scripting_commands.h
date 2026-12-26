@@ -59,9 +59,10 @@ public:
     template <typename Ret>
     auto
     eval(const std::string &script, const std::vector<std::string> &keys = {}, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<Ret>([this, script = script, keys = keys, args = args](auto &&callback) mutable {
-            this->template eval<Ret>(std::move(callback), script, keys, args);
-        });
+        return derived().template make_coro_command<Ret>(
+            [self = detail::awaited_on(this), script = script, keys = keys, args = args](auto &&callback) mutable {
+                self->template eval<Ret>(std::move(callback), script, keys, args);
+            });
     }
 
     /**
@@ -95,9 +96,10 @@ public:
     template <typename Ret>
     auto
     evalsha(const std::string &script, const std::vector<std::string> &keys = {}, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<Ret>([this, script = script, keys = keys, args = args](auto &&callback) mutable {
-            this->template evalsha<Ret>(std::move(callback), script, keys, args);
-        });
+        return derived().template make_coro_command<Ret>(
+            [self = detail::awaited_on(this), script = script, keys = keys, args = args](auto &&callback) mutable {
+                self->template evalsha<Ret>(std::move(callback), script, keys, args);
+            });
     }
 
     /**
@@ -130,8 +132,8 @@ public:
     auto
     script_exists(Keys &&...keys) {
         return derived().template make_coro_command<std::vector<bool>>(
-            [this, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
-                this->script_exists(std::move(callback), std::forward<decltype(keys)>(keys)...);
+            [self = detail::awaited_on(this), ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+                self->script_exists(std::move(callback), std::forward<decltype(keys)>(keys)...);
             });
     }
 
@@ -164,7 +166,8 @@ public:
      */
     auto
     script_flush() {
-        return derived().template make_coro_command<status>([this](auto &&callback) mutable { this->script_flush(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) mutable { self->script_flush(std::move(callback)); });
     }
 
     /**
@@ -189,7 +192,8 @@ public:
      */
     auto
     script_kill() {
-        return derived().template make_coro_command<status>([this](auto &&callback) mutable { this->script_kill(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) mutable { self->script_kill(std::move(callback)); });
     }
 
     /**
@@ -216,7 +220,7 @@ public:
     auto
     script_load(std::string const &script) {
         return derived().template make_coro_command<std::string>(
-            [this, script = script](auto &&callback) mutable { this->script_load(std::move(callback), script); });
+            [self = detail::awaited_on(this), script = script](auto &&callback) mutable { self->script_load(std::move(callback), script); });
     }
 
     /**
@@ -247,9 +251,10 @@ public:
     template <typename Ret>
     auto
     evalRo(const std::string &script, const std::vector<std::string> &keys = {}, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<Ret>([this, script = script, keys = keys, args = args](auto &&callback) mutable {
-            this->template evalRo<Ret>(std::move(callback), script, keys, args);
-        });
+        return derived().template make_coro_command<Ret>(
+            [self = detail::awaited_on(this), script = script, keys = keys, args = args](auto &&callback) mutable {
+                self->template evalRo<Ret>(std::move(callback), script, keys, args);
+            });
     }
 
     /**
@@ -283,9 +288,10 @@ public:
     template <typename Ret>
     auto
     evalshaRo(const std::string &sha1, const std::vector<std::string> &keys = {}, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<Ret>([this, sha1 = sha1, keys = keys, args = args](auto &&callback) mutable {
-            this->template evalshaRo<Ret>(std::move(callback), sha1, keys, args);
-        });
+        return derived().template make_coro_command<Ret>(
+            [self = detail::awaited_on(this), sha1 = sha1, keys = keys, args = args](auto &&callback) mutable {
+                self->template evalshaRo<Ret>(std::move(callback), sha1, keys, args);
+            });
     }
 
     /**
@@ -316,7 +322,7 @@ public:
     auto
     scriptDebug(const std::string &mode) {
         return derived().template make_coro_command<status>(
-            [this, mode = mode](auto &&callback) { this->scriptDebug(std::move(callback), mode); });
+            [self = detail::awaited_on(this), mode = mode](auto &&callback) { self->scriptDebug(std::move(callback), mode); });
     }
 
     /**

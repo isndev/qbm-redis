@@ -55,7 +55,8 @@ public:
      */
     auto
     acl_list() {
-        return derived().template make_coro_command<qb::json>([this](auto &&callback) { this->acl_list(std::move(callback)); });
+        return derived().template make_coro_command<qb::json>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->acl_list(std::move(callback)); });
     }
 
     /**
@@ -85,7 +86,7 @@ public:
     auto
     acl_log(std::optional<long long> count = std::nullopt) {
         return derived().template make_coro_command<qb::json>(
-            [this, count](auto &&callback) mutable { this->acl_log(std::move(callback), count); });
+            [self = detail::awaited_on(this), count](auto &&callback) mutable { self->acl_log(std::move(callback), count); });
     }
 
     /**
@@ -119,7 +120,7 @@ public:
     auto
     acl_cat(const std::string &category = "") {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, category = category](auto &&callback) { this->acl_cat(std::move(callback), category); });
+            [self = detail::awaited_on(this), category = category](auto &&callback) { self->acl_cat(std::move(callback), category); });
     }
 
     /**
@@ -153,7 +154,7 @@ public:
     auto
     acl_getuser(const std::string &username) {
         return derived().template make_coro_command<qb::json>(
-            [this, username = username](auto &&callback) { this->acl_getuser(std::move(callback), username); });
+            [self = detail::awaited_on(this), username = username](auto &&callback) { self->acl_getuser(std::move(callback), username); });
     }
 
     /**
@@ -181,7 +182,7 @@ public:
     auto
     acl_users() {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this](auto &&callback) { this->acl_users(std::move(callback)); });
+            [self = detail::awaited_on(this)](auto &&callback) { self->acl_users(std::move(callback)); });
     }
 
     /**
@@ -207,7 +208,8 @@ public:
      */
     auto
     acl_whoami() {
-        return derived().template make_coro_command<std::string>([this](auto &&callback) { this->acl_whoami(std::move(callback)); });
+        return derived().template make_coro_command<std::string>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->acl_whoami(std::move(callback)); });
     }
 
     /**
@@ -233,7 +235,8 @@ public:
      */
     auto
     acl_help() {
-        return derived().template make_coro_command<std::vector<std::string>>([this](auto &&callback) { this->acl_help(std::move(callback)); });
+        return derived().template make_coro_command<std::vector<std::string>>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->acl_help(std::move(callback)); });
     }
 
     /**
@@ -261,7 +264,7 @@ public:
     auto
     acl_deluser(const std::string &username) {
         return derived().template make_coro_command<long long>(
-            [this, username = username](auto &&callback) { this->acl_deluser(std::move(callback), username); });
+            [self = detail::awaited_on(this), username = username](auto &&callback) { self->acl_deluser(std::move(callback), username); });
     }
 
     /**
@@ -290,7 +293,7 @@ public:
     auto
     acl_genpass(std::optional<long long> bits = std::nullopt) {
         return derived().template make_coro_command<std::string>(
-            [this, bits](auto &&callback) mutable { this->acl_genpass(std::move(callback), bits); });
+            [self = detail::awaited_on(this), bits](auto &&callback) mutable { self->acl_genpass(std::move(callback), bits); });
     }
 
     /**
@@ -321,7 +324,8 @@ public:
      */
     auto
     acl_load() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->acl_load(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->acl_load(std::move(callback)); });
     }
 
     /**
@@ -347,7 +351,8 @@ public:
      */
     auto
     acl_save() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->acl_save(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->acl_save(std::move(callback)); });
     }
 
     /**
@@ -377,9 +382,8 @@ public:
     auto
     acl_setuser(const std::string &username, Args &&...rules) {
         return derived().template make_coro_command<status>(
-            [this, username = username, ... rules = detail::kept_argument(std::forward<Args>(rules))](auto &&callback) mutable {
-                this->acl_setuser(std::move(callback), username, std::forward<decltype(rules)>(rules)...);
-            });
+            [self = detail::awaited_on(this), username = username, ... rules = detail::kept_argument(std::forward<Args>(rules))](
+                auto &&callback) mutable { self->acl_setuser(std::move(callback), username, std::forward<decltype(rules)>(rules)...); });
     }
 
     /**
@@ -411,9 +415,10 @@ public:
      */
     auto
     acl_dryrun(const std::string &username, const std::string &command, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<qb::json>([this, username = username, command = command, args = args](auto &&callback) {
-            this->acl_dryrun(std::move(callback), username, command, args);
-        });
+        return derived().template make_coro_command<qb::json>(
+            [self = detail::awaited_on(this), username = username, command = command, args = args](auto &&callback) {
+                self->acl_dryrun(std::move(callback), username, command, args);
+            });
     }
 
     /**

@@ -56,7 +56,8 @@ public:
      */
     auto
     module_list() {
-        return derived().template make_coro_command<qb::json>([this](auto &&callback) { this->module_list(std::move(callback)); });
+        return derived().template make_coro_command<qb::json>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->module_list(std::move(callback)); });
     }
 
     /**
@@ -87,9 +88,8 @@ public:
     auto
     module_load(const std::string &path, Args &&...args) {
         return derived().template make_coro_command<status>(
-            [this, path = path, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
-                this->module_load(std::move(callback), path, std::forward<decltype(args)>(args)...);
-            });
+            [self = detail::awaited_on(this), path = path, ... args = detail::kept_argument(std::forward<Args>(args))](
+                auto &&callback) mutable { self->module_load(std::move(callback), path, std::forward<decltype(args)>(args)...); });
     }
 
     /**
@@ -119,7 +119,7 @@ public:
     auto
     module_unload(const std::string &name) {
         return derived().template make_coro_command<status>(
-            [this, name = name](auto &&callback) { this->module_unload(std::move(callback), name); });
+            [self = detail::awaited_on(this), name = name](auto &&callback) { self->module_unload(std::move(callback), name); });
     }
 
     /**
@@ -147,7 +147,7 @@ public:
     auto
     module_help() {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this](auto &&callback) { this->module_help(std::move(callback)); });
+            [self = detail::awaited_on(this)](auto &&callback) { self->module_help(std::move(callback)); });
     }
 
     /**

@@ -58,9 +58,8 @@ public:
     auto
     pfadd(const std::string &key, Elements &&...elements) {
         return derived().template make_coro_command<bool>(
-            [this, key = key, ... elements = detail::kept_argument(std::forward<Elements>(elements))](auto &&callback) mutable {
-                this->pfadd(std::move(callback), key, std::forward<decltype(elements)>(elements)...);
-            });
+            [self = detail::awaited_on(this), key = key, ... elements = detail::kept_argument(std::forward<Elements>(elements))](
+                auto &&callback) mutable { self->pfadd(std::move(callback), key, std::forward<decltype(elements)>(elements)...); });
     }
 
     /**
@@ -92,8 +91,8 @@ public:
     auto
     pfcount(Keys &&...keys) {
         return derived().template make_coro_command<long long>(
-            [this, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
-                this->pfcount(std::move(callback), std::forward<decltype(keys)>(keys)...);
+            [self = detail::awaited_on(this), ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
+                self->pfcount(std::move(callback), std::forward<decltype(keys)>(keys)...);
             });
     }
 
@@ -130,9 +129,8 @@ public:
     auto
     pfmerge(const std::string &destination, Keys &&...keys) {
         return derived().template make_coro_command<status>(
-            [this, destination = destination, ... keys = detail::kept_argument(std::forward<Keys>(keys))](auto &&callback) mutable {
-                this->pfmerge(std::move(callback), destination, std::forward<decltype(keys)>(keys)...);
-            });
+            [self = detail::awaited_on(this), destination = destination, ... keys = detail::kept_argument(std::forward<Keys>(keys))](
+                auto &&callback) mutable { self->pfmerge(std::move(callback), destination, std::forward<decltype(keys)>(keys)...); });
     }
 
     /**

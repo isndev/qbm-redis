@@ -32,7 +32,8 @@
  *   - the redirections are bounded: past max_redirects the last MOVED reaches the caller;
  *   - an empty host is the answering node's host; a `?` host, a resolver that has no node, an ordinary error, a
  *     failure without an answer and a command inside MULTI are the caller's, unchanged, and contact no other node;
- *   - the coroutine form follows the same way;
+ *   - the coroutine form follows the same way, and an operation kept and awaited in a later statement too: it has its own
+ *     copy of the view;
  *   - a pool being destroyed hands out no node: a callback or a hook its destructor runs, and what a node's hook owns
  *     as it dies with the node, are refused -- no client is made, none connected again.
  */
@@ -206,6 +207,14 @@ qb::io::async::task<void>
 co_get(qb::redis::detail::RedirectingClient<Client> view, std::string *out) {
     auto r = co_await view.get("k");
     *out   = r.ok() ? "ok:" + r.result().value_or("<nil>") : "error:" + r.error();
+}
+
+/// The view ends with the statement that makes the operation; the operation is awaited in the next one.
+qb::io::async::task<void>
+co_incr_later(Client *client, Nodes *nodes, std::string *out) {
+    auto op = client->following_redirects(*nodes).command<long long>("INCR", "k");
+    auto r  = co_await op;
+    *out    = r.ok() ? "ok:" + std::to_string(r.result()) : "error:" + r.error();
 }
 
 class ClusterRedirects : public ::testing::Test {
@@ -446,6 +455,28 @@ TEST_F(ClusterRedirects, TheCoroutineFormFollowsTheSameWay) {
     pb->send("+OK\r\n" + bulk("co"));
     ASSERT_TRUE(run_until([&] { return !got.empty(); }));
     EXPECT_EQ(got, "ok:co");
+}
+
+// `auto op = redis.following_redirects(nodes).command<long long>("INCR", "k");` then `co_await op;`: the operation has its
+// own copy of the view, whose resolver follows the MOVED (the view's own was destroyed with the first statement).
+TEST_F(ClusterRedirects, AnOperationAwaitedInALaterStatementFollowsAMovedWithItsOwnCopyOfTheView) {
+    FakeNode a, b;
+    Client   client{a.uri()};
+    auto     pa = connect(client, a);
+    ASSERT_TRUE(pa);
+    Nodes       nodes;
+    std::string got;
+
+    qb::io::async::coro_scheduler().spawn(co_incr_later(&client, &nodes, &got));
+    EXPECT_EQ(pa->expect(1), (std::vector<Command>{{"INCR", "k"}}));
+    pa->send("-MOVED 3999 " + b.endpoint() + "\r\n");
+    auto pb = b.accept();
+    ASSERT_TRUE(pb);
+    EXPECT_EQ(pb->expect(1), (std::vector<Command>{{"INCR", "k"}}));
+    pb->send(":1\r\n");
+    ASSERT_TRUE(run_until([&] { return !got.empty(); }));
+    EXPECT_EQ(got, "ok:1");
+    EXPECT_EQ(client.stats().redirects, 1u);
 }
 
 // ---- A redirected command stays the origin's until it ends; transactions, resolvers and the bound ------------

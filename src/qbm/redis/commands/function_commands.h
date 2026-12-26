@@ -57,8 +57,9 @@ public:
      */
     auto
     function_list(const std::optional<std::string> &library = std::nullopt) {
-        return derived().template make_coro_command<qb::json>(
-            [this, library = library](auto &&callback) mutable { this->function_list(std::move(callback), library); });
+        return derived().template make_coro_command<qb::json>([self = detail::awaited_on(this), library = library](auto &&callback) mutable {
+            self->function_list(std::move(callback), library);
+        });
     }
 
     /**
@@ -94,10 +95,11 @@ public:
     auto
     function_load(const std::string &code, Args &&...options) {
         return derived().template make_coro_command<status>(
-            [this, code = code, ... options = detail::kept_argument(std::forward<Args>(options))](auto &&callback) mutable {
+            [self = detail::awaited_on(this), code = code,
+             ... options = detail::kept_argument(std::forward<Args>(options))](auto &&callback) mutable {
                 // forward the CAPTURED copies (decltype), not the original Args&& — re-applying the
                 // original reference type to the value-captured pack is ill-formed (see acl_setuser).
-                this->function_load(std::move(callback), code, std::forward<decltype(options)>(options)...);
+                self->function_load(std::move(callback), code, std::forward<decltype(options)>(options)...);
             });
     }
 
@@ -129,7 +131,7 @@ public:
     auto
     function_delete(const std::string &library) {
         return derived().template make_coro_command<status>(
-            [this, library = library](auto &&callback) { this->function_delete(std::move(callback), library); });
+            [self = detail::awaited_on(this), library = library](auto &&callback) { self->function_delete(std::move(callback), library); });
     }
 
     /**
@@ -158,7 +160,7 @@ public:
     auto
     function_flush(const std::string &mode = "SYNC") {
         return derived().template make_coro_command<status>(
-            [this, mode = mode](auto &&callback) { this->function_flush(std::move(callback), mode); });
+            [self = detail::awaited_on(this), mode = mode](auto &&callback) { self->function_flush(std::move(callback), mode); });
     }
 
     /**
@@ -186,7 +188,8 @@ public:
      */
     auto
     function_kill() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->function_kill(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->function_kill(std::move(callback)); });
     }
 
     /**
@@ -212,7 +215,8 @@ public:
      */
     auto
     function_stats() {
-        return derived().template make_coro_command<qb::json>([this](auto &&callback) { this->function_stats(std::move(callback)); });
+        return derived().template make_coro_command<qb::json>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->function_stats(std::move(callback)); });
     }
 
     /**
@@ -239,7 +243,8 @@ public:
      */
     auto
     function_dump() {
-        return derived().template make_coro_command<qb::json>([this](auto &&callback) { this->function_dump(std::move(callback)); });
+        return derived().template make_coro_command<qb::json>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->function_dump(std::move(callback)); });
     }
 
     /**
@@ -269,7 +274,9 @@ public:
     auto
     function_restore(const std::string &payload, const std::string &policy = "APPEND") {
         return derived().template make_coro_command<status>(
-            [this, payload = payload, policy = policy](auto &&callback) { this->function_restore(std::move(callback), payload, policy); });
+            [self = detail::awaited_on(this), payload = payload, policy = policy](auto &&callback) {
+                self->function_restore(std::move(callback), payload, policy);
+            });
     }
 
     /**
@@ -298,7 +305,7 @@ public:
     auto
     function_help() {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this](auto &&callback) { this->function_help(std::move(callback)); });
+            [self = detail::awaited_on(this)](auto &&callback) { self->function_help(std::move(callback)); });
     }
 
     /**
@@ -329,9 +336,10 @@ public:
     template <typename Ret>
     auto
     fcall(const std::string &name, const std::vector<std::string> &keys = {}, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<Ret>([this, name = name, keys = keys, args = args](auto &&callback) mutable {
-            this->template fcall<Ret>(std::move(callback), name, keys, args);
-        });
+        return derived().template make_coro_command<Ret>(
+            [self = detail::awaited_on(this), name = name, keys = keys, args = args](auto &&callback) mutable {
+                self->template fcall<Ret>(std::move(callback), name, keys, args);
+            });
     }
 
     /**
@@ -367,9 +375,10 @@ public:
     template <typename Ret>
     auto
     fcallRo(const std::string &name, const std::vector<std::string> &keys = {}, const std::vector<std::string> &args = {}) {
-        return derived().template make_coro_command<Ret>([this, name = name, keys = keys, args = args](auto &&callback) mutable {
-            this->template fcallRo<Ret>(std::move(callback), name, keys, args);
-        });
+        return derived().template make_coro_command<Ret>(
+            [self = detail::awaited_on(this), name = name, keys = keys, args = args](auto &&callback) mutable {
+                self->template fcallRo<Ret>(std::move(callback), name, keys, args);
+            });
     }
 
     /**

@@ -51,7 +51,8 @@ public:
      */
     auto
     hello(int version = 3) {
-        return derived().template make_coro_command<qb::json>([this, version](auto &&callback) { this->hello(std::move(callback), version); });
+        return derived().template make_coro_command<qb::json>(
+            [self = detail::awaited_on(this), version](auto &&callback) { self->hello(std::move(callback), version); });
     }
 
     /**
@@ -79,7 +80,7 @@ public:
     auto
     auth(const std::string &password) {
         return derived().template make_coro_command<status>(
-            [this, password = password](auto &&callback) { this->auth(std::move(callback), password); });
+            [self = detail::awaited_on(this), password = password](auto &&callback) { self->auth(std::move(callback), password); });
     }
 
     /**
@@ -107,8 +108,8 @@ public:
      */
     auto
     auth(const std::string &user, const std::string &password) {
-        return derived().template make_coro_command<status>(
-            [this, user = user, password = password](auto &&callback) { this->auth(std::move(callback), user, password); });
+        return derived().template make_coro_command<status>([self = detail::awaited_on(this), user = user, password = password](
+                                                                auto &&callback) { self->auth(std::move(callback), user, password); });
     }
 
     /**
@@ -137,7 +138,7 @@ public:
     auto
     echo(const std::string &message) {
         return derived().template make_coro_command<std::string>(
-            [this, message = message](auto &&callback) { this->echo(std::move(callback), message); });
+            [self = detail::awaited_on(this), message = message](auto &&callback) { self->echo(std::move(callback), message); });
     }
 
     /**
@@ -163,7 +164,8 @@ public:
      */
     auto
     ping() {
-        return derived().template make_coro_command<std::string>([this](auto &&callback) { this->ping(std::move(callback)); });
+        return derived().template make_coro_command<std::string>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->ping(std::move(callback)); });
     }
 
     /**
@@ -190,7 +192,7 @@ public:
     auto
     ping(const std::string &message) {
         return derived().template make_coro_command<std::string>(
-            [this, message = message](auto &&callback) { this->ping(std::move(callback), message); });
+            [self = detail::awaited_on(this), message = message](auto &&callback) { self->ping(std::move(callback), message); });
     }
 
     /**
@@ -216,7 +218,8 @@ public:
      */
     auto
     quit() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->quit(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->quit(std::move(callback)); });
     }
 
     /**
@@ -242,7 +245,8 @@ public:
      */
     auto
     select(long long index) {
-        return derived().template make_coro_command<status>([this, index](auto &&callback) { this->select(std::move(callback), index); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this), index](auto &&callback) { self->select(std::move(callback), index); });
     }
 
     /**
@@ -271,7 +275,7 @@ public:
     auto
     swapdb(long long index1, long long index2) {
         return derived().template make_coro_command<status>(
-            [this, index1, index2](auto &&callback) { this->swapdb(std::move(callback), index1, index2); });
+            [self = detail::awaited_on(this), index1, index2](auto &&callback) { self->swapdb(std::move(callback), index1, index2); });
     }
 
     /**
@@ -302,7 +306,8 @@ public:
      */
     auto
     reset() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->reset(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->reset(std::move(callback)); });
     }
 
     /**

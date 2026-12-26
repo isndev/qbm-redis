@@ -53,9 +53,8 @@ public:
     auto
     geoadd(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
-                this->geoadd(std::move(callback), key, std::forward<decltype(members)>(members)...);
-            });
+            [self = detail::awaited_on(this), key = key, ... members = detail::kept_argument(std::forward<Members>(members))](
+                auto &&callback) mutable { self->geoadd(std::move(callback), key, std::forward<decltype(members)>(members)...); });
     }
 
     /**
@@ -92,8 +91,8 @@ public:
     auto
     geodist(const std::string &key, const std::string &member1, const std::string &member2, GeoUnit unit = GeoUnit::M) {
         return derived().template make_coro_command<std::optional<double>>(
-            [this, key = key, member1 = member1, member2 = member2, unit](auto &&callback) {
-                this->geodist(std::move(callback), key, member1, member2, unit);
+            [self = detail::awaited_on(this), key = key, member1 = member1, member2 = member2, unit](auto &&callback) {
+                self->geodist(std::move(callback), key, member1, member2, unit);
             });
     }
 
@@ -129,9 +128,8 @@ public:
     auto
     geohash(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<std::vector<std::optional<std::string>>>(
-            [this, key = key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
-                this->geohash(std::move(callback), key, std::forward<decltype(members)>(members)...);
-            });
+            [self = detail::awaited_on(this), key = key, ... members = detail::kept_argument(std::forward<Members>(members))](
+                auto &&callback) mutable { self->geohash(std::move(callback), key, std::forward<decltype(members)>(members)...); });
     }
 
     /**
@@ -169,9 +167,8 @@ public:
     auto
     geopos(const std::string &key, Members &&...members) {
         return derived().template make_coro_command<std::vector<std::optional<geo_pos>>>(
-            [this, key = key, ... members = detail::kept_argument(std::forward<Members>(members))](auto &&callback) mutable {
-                this->geopos(std::move(callback), key, std::forward<decltype(members)>(members)...);
-            });
+            [self = detail::awaited_on(this), key = key, ... members = detail::kept_argument(std::forward<Members>(members))](
+                auto &&callback) mutable { self->geopos(std::move(callback), key, std::forward<decltype(members)>(members)...); });
     }
 
     /**
@@ -214,8 +211,8 @@ public:
     georadius(const std::string &key, double longitude, double latitude, double radius, GeoUnit unit = GeoUnit::M,
               const std::vector<std::string> &options = {}) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key = key, longitude, latitude, radius, unit, options = options](auto &&callback) {
-                this->georadius(std::move(callback), key, longitude, latitude, radius, unit, options);
+            [self = detail::awaited_on(this), key = key, longitude, latitude, radius, unit, options = options](auto &&callback) {
+                self->georadius(std::move(callback), key, longitude, latitude, radius, unit, options);
             });
     }
 
@@ -259,8 +256,8 @@ public:
     georadiusbymember(const std::string &key, const std::string &member, double radius, GeoUnit unit = GeoUnit::M,
                       const std::vector<std::string> &options = {}) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key = key, member = member, radius, unit, options = options](auto &&callback) {
-                this->georadiusbymember(std::move(callback), key, member, radius, unit, options);
+            [self = detail::awaited_on(this), key = key, member = member, radius, unit, options = options](auto &&callback) {
+                self->georadiusbymember(std::move(callback), key, member, radius, unit, options);
             });
     }
 
@@ -302,8 +299,8 @@ public:
     geosearch(const std::string &key, const std::string &member, double radius, GeoUnit unit = GeoUnit::M,
               const std::vector<std::string> &options = {}) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key = key, member = member, radius, unit, options = options](auto &&callback) {
-                this->geosearch(std::move(callback), key, member, radius, unit, options);
+            [self = detail::awaited_on(this), key = key, member = member, radius, unit, options = options](auto &&callback) {
+                self->geosearch(std::move(callback), key, member, radius, unit, options);
             });
     }
 

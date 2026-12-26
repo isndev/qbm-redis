@@ -61,8 +61,9 @@ public:
      */
     auto
     bitcount(const std::string &key, long long start = 0, long long end = -1) {
-        return derived().template make_coro_command<long long>(
-            [this, key = key, start, end](auto &&callback) { this->bitcount(std::move(callback), key, start, end); });
+        return derived().template make_coro_command<long long>([self = detail::awaited_on(this), key = key, start, end](auto &&callback) {
+            self->bitcount(std::move(callback), key, start, end);
+        });
     }
 
     /**
@@ -99,7 +100,9 @@ public:
     auto
     bitfield(const std::string &key, const std::vector<std::string> &operations) {
         return derived().template make_coro_command<std::vector<std::optional<long long>>>(
-            [this, key = key, operations = operations](auto &&callback) { this->bitfield(std::move(callback), key, operations); });
+            [self = detail::awaited_on(this), key = key, operations = operations](auto &&callback) {
+                self->bitfield(std::move(callback), key, operations);
+            });
     }
 
     /**
@@ -133,9 +136,10 @@ public:
      */
     auto
     bitop(const std::string &operation, const std::string &destkey, const std::vector<std::string> &keys) {
-        return derived().template make_coro_command<long long>([this, operation = operation, destkey = destkey, keys = keys](auto &&callback) {
-            this->bitop(std::move(callback), operation, destkey, keys);
-        });
+        return derived().template make_coro_command<long long>(
+            [self = detail::awaited_on(this), operation = operation, destkey = destkey, keys = keys](auto &&callback) {
+                self->bitop(std::move(callback), operation, destkey, keys);
+            });
     }
 
     /**
@@ -172,8 +176,9 @@ public:
      */
     auto
     bitpos(const std::string &key, bool bit, std::optional<long long> start = std::nullopt, std::optional<long long> end = std::nullopt) {
-        return derived().template make_coro_command<long long>(
-            [this, key = key, bit, start, end](auto &&callback) { this->bitpos(std::move(callback), key, bit, start, end); });
+        return derived().template make_coro_command<long long>([self = detail::awaited_on(this), key = key, bit, start, end](auto &&callback) {
+            self->bitpos(std::move(callback), key, bit, start, end);
+        });
     }
 
     /**
@@ -233,7 +238,7 @@ public:
     auto
     getbit(const std::string &key, long long offset) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, offset](auto &&callback) { this->getbit(std::move(callback), key, offset); });
+            [self = detail::awaited_on(this), key = key, offset](auto &&callback) { self->getbit(std::move(callback), key, offset); });
     }
 
     /**
@@ -265,8 +270,9 @@ public:
      */
     auto
     setbit(const std::string &key, long long offset, bool value) {
-        return derived().template make_coro_command<long long>(
-            [this, key = key, offset, value](auto &&callback) { this->setbit(std::move(callback), key, offset, value); });
+        return derived().template make_coro_command<long long>([self = detail::awaited_on(this), key = key, offset, value](auto &&callback) {
+            self->setbit(std::move(callback), key, offset, value);
+        });
     }
 
     /**
@@ -299,7 +305,9 @@ public:
     auto
     bitfieldRo(const std::string &key, const std::vector<std::string> &operations) {
         return derived().template make_coro_command<std::vector<std::optional<long long>>>(
-            [this, key = key, operations = operations](auto &&callback) { this->bitfieldRo(std::move(callback), key, operations); });
+            [self = detail::awaited_on(this), key = key, operations = operations](auto &&callback) {
+                self->bitfieldRo(std::move(callback), key, operations);
+            });
     }
 
     /**

@@ -1490,6 +1490,38 @@ inline constexpr bool stands_for_client_v = false;
 /// The client a command of several round trips goes on with: by value when it stands for another, its own by reference.
 template <typename Client>
 using kept_client_t = std::conditional_t<stands_for_client_v<Client>, Client, Client &>;
+
+/// What an awaitable keeps of a view or of a handshake's handle until it is awaited: its own copy, and it writes through the
+/// command group of that copy. The copy is written through from a closure that may be const: it is the awaitable's alone.
+template <typename Group, typename Client>
+class awaited_view {
+    mutable Client _client;
+
+public:
+    explicit awaited_view(Client const &client)
+        : _client(client) {}
+
+    [[nodiscard]] Group *
+    operator->() const noexcept {
+        return &_client;
+    }
+};
+
+/**
+ * @brief What the awaitable form of a command group keeps to write through, once it is awaited (Huly QB-1284).
+ * @details An awaitable writes its command when it is awaited, which the program may do in a later statement. A client
+ *          outlives its commands: its group is kept by its address, as `this` was. What stands for a client may not --
+ *          `auto get = redis.following_redirects(nodes).get("k");` ends its view with that statement -- and the awaitable
+ *          keeps a copy of it (`awaited_view`). The client behind a view, and the pool it resolves through, must still live.
+ */
+template <template <typename> class Group, typename Client>
+[[nodiscard]] auto
+awaited_on(Group<Client> *group) {
+    if constexpr (stands_for_client_v<Client>)
+        return awaited_view<Group<Client>, Client>{static_cast<Client const &>(*group)};
+    else
+        return group;
+}
 } // namespace detail
 
 namespace detail {

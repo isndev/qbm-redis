@@ -56,8 +56,8 @@ public:
      */
     auto
     publish(const std::string &channel, const std::string &message) {
-        return derived().template make_coro_command<long long>(
-            [this, channel = channel, message = message](auto &&callback) { this->publish(std::move(callback), channel, message); });
+        return derived().template make_coro_command<long long>([self = detail::awaited_on(this), channel = channel, message = message](
+                                                                   auto &&callback) { self->publish(std::move(callback), channel, message); });
     }
 
     /**
@@ -89,8 +89,8 @@ public:
      */
     auto
     spublish(const std::string &channel, const std::string &message) {
-        return derived().template make_coro_command<long long>(
-            [this, channel = channel, message = message](auto &&callback) { this->spublish(std::move(callback), channel, message); });
+        return derived().template make_coro_command<long long>([self = detail::awaited_on(this), channel = channel, message = message](
+                                                                   auto &&callback) { self->spublish(std::move(callback), channel, message); });
     }
 
     /** @brief Asynchronous version of spublish */

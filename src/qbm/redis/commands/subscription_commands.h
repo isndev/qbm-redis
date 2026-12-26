@@ -62,7 +62,7 @@ public:
     auto
     subscribe(const std::string &channel) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channel = channel](auto &&callback) { this->subscribe(std::move(callback), channel); });
+            [self = detail::awaited_on(this), channel = channel](auto &&callback) { self->subscribe(std::move(callback), channel); });
     }
 
     /**
@@ -100,7 +100,7 @@ public:
     auto
     subscribe(const std::vector<std::string> &channels) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channels = channels](auto &&callback) { this->subscribe(std::move(callback), channels); });
+            [self = detail::awaited_on(this), channels = channels](auto &&callback) { self->subscribe(std::move(callback), channels); });
     }
 
     /**
@@ -139,7 +139,7 @@ public:
     auto
     unsubscribe(const std::string &channel = "") {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channel = channel](auto &&callback) { this->unsubscribe(std::move(callback), channel); });
+            [self = detail::awaited_on(this), channel = channel](auto &&callback) { self->unsubscribe(std::move(callback), channel); });
     }
 
     /**
@@ -173,7 +173,7 @@ public:
     auto
     unsubscribe(const std::vector<std::string> &channels) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channels = channels](auto &&callback) { this->unsubscribe(std::move(callback), channels); });
+            [self = detail::awaited_on(this), channels = channels](auto &&callback) { self->unsubscribe(std::move(callback), channels); });
     }
 
     /**
@@ -209,7 +209,7 @@ public:
     auto
     psubscribe(const std::string &pattern) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, pattern = pattern](auto &&callback) { this->psubscribe(std::move(callback), pattern); });
+            [self = detail::awaited_on(this), pattern = pattern](auto &&callback) { self->psubscribe(std::move(callback), pattern); });
     }
 
     /**
@@ -245,7 +245,7 @@ public:
     auto
     psubscribe(const std::vector<std::string> &patterns) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, patterns = patterns](auto &&callback) { this->psubscribe(std::move(callback), patterns); });
+            [self = detail::awaited_on(this), patterns = patterns](auto &&callback) { self->psubscribe(std::move(callback), patterns); });
     }
 
     /**
@@ -284,7 +284,7 @@ public:
     auto
     punsubscribe(const std::string &pattern = "") {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, pattern = pattern](auto &&callback) { this->punsubscribe(std::move(callback), pattern); });
+            [self = detail::awaited_on(this), pattern = pattern](auto &&callback) { self->punsubscribe(std::move(callback), pattern); });
     }
 
     /**
@@ -318,7 +318,7 @@ public:
     auto
     punsubscribe(const std::vector<std::string> &patterns) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, patterns = patterns](auto &&callback) { this->punsubscribe(std::move(callback), patterns); });
+            [self = detail::awaited_on(this), patterns = patterns](auto &&callback) { self->punsubscribe(std::move(callback), patterns); });
     }
 
     /**
@@ -353,7 +353,7 @@ public:
     auto
     ssubscribe(const std::string &channel) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channel = channel](auto &&callback) { this->ssubscribe(std::move(callback), channel); });
+            [self = detail::awaited_on(this), channel = channel](auto &&callback) { self->ssubscribe(std::move(callback), channel); });
     }
 
     /**
@@ -381,7 +381,7 @@ public:
     auto
     ssubscribe(const std::vector<std::string> &channels) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channels = channels](auto &&callback) { this->ssubscribe(std::move(callback), channels); });
+            [self = detail::awaited_on(this), channels = channels](auto &&callback) { self->ssubscribe(std::move(callback), channels); });
     }
 
     /** @brief Asynchronous version of ssubscribe for several shard channels */
@@ -405,7 +405,7 @@ public:
     auto
     sunsubscribe(const std::string &channel = "") {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channel = channel](auto &&callback) { this->sunsubscribe(std::move(callback), channel); });
+            [self = detail::awaited_on(this), channel = channel](auto &&callback) { self->sunsubscribe(std::move(callback), channel); });
     }
 
     /** @brief Asynchronous version of sunsubscribe */
@@ -423,7 +423,7 @@ public:
     auto
     sunsubscribe(const std::vector<std::string> &channels) {
         return derived().template make_coro_command<qb::redis::subscription>(
-            [this, channels = channels](auto &&callback) { this->sunsubscribe(std::move(callback), channels); });
+            [self = detail::awaited_on(this), channels = channels](auto &&callback) { self->sunsubscribe(std::move(callback), channels); });
     }
 
     /** @brief Asynchronous version of sunsubscribe for several shard channels */

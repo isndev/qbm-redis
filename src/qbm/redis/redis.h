@@ -3772,7 +3772,8 @@ public:
      *          outcome, the last; every re-issue counts in `stats().retries`, every attempt in
      *          `stats().commands`. Cheap to make (a pointer, a liveness token, the policy): make one where it
      *          is used. It must not outlive the client -- checked in debug; a command through a view whose
-     *          client is gone fails, and a retry pending when the client goes is dropped, never called.
+     *          client is gone fails, and a retry pending when the client goes is dropped, never called. An
+     *          awaitable made through it keeps a copy of the view: it may be awaited once the view is gone.
      */
     [[nodiscard]] RetryingClient<Redis<QB_IO_>>
     retrying(qb::redis::command_retry retry = {}) {
@@ -3791,7 +3792,8 @@ public:
      *          outcome, the last. This client is asked first every time: the view keeps no slot map (a cluster
      *          client that routes by slot is Huly QB-130), so a key served by another node costs one MOVED round
      *          trip per command. Every redirection followed counts in this client's `stats().redirects`. Cheap to
-     *          make; it must not outlive this client or @p nodes.
+     *          make; it must not outlive this client or @p nodes. An awaitable made through it keeps a copy of the
+     *          view, its resolver and its bound: it may be awaited once the view is gone.
      * @param nodes The clients of the other nodes, by host and port
      * @param policy How many redirections a command may follow
      */
@@ -5097,14 +5099,19 @@ public:
         return self();
     }
 
-    /** @brief Send a raw command on the handshake's link and await its reply (co_await API). */
+    /**
+     * @brief Send a raw command on the handshake's link and await its reply (co_await API).
+     * @details The awaitable keeps a copy of the handle, which is the same handle: awaited once the hook is over, it fails
+     *          with "handshake over".
+     */
     template <typename Ret, typename... Args>
     auto
     command(std::string const &name, Args &&...args) {
         return make_redis_awaiter<Ret>(
-            [this, name = name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
-                std::apply([this, &callback,
-                            &name](auto &&...a) { this->template command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
+            [handle = self(), name = name,
+             args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+                std::apply([&handle, &callback,
+                            &name](auto &&...a) { handle.template command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
                            std::move(args_tuple));
             });
     }
@@ -5530,15 +5537,20 @@ public:
         return submit_<Ret>(std::forward<Func>(func), verb, verb.name(), verb.traits(), std::forward<Args>(args)...);
     }
 
-    /** @brief Send a raw command through the view and await its last outcome (co_await API). */
+    /**
+     * @brief Send a raw command through the view and await its last outcome (co_await API).
+     * @details The awaitable keeps a copy of the view, as those of the command groups do: it may be awaited once the view
+     *          it was made on is gone. The client must still live.
+     */
     template <typename Ret, typename... Args>
     auto
     command(std::string const &name, Args &&...args) {
         return make_coro_command<Ret>(
-            [this, name = name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
-                std::apply(
-                    [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
-                    std::move(args_tuple));
+            [view = *this, name = name,
+             args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+                std::apply([&view, &callback,
+                            &name](auto &&...a) { view.template command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
+                           std::move(args_tuple));
             });
     }
 
@@ -5814,15 +5826,20 @@ public:
         return submit_<Ret>(std::forward<Func>(func), verb, verb.name(), std::forward<Args>(args)...);
     }
 
-    /** @brief Send a raw command through the view and await its last outcome (co_await API). */
+    /**
+     * @brief Send a raw command through the view and await its last outcome (co_await API).
+     * @details The awaitable keeps a copy of the view, as those of the command groups do: it may be awaited once the view
+     *          it was made on is gone. The client, and the pool or the resolver's own clients, must still live.
+     */
     template <typename Ret, typename... Args>
     auto
     command(std::string const &name, Args &&...args) {
         return make_coro_command<Ret>(
-            [this, name = name, args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
-                std::apply(
-                    [this, &callback, &name](auto &&...a) { this->command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
-                    std::move(args_tuple));
+            [view = *this, name = name,
+             args_tuple = std::make_tuple(detail::kept_argument(std::forward<Args>(args))...)](auto &&callback) mutable {
+                std::apply([&view, &callback,
+                            &name](auto &&...a) { view.template command<Ret>(std::move(callback), name, std::forward<decltype(a)>(a)...); },
+                           std::move(args_tuple));
             });
     }
 

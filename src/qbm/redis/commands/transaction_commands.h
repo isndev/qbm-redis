@@ -269,7 +269,8 @@ public:
      */
     auto
     multi() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->multi(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->multi(std::move(callback)); });
     }
 
     /**
@@ -302,7 +303,8 @@ public:
     template <typename Result>
     auto
     exec() {
-        return derived().template make_coro_command<std::vector<Result>>([this](auto &&callback) { this->exec<Result>(std::move(callback)); });
+        return derived().template make_coro_command<std::vector<Result>>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->template exec<Result>(std::move(callback)); });
     }
 
     /**
@@ -334,7 +336,8 @@ public:
      */
     auto
     discard() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->discard(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->discard(std::move(callback)); });
     }
 
     /**
@@ -365,7 +368,8 @@ public:
      */
     auto
     watch(const std::string &key) {
-        return derived().template make_coro_command<status>([this, key = key](auto &&callback) { this->watch(std::move(callback), key); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->watch(std::move(callback), key); });
     }
 
     /**
@@ -400,7 +404,8 @@ public:
      */
     auto
     watch(const std::vector<std::string> &keys) {
-        return derived().template make_coro_command<status>([this, keys = keys](auto &&callback) { this->watch(std::move(callback), keys); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this), keys = keys](auto &&callback) { self->watch(std::move(callback), keys); });
     }
 
     /**
@@ -436,7 +441,8 @@ public:
      */
     auto
     unwatch() {
-        return derived().template make_coro_command<status>([this](auto &&callback) { this->unwatch(std::move(callback)); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this)](auto &&callback) { self->unwatch(std::move(callback)); });
     }
 
     /**

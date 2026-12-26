@@ -52,7 +52,8 @@ public:
      */
     auto
     llen(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->llen(std::move(callback), key); });
+        return derived().template make_coro_command<long long>(
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->llen(std::move(callback), key); });
     }
 
     /**
@@ -81,8 +82,8 @@ public:
     auto
     lpush(const std::string &key, Args &&...args) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
-                this->lpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            [self = detail::awaited_on(this), key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                self->lpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
             });
     }
 
@@ -115,8 +116,8 @@ public:
     auto
     lpushx(const std::string &key, Args &&...args) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
-                this->lpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            [self = detail::awaited_on(this), key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                self->lpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
             });
     }
 
@@ -149,8 +150,8 @@ public:
     auto
     rpush(const std::string &key, Args &&...args) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
-                this->rpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            [self = detail::awaited_on(this), key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                self->rpush(std::move(callback), key, std::forward<decltype(args)>(args)...);
             });
     }
 
@@ -183,8 +184,8 @@ public:
     auto
     rpushx(const std::string &key, Args &&...args) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
-                this->rpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
+            [self = detail::awaited_on(this), key = key, ... args = detail::kept_argument(std::forward<Args>(args))](auto &&callback) mutable {
+                self->rpushx(std::move(callback), key, std::forward<decltype(args)>(args)...);
             });
     }
 
@@ -220,7 +221,7 @@ public:
     auto
     lpop(const std::string &key, long long count) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key = key, count](auto &&callback) { this->lpop(std::move(callback), key, count); });
+            [self = detail::awaited_on(this), key = key, count](auto &&callback) { self->lpop(std::move(callback), key, count); });
     }
 
     /**
@@ -251,7 +252,7 @@ public:
     auto
     lpop(const std::string &key) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key](auto &&callback) { this->lpop(std::move(callback), key); });
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->lpop(std::move(callback), key); });
     }
 
     /**
@@ -279,7 +280,7 @@ public:
     auto
     rpop(const std::string &key, long long count) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key = key, count](auto &&callback) { this->rpop(std::move(callback), key, count); });
+            [self = detail::awaited_on(this), key = key, count](auto &&callback) { self->rpop(std::move(callback), key, count); });
     }
 
     /**
@@ -310,7 +311,7 @@ public:
     auto
     rpop(const std::string &key) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key](auto &&callback) { this->rpop(std::move(callback), key); });
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->rpop(std::move(callback), key); });
     }
 
     /**
@@ -338,7 +339,7 @@ public:
     auto
     blpop(const std::vector<std::string> &keys, long long timeout = 0) {
         return derived().template make_coro_command<std::optional<std::pair<std::string, std::string>>>(
-            [this, keys = keys, timeout](auto &&callback) { this->blpop(std::move(callback), keys, timeout); });
+            [self = detail::awaited_on(this), keys = keys, timeout](auto &&callback) { self->blpop(std::move(callback), keys, timeout); });
     }
 
     /**
@@ -391,7 +392,7 @@ public:
     auto
     brpop(const std::vector<std::string> &keys, long long timeout = 0) {
         return derived().template make_coro_command<std::optional<std::pair<std::string, std::string>>>(
-            [this, keys = keys, timeout](auto &&callback) { this->brpop(std::move(callback), keys, timeout); });
+            [self = detail::awaited_on(this), keys = keys, timeout](auto &&callback) { self->brpop(std::move(callback), keys, timeout); });
     }
 
     /**
@@ -447,7 +448,7 @@ public:
     auto
     lindex(const std::string &key, long long index) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key, index](auto &&callback) { this->lindex(std::move(callback), key, index); });
+            [self = detail::awaited_on(this), key = key, index](auto &&callback) { self->lindex(std::move(callback), key, index); });
     }
 
     /**
@@ -475,9 +476,10 @@ public:
      */
     auto
     linsert(const std::string &key, InsertPosition position, const std::string &pivot, const std::string &val) {
-        return derived().template make_coro_command<long long>([this, key = key, position, pivot = pivot, val = val](auto &&callback) {
-            this->linsert(std::move(callback), key, position, pivot, val);
-        });
+        return derived().template make_coro_command<long long>(
+            [self = detail::awaited_on(this), key = key, position, pivot = pivot, val = val](auto &&callback) {
+                self->linsert(std::move(callback), key, position, pivot, val);
+            });
     }
 
     /**
@@ -507,7 +509,9 @@ public:
     auto
     lrange(const std::string &key, long long start, long long stop) {
         return derived().template make_coro_command<std::vector<std::string>>(
-            [this, key = key, start, stop](auto &&callback) { this->lrange(std::move(callback), key, start, stop); });
+            [self = detail::awaited_on(this), key = key, start, stop](auto &&callback) {
+                self->lrange(std::move(callback), key, start, stop);
+            });
     }
 
     /**
@@ -536,8 +540,9 @@ public:
      */
     auto
     lrem(const std::string &key, long long count, const std::string &val) {
-        return derived().template make_coro_command<long long>(
-            [this, key = key, count, val = val](auto &&callback) { this->lrem(std::move(callback), key, count, val); });
+        return derived().template make_coro_command<long long>([self = detail::awaited_on(this), key = key, count, val = val](auto &&callback) {
+            self->lrem(std::move(callback), key, count, val);
+        });
     }
 
     /**
@@ -566,8 +571,9 @@ public:
      */
     auto
     lset(const std::string &key, long long index, const std::string &val) {
-        return derived().template make_coro_command<status>(
-            [this, key = key, index, val = val](auto &&callback) { this->lset(std::move(callback), key, index, val); });
+        return derived().template make_coro_command<status>([self = detail::awaited_on(this), key = key, index, val = val](auto &&callback) {
+            self->lset(std::move(callback), key, index, val);
+        });
     }
 
     /**
@@ -596,7 +602,7 @@ public:
     auto
     ltrim(const std::string &key, long long start, long long stop) {
         return derived().template make_coro_command<status>(
-            [this, key = key, start, stop](auto &&callback) { this->ltrim(std::move(callback), key, start, stop); });
+            [self = detail::awaited_on(this), key = key, start, stop](auto &&callback) { self->ltrim(std::move(callback), key, start, stop); });
     }
 
     /**
@@ -627,7 +633,9 @@ public:
     auto
     rpoplpush(const std::string &source, const std::string &destination) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, source = source, destination = destination](auto &&callback) { this->rpoplpush(std::move(callback), source, destination); });
+            [self = detail::awaited_on(this), source = source, destination = destination](auto &&callback) {
+                self->rpoplpush(std::move(callback), source, destination);
+            });
     }
 
     /**
@@ -658,8 +666,8 @@ public:
     auto
     lmove(const std::string &source, const std::string &destination, ListPosition wherefrom, ListPosition whereto) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, source = source, destination = destination, wherefrom, whereto](auto &&callback) {
-                this->lmove(std::move(callback), source, destination, wherefrom, whereto);
+            [self = detail::awaited_on(this), source = source, destination = destination, wherefrom, whereto](auto &&callback) {
+                self->lmove(std::move(callback), source, destination, wherefrom, whereto);
             });
     }
 
@@ -693,7 +701,9 @@ public:
     auto
     lmpop(const std::vector<std::string> &keys, ListPosition position, long long count = 1) {
         return derived().template make_coro_command<std::optional<std::pair<std::string, std::vector<std::string>>>>(
-            [this, keys = keys, position, count](auto &&callback) { this->lmpop(std::move(callback), keys, position, count); });
+            [self = detail::awaited_on(this), keys = keys, position, count](auto &&callback) {
+                self->lmpop(std::move(callback), keys, position, count);
+            });
     }
 
     /**
@@ -737,8 +747,8 @@ public:
     auto
     blmpop(const std::vector<std::string> &keys, ListPosition position, long long timeout, long long count = 1) {
         return derived().template make_coro_command<std::optional<std::pair<std::string, std::vector<std::string>>>>(
-            [this, keys = keys, position, timeout, count](auto &&callback) {
-                this->blmpop(std::move(callback), keys, position, timeout, count);
+            [self = detail::awaited_on(this), keys = keys, position, timeout, count](auto &&callback) {
+                self->blmpop(std::move(callback), keys, position, timeout, count);
             });
     }
 
@@ -783,8 +793,8 @@ public:
     auto
     blmove(const std::string &source, const std::string &destination, ListPosition wherefrom, ListPosition whereto, long long timeout) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, source = source, destination = destination, wherefrom, whereto, timeout](auto &&callback) {
-                this->blmove(std::move(callback), source, destination, wherefrom, whereto, timeout);
+            [self = detail::awaited_on(this), source = source, destination = destination, wherefrom, whereto, timeout](auto &&callback) {
+                self->blmove(std::move(callback), source, destination, wherefrom, whereto, timeout);
             });
     }
 
@@ -820,8 +830,8 @@ public:
     auto
     brpoplpush(const std::string &source, const std::string &destination, long long timeout) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, source = source, destination = destination, timeout](auto &&callback) {
-                this->brpoplpush(std::move(callback), source, destination, timeout);
+            [self = detail::awaited_on(this), source = source, destination = destination, timeout](auto &&callback) {
+                self->brpoplpush(std::move(callback), source, destination, timeout);
             });
     }
 
@@ -857,8 +867,8 @@ public:
     lpos(const std::string &key, const std::string &element, std::optional<long long> rank = std::nullopt,
          std::optional<long long> count = std::nullopt, std::optional<long long> maxlen = std::nullopt) {
         return derived().template make_coro_command<std::vector<long long>>(
-            [this, key = key, element = element, rank, count, maxlen](auto &&callback) mutable {
-                this->lpos(std::move(callback), key, element, std::move(rank), std::move(count), std::move(maxlen));
+            [self = detail::awaited_on(this), key = key, element = element, rank, count, maxlen](auto &&callback) mutable {
+                self->lpos(std::move(callback), key, element, std::move(rank), std::move(count), std::move(maxlen));
             });
     }
 

@@ -72,7 +72,7 @@ public:
     auto
     append(const std::string &key, const std::string &val) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, val = val](auto &&callback) { this->append(std::move(callback), key, val); });
+            [self = detail::awaited_on(this), key = key, val = val](auto &&callback) { self->append(std::move(callback), key, val); });
     }
 
     /**
@@ -99,7 +99,8 @@ public:
      */
     auto
     decr(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->decr(std::move(callback), key); });
+        return derived().template make_coro_command<long long>(
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->decr(std::move(callback), key); });
     }
 
     /**
@@ -127,7 +128,7 @@ public:
     auto
     decrby(const std::string &key, long long decrement) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, decrement](auto &&callback) { this->decrby(std::move(callback), key, decrement); });
+            [self = detail::awaited_on(this), key = key, decrement](auto &&callback) { self->decrby(std::move(callback), key, decrement); });
     }
 
     /**
@@ -155,7 +156,7 @@ public:
     auto
     get(const std::string &key) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key](auto &&callback) { this->get(std::move(callback), key); });
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->get(std::move(callback), key); });
     }
 
     /**
@@ -183,8 +184,9 @@ public:
      */
     auto
     getrange(const std::string &key, long long start, long long end) {
-        return derived().template make_coro_command<std::string>(
-            [this, key = key, start, end](auto &&callback) { this->getrange(std::move(callback), key, start, end); });
+        return derived().template make_coro_command<std::string>([self = detail::awaited_on(this), key = key, start, end](auto &&callback) {
+            self->getrange(std::move(callback), key, start, end);
+        });
     }
 
     /**
@@ -214,7 +216,7 @@ public:
     auto
     substr(const std::string &key, long long start, long long end) {
         return derived().template make_coro_command<std::string>(
-            [this, key = key, start, end](auto &&callback) { this->substr(std::move(callback), key, start, end); });
+            [self = detail::awaited_on(this), key = key, start, end](auto &&callback) { self->substr(std::move(callback), key, start, end); });
     }
 
     /**
@@ -244,7 +246,7 @@ public:
     auto
     getset(const std::string &key, const std::string &val) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key, val = val](auto &&callback) { this->getset(std::move(callback), key, val); });
+            [self = detail::awaited_on(this), key = key, val = val](auto &&callback) { self->getset(std::move(callback), key, val); });
     }
 
     /**
@@ -271,7 +273,8 @@ public:
      */
     auto
     incr(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->incr(std::move(callback), key); });
+        return derived().template make_coro_command<long long>(
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->incr(std::move(callback), key); });
     }
 
     /**
@@ -299,7 +302,7 @@ public:
     auto
     incrby(const std::string &key, long long increment) {
         return derived().template make_coro_command<long long>(
-            [this, key = key, increment](auto &&callback) { this->incrby(std::move(callback), key, increment); });
+            [self = detail::awaited_on(this), key = key, increment](auto &&callback) { self->incrby(std::move(callback), key, increment); });
     }
 
     /**
@@ -336,8 +339,9 @@ public:
      */
     auto
     incrbyfloat(const std::string &key, double increment) {
-        return derived().template make_coro_command<double>(
-            [this, key = key, increment](auto &&callback) { this->incrbyfloat(std::move(callback), key, increment); });
+        return derived().template make_coro_command<double>([self = detail::awaited_on(this), key = key, increment](auto &&callback) {
+            self->incrbyfloat(std::move(callback), key, increment);
+        });
     }
 
     /**
@@ -369,7 +373,7 @@ public:
     auto
     mget(const std::vector<std::string> &keys) {
         return derived().template make_coro_command<std::vector<std::optional<std::string>>>(
-            [this, keys = keys](auto &&callback) { this->mget(std::move(callback), keys); });
+            [self = detail::awaited_on(this), keys = keys](auto &&callback) { self->mget(std::move(callback), keys); });
     }
 
     /**
@@ -399,7 +403,8 @@ public:
      */
     auto
     mset(const std::vector<std::pair<std::string, std::string>> &keys) {
-        return derived().template make_coro_command<status>([this, keys = keys](auto &&callback) { this->mset(std::move(callback), keys); });
+        return derived().template make_coro_command<status>(
+            [self = detail::awaited_on(this), keys = keys](auto &&callback) { self->mset(std::move(callback), keys); });
     }
 
     /**
@@ -429,7 +434,8 @@ public:
      */
     auto
     msetnx(const std::vector<std::pair<std::string, std::string>> &keys) {
-        return derived().template make_coro_command<bool>([this, keys = keys](auto &&callback) { this->msetnx(std::move(callback), keys); });
+        return derived().template make_coro_command<bool>(
+            [self = detail::awaited_on(this), keys = keys](auto &&callback) { self->msetnx(std::move(callback), keys); });
     }
 
     /**
@@ -461,8 +467,9 @@ public:
      */
     auto
     psetex(const std::string &key, long long ttl, const std::string &val) {
-        return derived().template make_coro_command<status>(
-            [this, key = key, ttl, val = val](auto &&callback) { this->psetex(std::move(callback), key, ttl, val); });
+        return derived().template make_coro_command<status>([self = detail::awaited_on(this), key = key, ttl, val = val](auto &&callback) {
+            self->psetex(std::move(callback), key, ttl, val);
+        });
     }
 
     /**
@@ -528,7 +535,7 @@ public:
     auto
     set(const std::string &key, const std::string &val, UpdateType type = UpdateType::ALWAYS) {
         return derived().template make_coro_command<status>(
-            [this, key = key, val = val, type](auto &&callback) { this->set(std::move(callback), key, val, type); });
+            [self = detail::awaited_on(this), key = key, val = val, type](auto &&callback) { self->set(std::move(callback), key, val, type); });
     }
 
     /**
@@ -563,8 +570,8 @@ public:
      */
     auto
     set(const std::string &key, const std::string &val, long long ttl, UpdateType type = UpdateType::ALWAYS) {
-        return derived().template make_coro_command<status>(
-            [this, key = key, val = val, ttl, type](auto &&callback) { this->set(std::move(callback), key, val, ttl, type); });
+        return derived().template make_coro_command<status>([self = detail::awaited_on(this), key = key, val = val, ttl,
+                                                             type](auto &&callback) { self->set(std::move(callback), key, val, ttl, type); });
     }
 
     /**
@@ -641,7 +648,7 @@ public:
     auto
     setex(const std::string &key, long long ttl, const std::string &val) {
         return derived().template make_coro_command<status>(
-            [this, key = key, ttl, val = val](auto &&callback) { this->setex(std::move(callback), key, ttl, val); });
+            [self = detail::awaited_on(this), key = key, ttl, val = val](auto &&callback) { self->setex(std::move(callback), key, ttl, val); });
     }
 
     /**
@@ -709,7 +716,7 @@ public:
     auto
     setnx(const std::string &key, const std::string &val) {
         return derived().template make_coro_command<bool>(
-            [this, key = key, val = val](auto &&callback) { this->setnx(std::move(callback), key, val); });
+            [self = detail::awaited_on(this), key = key, val = val](auto &&callback) { self->setnx(std::move(callback), key, val); });
     }
 
     /**
@@ -745,8 +752,8 @@ public:
      */
     auto
     setrange(const std::string &key, long long offset, const std::string &val) {
-        return derived().template make_coro_command<long long>(
-            [this, key = key, offset, val = val](auto &&callback) { this->setrange(std::move(callback), key, offset, val); });
+        return derived().template make_coro_command<long long>([self = detail::awaited_on(this), key = key, offset, val = val](
+                                                                   auto &&callback) { self->setrange(std::move(callback), key, offset, val); });
     }
 
     /**
@@ -778,7 +785,8 @@ public:
      */
     auto
     strlen(const std::string &key) {
-        return derived().template make_coro_command<long long>([this, key = key](auto &&callback) { this->strlen(std::move(callback), key); });
+        return derived().template make_coro_command<long long>(
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->strlen(std::move(callback), key); });
     }
 
     /**
@@ -810,7 +818,7 @@ public:
     auto
     getdel(const std::string &key) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key](auto &&callback) { this->getdel(std::move(callback), key); });
+            [self = detail::awaited_on(this), key = key](auto &&callback) { self->getdel(std::move(callback), key); });
     }
 
     /**
@@ -844,7 +852,7 @@ public:
     auto
     getex(const std::string &key, long long ttl) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key, ttl](auto &&callback) { this->getex(std::move(callback), key, ttl); });
+            [self = detail::awaited_on(this), key = key, ttl](auto &&callback) { self->getex(std::move(callback), key, ttl); });
     }
 
     /**
@@ -863,7 +871,7 @@ public:
     auto
     getex(const std::string &key, std::chrono::milliseconds const &ttl) {
         return derived().template make_coro_command<std::optional<std::string>>(
-            [this, key = key, ttl = ttl](auto &&callback) { this->getex(std::move(callback), key, ttl); });
+            [self = detail::awaited_on(this), key = key, ttl = ttl](auto &&callback) { self->getex(std::move(callback), key, ttl); });
     }
 
     /**
@@ -915,7 +923,7 @@ public:
     auto
     lcs(const std::string &key1, const std::string &key2) {
         return derived().template make_coro_command<std::string>(
-            [this, key1 = key1, key2 = key2](auto &&callback) { this->lcs(std::move(callback), key1, key2); });
+            [self = detail::awaited_on(this), key1 = key1, key2 = key2](auto &&callback) { self->lcs(std::move(callback), key1, key2); });
     }
 
     /**
