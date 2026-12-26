@@ -88,7 +88,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `false` too when the `ON` was answered otherwise than `+OK`, and on success. Read it, not the text of the error, which
   can be the same in both cases. `IReply` gains `fail_unsent()`, which calls `fail()` unless overridden.
 
-- **A connect awaiter says why it answered `false`: `error()` and `message()` (Huly QB-1284).** `co_await
+- **A connect awaiter says why it answered `false`: `error()` and `message()` (Huly QB-1308).** `co_await
   redis.connect()` gave a `bool`, and the cause was to be read on the client, which may describe another attempt by
   then. A named awaiter now keeps it, as `qb::io::async::tcp::connect`'s does: `auto connecting = redis.connect(); if
   (!co_await connecting) log(connecting.message());`. `message()` is what the work the client held fails with --
@@ -230,7 +230,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `hvals()` with several keys, and a command that `retrying()` may send again, all as in 3.3.0. To share the object there, give
   `std::ref(callback)`, and keep the object alive until it has been called.
 
-- **The connect timeout bounds one attempt whole, from its beginning to ready (Huly QB-1284).**
+- **The connect timeout bounds one attempt whole, from its beginning to ready (Huly QB-1308).**
   `RetryPolicy::connect_timeout`, and the timeout of `connect()`, was given whole to the transport, then whole again
   to the handshake, with an unbounded wait between them while the previous link's teardown was owed: an attempt
   bounded by 2 s could take more than 4. One clock now runs an attempt, from the moment it is accepted -- the
@@ -249,7 +249,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   begins, where `connect(uri)` moved `uri()` at the call. The awaitable forms are `[[nodiscard]]`. As qbm-pgsql
   answers.
 
-- **A reply that is a temporary gives its error and its result by value (Huly QB-1284).** `auto const &why =
+- **A reply that is a temporary gives its error and its result by value (Huly QB-1308).** `auto const &why =
   (co_await redis.get(k)).error();` and `for (auto const &m : (co_await redis.smembers(k)).result())` kept a reference
   into a reply destroyed with the statement. `error()`, `result()` and `value()` return a reference only of a reply
   that has a name; of a temporary one they return the `std::string` or the `T` itself, moved out of it -- copied from a
@@ -258,7 +258,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `std::string &e = f().error();`, a `T &` parameter -- no longer compiles: name the reply first; and the type of a
   pointer to these members has changed.
 
-- **The setter of a hook may throw, `enable_auto_reconnect()` may not (Huly QB-1284).** `on_connected()`,
+- **The setter of a hook may throw, `enable_auto_reconnect()` may not (Huly QB-1308).** `on_connected()`,
   `on_disconnected()`, `on_down()`, `set_handshake()` and `on_command_complete()` now ask for memory to keep the hook,
   and so do a consumer's `on_message()`, `on_error()`, `on_gap()` and `on_message_dropped()`. When that is refused, they
   throw `std::bad_alloc` and the hook set before stays. A program that calls one of them from a `noexcept` function must
@@ -539,7 +539,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   wait of a connection for its transport is corrected in the same way: an exception there is an attempt that failed. A
   program changes nothing.
 
-- **An operation made on a view and awaited in a later statement goes through its own copy of the view (Huly QB-1284).**
+- **An operation made on a view and awaited in a later statement goes through its own copy of the view (Huly QB-1308).**
   `auto get = redis.following_redirects(nodes).get("k");` then `co_await get;` wrote through the view, which had ended
   with the first statement: the command read an object that was gone. The awaitable form of every command group, and
   `command<T>(name, ...)`, now keeps a copy of what it is made on when that stands for a client -- a redirect-following
@@ -548,7 +548,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   or the clients of one's own resolver, must still live when it is awaited. On the client itself an awaitable keeps
   the client's address, as before.
 
-- **A `co_consumer` stream that ends on dropped messages says so before it ends (Huly QB-1284).** A full queue drops
+- **A `co_consumer` stream that ends on dropped messages says so before it ends (Huly QB-1308).** A full queue drops
   messages and tells them by a gap marker, queued when there is room and a message follows. A consumer that went
   down first -- `disconnect()`, a lost link -- never queued it: `receive()` gave what was queued, then `std::nullopt`,
   and a reader that counts its losses from the markers saw a clean end; in 3.3.0 too. `receive()` now gives that
