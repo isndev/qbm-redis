@@ -49,7 +49,8 @@
  *     address answers `true` only when it is the session's own, is judged when it is made, and changes nothing of the
  *     client before its attempt begins;
  *   - QB-1284: a named connect awaiter says why it answered `false` -- `error()`, the transport's own when the transport
- *     failed, and `message()`, the words the work it held fails with, or why the call was refused at once.
+ *     failed, and `message()`, the words the work it held fails with, or why the call was refused at once;
+ *   - QB-1284: `enable_auto_reconnect()` has the type it has in 3.3.0: it throws nothing.
  */
 
 #include <gtest/gtest.h>
@@ -77,6 +78,10 @@ using Events  = std::vector<std::string>;
 static_assert(!std::is_copy_constructible_v<Client::connect_awaiter> && !std::is_move_constructible_v<Client::connect_awaiter>,
               "a connect awaiter's completion is its own: a copy would settle the original's (QB-1000)");
 static_assert(!std::is_copy_assignable_v<Client::connect_awaiter> && !std::is_move_assignable_v<Client::connect_awaiter>);
+
+/// The type `enable_auto_reconnect()` has in 3.3.0: a program that keeps a pointer to it as a function that throws nothing.
+template <typename C>
+concept arms_as_in_330 = requires { static_cast<void (C::*)(qb::redis::RetryPolicy) noexcept>(&C::enable_auto_reconnect); };
 
 /// Pump the loop -- watchers and ready coroutines -- until `pred()` holds or `timeout` elapses.
 template <typename Pred>
@@ -1430,4 +1435,14 @@ TEST_F(ReconnectContract, AConnectThatAnsweredTrueSaysNothingOfALaterLoss) {
     ASSERT_TRUE(run_until([&] { return read; }));
     EXPECT_FALSE(why.error);
     EXPECT_TRUE(why.message.empty()) << why.message;
+}
+
+// ---------------------------------------------------------------------------------------- QB-1284: enable_auto_reconnect()
+
+TEST_F(ReconnectContract, EnableAutoReconnectHasTheTypeItHasIn330) {
+    EXPECT_TRUE(arms_as_in_330<Client>) << "a pointer to it as a function that throws nothing is no longer made";
+    EXPECT_TRUE(arms_as_in_330<qb::redis::tcp::cb_consumer>);
+    EXPECT_TRUE(arms_as_in_330<qb::redis::tcp::co_consumer>);
+    EXPECT_TRUE(noexcept(std::declval<Client &>().enable_auto_reconnect(std::declval<qb::redis::RetryPolicy>())));
+    EXPECT_TRUE(noexcept(std::declval<Client &>().disable_auto_reconnect()));
 }

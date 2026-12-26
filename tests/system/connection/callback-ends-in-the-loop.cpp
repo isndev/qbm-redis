@@ -553,6 +553,35 @@ TEST_F(CallbackEndsInTheLoop, WhatAReplysHandlerReplacesEndsOnceTheReadIsOver) {
          [](Client &c) { c.on_command_complete({}); }});
 }
 
+// A reply's handler lets go of what the client held: a hook that owns the client, then the on_retry of its policy, then
+// the on_retry of the policy it had just armed. Once the read is over the hook ends, and the client with it; each on_retry
+// ends after it, once, in a place that is not the client's (ASan): arming a policy keeps its on_retry where no memory is
+// asked, which is not in the client (Huly QB-1284).
+TEST_F(CallbackEndsInTheLoop, TheOnRetriesLeftInTheReadOfAClientThatEndsFirstEndAfterIt) {
+    Place<Client> place;
+    auto          owner  = place.client(server->uri());
+    Client       &client = *owner;
+    connect(client);
+    // What each on_retry holds: its count says whether that on_retry has ended.
+    const auto first = std::make_shared<int>(0), second = std::make_shared<int>(0);
+    client.on_connected(holds([keep = std::move(owner)] {}));
+    client.enable_auto_reconnect(policy([first] {}));
+    ASSERT_EQ(first.use_count(), 2);
+    client.get(
+        [&](auto &&) {
+            client.on_connected(none);
+            client.enable_auto_reconnect(policy([second] {})); // leaves the first
+            client.enable_auto_reconnect({});                  // and the second: two left in one read
+            EXPECT_FALSE(place.gone()) << "its handler runs";
+            EXPECT_EQ(first.use_count(), 2) << "an on_retry ended inside the read";
+            EXPECT_EQ(second.use_count(), 2) << "an on_retry ended inside the read";
+        },
+        "k");
+    ends_with(place);
+    EXPECT_EQ(first.use_count(), 1) << "the on_retry the handler left did not end";
+    EXPECT_EQ(second.use_count(), 1) << "the on_retry the handler left did not end";
+}
+
 TEST_F(CallbackEndsInTheLoop, WhatAConsumersHandlerReplacesEndsOnceTheReadIsOver) {
     const auto with = [this]<typename C>(Kept<C> const &hook) {
         SCOPED_TRACE(hook.name);

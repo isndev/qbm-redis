@@ -575,20 +575,18 @@ private:
         }
     }
 
-    qb::io::uri _uri;
-    /// Null: no run. By pointer, as every callable the client holds (set_hook_()).
-    detail::hook_of<RetryPolicy> _reconnect_policy;
-    qb::io::connection_state     _state         = qb::io::connection_state::idle;
-    qb::io::down_reason          _down_reason   = qb::io::down_reason::user;
-    qb::io::down_reason          _loss_cause    = qb::io::down_reason::peer; ///< why the last link went away
-    bool                         _link_open     = false;                     ///< a link is installed and its teardown has not begun
-    bool                         _link_ending   = false;                     ///< the last link's teardown is owed or running: no install yet
-    bool                         _cause_set     = false;                     ///< the client named _loss_cause before it dropped the link
-    bool                         _session_ready = false; ///< the installed link reached ready: its loss fires on_disconnected
-    bool                         _recovering    = false; ///< a reconnection run is in progress (is_reconnecting())
-    bool                         _stay_down     = false; ///< disconnect() on a client already down: no run before connect()
-    bool                         _ever_ready    = false; ///< a connection reached ready once: a later one follows a gap
-    bool                         _verify_peer   = true;  /**< Verify server TLS cert for rediss:// (stcp transport). */
+    qb::io::uri              _uri;
+    qb::io::connection_state _state         = qb::io::connection_state::idle;
+    qb::io::down_reason      _down_reason   = qb::io::down_reason::user;
+    qb::io::down_reason      _loss_cause    = qb::io::down_reason::peer; ///< why the last link went away
+    bool                     _link_open     = false;                     ///< a link is installed and its teardown has not begun
+    bool                     _link_ending   = false;                     ///< the last link's teardown is owed or running: no install yet
+    bool                     _cause_set     = false;                     ///< the client named _loss_cause before it dropped the link
+    bool                     _session_ready = false;                     ///< the installed link reached ready: its loss fires on_disconnected
+    bool                     _recovering    = false;                     ///< a reconnection run is in progress (is_reconnecting())
+    bool                     _stay_down     = false;                     ///< disconnect() on a client already down: no run before connect()
+    bool                     _ever_ready    = false;                     ///< a connection reached ready once: a later one follows a gap
+    bool                     _verify_peer   = true;                      /**< Verify server TLS cert for rediss:// (stcp transport). */
     /// Bumped by disconnect(), by every connect() that starts a lifecycle and by every terminal transition:
     /// the run, the attempt and the handshake that captured an older value were superseded and step aside.
     std::uint64_t _epoch           = 0;
@@ -656,7 +654,38 @@ private:
     struct link_gate {
         std::vector<std::coroutine_handle<>> waiters;
     };
-    std::shared_ptr<link_gate> _link_gate{std::make_shared<link_gate>()};
+
+    /// The `on_retry` of a reconnection policy replaced or disarmed while the client reads: it may own the last reference
+    /// to the client, and ends once that read is over, by the list that ends what the client was given
+    /// (`detail::ended_callables`). It holds its own storage while it waits: that list is read after the client is gone.
+    struct retired_retry final : detail::ended_callable {
+        decltype(RetryPolicy::on_retry) hook;
+        std::shared_ptr<void>           block; ///< the block it is in, while it waits for the read to be over; null: free
+
+    private:
+        void
+        let_go_() noexcept final {
+            const auto                      storage = std::move(block);
+            decltype(RetryPolicy::on_retry) last;
+            last.swap(hook); // ends with this scope, first: it may end the client, and the storage goes after it
+        }
+    };
+
+    /**
+     * @brief What the client keeps apart from itself, in one block made with it.
+     * @details The policy of the reconnection run is here, not in the client: arming one moves it to a place that is
+     *          already there -- no memory is asked, nothing can be refused (`enable_auto_reconnect()` is `noexcept`) --
+     *          and that is not the client's own, for what a move ends may end the client (its `on_retry` may own the last
+     *          reference to it; a standard library may end a small callable as it moves it).
+     */
+    struct held_apart {
+        link_gate     gate;
+        RetryPolicy   policy;        ///< of the reconnection run; read when a ready link is lost
+        bool          armed = false; ///< false: no run
+        retired_retry retired;       ///< retiring an `on_retry` under a read asks for no memory either
+    };
+    std::shared_ptr<held_apart> _apart{std::make_shared<held_apart>()};
+    std::shared_ptr<link_gate>  _link_gate{_apart, &_apart->gate};
 
     /**
      * @brief Suspends an attempt or an adoption while the last link's teardown is owed or running, until its deadline.
@@ -1183,7 +1212,7 @@ private:
         // that is gone -- its bytes would be written to a dead pipe and its handler queued for no reply.
         if (was_ready && cause != qb::io::down_reason::user) {
             _lost_since_ready = true;
-            if (_reconnect_policy) {
+            if (_apart->armed) {
                 _state      = qb::io::connection_state::reconnecting;
                 _recovering = true;
             } else {
@@ -1266,14 +1295,14 @@ private:
         }
         if (_loss_epoch != _epoch)
             return; // a failure callback or the hook disconnected or connected: that call owns the state now
-        if (!_reconnect_policy || _stay_down) {
+        if (!_apart->armed || _stay_down) {
             enter_down_(_loss_told); // no policy, or a disconnect() made by a callback of this loss: it stays down
             return;
         }
         _state      = qb::io::connection_state::reconnecting;
         _recovering = true;
         try {
-            ::qb::io::async::coro_scheduler().spawn(run_(_reconnect_policy->value, _alive, _epoch));
+            ::qb::io::async::coro_scheduler().spawn(run_(_apart->policy, _alive, _epoch));
         } catch (...) {
             end_run_(run_mode::recovery, *_alive, _epoch);
         }
@@ -2261,6 +2290,32 @@ public:
     }
 
 private:
+    /**
+     * @brief Let go of `left`, the `on_retry` of a policy that has just been replaced or disarmed. It may own the last
+     *        reference to the client.
+     * @details Outside the client's read it stays where it is, and ends with the call that left it: the last thing that
+     *          call does. Under that read it must not end before the read is over -- the frames below go on with the
+     *          client --: it is handed to the list that ends what the client was given, in a node the client has had
+     *          since it was made, so no memory is asked. A second one left under the same read asks for a node of its
+     *          own; refused that memory, it ends with the call.
+     */
+    void
+    retire_(decltype(RetryPolicy::on_retry) &left) noexcept {
+        if (!left || !_ended.in_read()) [[likely]]
+            return;
+        auto &node = _apart->retired;
+        if (!node.block) {
+            node.hook.swap(left);
+            node.block = _apart;
+            _ended.take(node);
+            return;
+        }
+        try {
+            _ended.let_go(std::make_shared<detail::kept_hook<decltype(RetryPolicy::on_retry)>>(std::move(left)));
+        } catch (...) { // std::bad_alloc: it ends with the call
+        }
+    }
+
     /// The callback forms of connect(): `func` is told from the loop what the awaitable forms answer.
     template <typename Func>
     void
@@ -2386,17 +2441,34 @@ public:
      * @details A loss -- the peer closed or reset the link, a frame the parser refused, the command
      *          watchdog -- starts a run of the policy's attempts, each one handshaken; an explicit
      *          `disconnect()` never does. Read when the loss happens: enabling it later arms the next loss.
+     *
+     *          `noexcept`, as in 3.3.0, and nothing in it is refused: the policy is moved to a place the client has had
+     *          since it was made, and no memory is asked for it (Huly QB-1284). The policy it replaces ends with the
+     *          call -- its `on_retry` may own the last reference to the client, which this call touches no more --, or,
+     *          replaced from a callback the client runs while it reads, once that read is over.
      * @param policy Retry/backoff policy of the run.
      */
     void
-    enable_auto_reconnect(RetryPolicy policy = RetryPolicy{}) {
-        set_hook_(_reconnect_policy, std::move(policy));
+    enable_auto_reconnect(RetryPolicy policy = RetryPolicy{}) noexcept {
+        static_assert(std::is_nothrow_swappable_v<RetryPolicy>, "arming a policy asks for nothing that can be refused");
+        const client_life<RetryPolicy> life{*this};
+        const auto                     apart = _apart; // kept while the policy moves: what a move ends may end the client
+        std::swap(apart->policy, policy);              // the policy before it is the parameter's now: it ends with the call
+        apart->armed = true;
+        if (life) [[likely]]
+            retire_(policy.on_retry);
     }
 
     /** @brief Disarm the reconnection run for the next loss (a run in progress still finishes). */
     void
     disable_auto_reconnect() noexcept {
-        drop_hook_(_reconnect_policy);
+        const client_life<RetryPolicy>  life{*this};
+        const auto                      apart = _apart;
+        decltype(RetryPolicy::on_retry) left; // ends with this call, which touches nothing of the client after
+        apart->armed = false;
+        left.swap(apart->policy.on_retry);
+        if (life) [[likely]]
+            retire_(left);
     }
 
     /** @brief Whether a reconnection run is in progress: from the loss until it is ready or down. */

@@ -1321,6 +1321,26 @@ TEST_F(RefusedLoss, TellsEveryCommandInFlightOnce) {
         }
 }
 
+// Arming a reconnection asks for no memory, and disarming one neither: with every request refused nothing is, and the
+// policy armed last is the one a loss runs (Huly QB-1284). It asked for a place to keep the policy, and threw without one.
+TEST_F(RefusedLoss, ArmingAReconnectionAsksForNoMemory) {
+    Scene s;
+    ASSERT_TRUE(s.up());
+    auto recovers = quick();
+    auto gives_up = RetryPolicy{}.with_max_attempts(0); // a run of no attempt: down at once
+    count_from_here(0);                                 // the next request is refused
+    EXPECT_NO_THROW(s.client.enable_auto_reconnect(std::move(recovers)));
+    EXPECT_NO_THROW(s.client.disable_auto_reconnect());
+    EXPECT_NO_THROW(s.client.enable_auto_reconnect(std::move(gives_up)));
+    counting = false;
+    EXPECT_FALSE(refused) << "a request for memory was made";
+
+    s.server.drop();
+    EXPECT_TRUE(s.until([&] { return s.client.state() == State::down; }));
+    EXPECT_EQ(s.client.down_reason(), qb::io::down_reason::retries_exhausted) << "the policy armed last is not the one the loss ran";
+    EXPECT_EQ(s.losses, 1);
+}
+
 /// One way to connect.
 struct Way {
     char const                          *name;
