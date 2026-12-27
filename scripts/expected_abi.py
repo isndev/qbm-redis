@@ -66,9 +66,11 @@ READER = ("QB_EXPECTED_ABI_READER", "LLVM_VERSION")  # a clang++ by its name, or
 # constructor under two names), on x86-64 as on arm64, and there under asan, tsan and coverage too. What the floor lets
 # go is less than the smallest of the parser's four headers holds, some forty, and MARGIN holds it to that: a floor
 # further down than that from what is read is refused too. Only a change that takes functions out of the headers lowers
-# it.
+# it, and the refusal says so (LOWERED).
 FLOOR = {"clang": 300, "gcc": 360}
 MARGIN = 40
+LOWERED = ("lower FLOOR in scripts/expected_abi.py, a number for each compiler, only in a change that takes functions out of "
+           "the parser's headers: without one, the reading lost them")
 # Every function of the parser that calls, takes or returns qb::expected or qb::unexpected, and every class of the
 # parser that has a function of its own: a reading that loses one fails by its name, and so does one that finds another.
 EXPECTED_USERS = set("""make_parse_error make_parse_result parse
@@ -556,11 +558,17 @@ def compare(tree: Tree, readings: dict[str, Reading]) -> tuple[list[str], int]:
     shared = sum(not re.search(r"[0-9](?:abi_control_|AbiControl)", n) for n in ours)
     if shared < tree.floor:
         findings.append(f"{shared} functions of the parser are defined by both language modes' objects, at least "
-                        f"{tree.floor} expected")
+                        f"{tree.floor} expected; {LOWERED}")
     elif shared > tree.floor + MARGIN:
         findings.append(f"{shared} functions of the parser are defined by both language modes' objects, and the floor of "
-                        f"{tree.floor} would let more than {MARGIN} of them go: raise it")
+                        f"{tree.floor} would let more than {MARGIN} of them go: raise FLOOR in "
+                        f"scripts/expected_abi.py")
     return findings, shared
+
+
+def told(findings: list[str]) -> list[str]:
+    """What a refusal prints of its findings: the first forty, and the floor's wherever it stands."""
+    return findings[:40] + [finding for finding in findings[40:] if LOWERED in finding]
 
 
 def whole(tree: Tree, compiler: str, reader: str, objdump: str, emit: str) -> tuple[list[str], int, int, list[str]]:
@@ -803,7 +811,9 @@ def controls(compiler: str, reader: str, objdump: str, emit: str) -> tuple[list[
             ("a header the unit reads and the list has not", text, '#include "small-2.h"\n' + unit, 0, None,
              "small-2.h: the unit reads it, and it is not among the headers", None),
             ("as many functions as the floor", text, unit, shared, None, "", None),
-            ("one fewer than the floor", text, unit, shared + 1, None, f"at least {shared + 1} expected", None),
+            ("one fewer than the floor", text, unit, shared + 1, None,
+             f"at least {shared + 1} expected; lower FLOOR in scripts/expected_abi.py, a number for each compiler, only in a "
+             f"change that takes functions out of the parser's headers", None),
             ("a function that uses expected, no longer read so", text, unit, 0, {"make", "gone"},
              "gone is named in EXPECTED_USERS (uses expected) and is not read so", None),
             ("a definition with no symbol in one object", text, unit, 0, None, "one: no symbol in the C++23 object",
@@ -896,8 +906,12 @@ def controls(compiler: str, reader: str, objdump: str, emit: str) -> tuple[list[
         high = small("margin", text, unit)
         if compare(high._replace(floor=shared - MARGIN - 1), readings)[0][-1:] != [
                 f"{shared} functions of the parser are defined by both language modes' objects, and the floor of "
-                f"{shared - MARGIN - 1} would let more than {MARGIN} of them go: raise it"]:
+                f"{shared - MARGIN - 1} would let more than {MARGIN} of them go: raise FLOOR in scripts/expected_abi.py"]:
             wrong.append("a floor far under what is read: not refused")
+        short = compare(high._replace(floor=shared + 1), readings)[0]
+        asked += 1
+        if len(short) != 1 or told(["another"] * 50 + short + ["another"]) != ["another"] * 40 + short:
+            wrong.append(f"too few functions behind forty other findings: not told: {short}")
         return [w for w in wrong if w], asked
 
 
@@ -937,7 +951,7 @@ def main(argv: list[str]) -> int:
                     [*flags, f"-I{qb}/src", f"-I{module}/src", "-DQB_EXPECTED_ABI_PARSER_EVERY=1"], FLOOR[kind],
                     EXPECTED_USERS, SCOPES)
         findings, shared, defined, alone = whole(tree, compiler, reader, objdump, emit)
-        for finding in findings[:40]:
+        for finding in told(findings):
             print(finding, file=sys.stderr)
         if findings:
             print(f"{len(findings)} in all, under {compiler} {emit}. A function with one name and two bodies needs a "
