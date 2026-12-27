@@ -11,7 +11,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 - **A client destroyed by its own callback stops a Debug build (Huly QB-1363).** A client destroyed directly from its
   own callback is undefined behaviour, as in 3.3.0: let the callback own the last reference, or call `disconnect()` and
-  destroy the client once the callback has returned. A Debug build of the module stops there and says so (Huly QB-1363).
+  destroy the client once the callback has returned. A Debug build of the module stops there and says so.
   That callback is one that a read of the client runs: the callback of a reply, a consumer's `on_message`, `on_error` or
   `on_gap`. Outside that read, the callback of a command that ends without a reply, `on_disconnected`, `on_down`,
   `on_connected`, `on_retry` and the callback of a `connect(callback)` may still destroy it (an entry below, QB-1284).
