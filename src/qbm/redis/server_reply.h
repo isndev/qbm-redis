@@ -7,8 +7,8 @@
  *  - @ref qb::redis::ServerReply, a lightweight success/value/error wrapper.
  *  - @ref qb::redis::ValueExtractor, optional-based typed accessors over a
  *    @ref qb::redis::parser::Value.
- *  - @ref qb::redis::AsyncResult, an @c expected -based result type suited to
- *    coroutine-style consumption.
+ *  - @ref qb::redis::AsyncResult, a result type for coroutine-style consumption:
+ *    a value or an error message, one type in C++20 and in C++23.
  *  - Free convenience helpers that extract common shapes (strings, integers,
  *    string arrays/maps, stream ids, sorted-set score/member pairs) from a
  *    parsed value.
