@@ -93,13 +93,12 @@ See [error_handling.md](./error_handling.md) for the typed error hierarchy.
 ### The `status` reply type
 
 `module_load` and `module_unload` reply with `qb::redis::status` (`types.h:564`), a thin wrapper over the server's
-simple-string reply. `status::ok()` and its `operator bool` are `true` only when the string is exactly `"OK"`. So with
-`Reply<status>` there are two layers to check — `reply.ok()` (did the command round-trip) and `reply.result().ok()` (was
-the status `"OK"`):
+simple-string reply. `status::ok()` and its `operator bool` are `true` only when the string is exactly `"OK"`. A refusal
+of the server is an error reply, so `reply.ok()` is the check:
 
 ```cpp
 auto r = co_await redis.module_load("/opt/redis/modules/rejson.so");
-if (r.ok() && r.result().ok()) {
+if (r.ok()) {
     // module loaded
 }
 ```
@@ -299,9 +298,9 @@ see [connection.md](./connection.md)).
   dispatcher turns a RESP error frame into a failed `Reply` and never throws it at your call site (`reply.h:1697-1702`),
   so there is nothing to `catch`. Always handle the not-supported branch the way the tests do — by asserting
   `!reply.ok()` and matching the error text (`integration/admin/module-commands.cpp:90-106`).
-- **Two-layer success check for `status` replies.** For `module_load`/`module_unload`, `reply.ok()` only tells you the
-  command round-tripped. You must also check `reply.result().ok()` to confirm the server returned `"OK"`. A
-  loaded-but-init-failed module can round-trip with a non-`"OK"` status.
+- **`reply.ok()` is the check for `module_load` / `module_unload`.** A module that cannot be loaded or that refuses to
+  initialize is an error reply. Between `multi()` and `exec()` alone the reply is `ok()` with a `status` that is not
+  `"OK"`: it holds `"QUEUED"`.
 - **`module_unload` takes the module *name*, not the path.** Use the `name` field from `module_list`. Passing the `.so`
   path will not match.
 - **Failures are reply errors, not exceptions.** On the coroutine path, an empty path, missing file, or missing module

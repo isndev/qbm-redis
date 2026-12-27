@@ -73,9 +73,8 @@ command — you never name it yourself except when you reach for the generic `co
 | `acl_save`     | `ACL SAVE`           | `status`                                          |
 
 A `status` reply (`qb::redis::status`, [src/qbm/redis/types.h:564](../src/qbm/redis/types.h)) wraps the server's simple-string acknowledgement; it
-is truthy when the server answered `OK`. `Reply<status>` itself is truthy when the command did not error, so check both
-layers if you need to distinguish a transport error from a non-`OK` server answer —
-see [error_handling.md](./error_handling.md).
+is truthy when the server answered `OK`. `Reply<status>` itself is falsy when the server refused the command and when the
+link failed: `error()` says which — see [error_handling.md](./error_handling.md).
 
 <!-- src: qbm/redis/src/qbm/redis/reply.h:1373-1375 (the Reply bool conversion), src/qbm/redis/types.h:564 (status) -->
 
@@ -455,10 +454,9 @@ if (saved && saved.result()) { /* rules persisted to disk */ }
 
 ## Pitfalls
 
-- **`Reply<status>` truthiness is two layers, not one.** `if (reply)` only tells you the command did not error in
-  transit; the server's `OK`/non-`OK` answer lives in `reply.result()` (a `status`, truthy on `OK`). For `acl_setuser`,
-  `acl_load`, and `acl_save`, check `reply && reply.result()` to confirm the operation actually succeeded.
-  See [error_handling.md](./error_handling.md).
+- **`if (reply)` is the check for `acl_setuser`, `acl_load` and `acl_save`.** A refusal of the server is an error reply:
+  `ok()` is `false` and `error()` holds its text. Between `multi()` and `exec()` alone the reply is `ok()` with a
+  `status` that is not `OK`: it holds `QUEUED`. See [error_handling.md](./error_handling.md).
 - **`acl_setuser` rules are not validated client-side.** Tokens are forwarded verbatim; a typo like `+@reed` is accepted
   by the API and rejected by the server, surfacing as `ok() == false`. Use `acl_dryrun` to confirm the resulting grant
   matches your intent.

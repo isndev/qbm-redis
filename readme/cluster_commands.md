@@ -25,8 +25,9 @@ There is **no** blocking, value-returning form. A method such as `cluster_bumpep
 in [Command API model](./commands_overview.md#synchronous-use-in-tests-and-scripts)). The callback overload is
 SFINAE-gated on the handler accepting `Reply<T>&&` for that command's `T` (`cluster_commands.h:66-69`).
 
-These are thin RESP wrappers around the server-side `CLUSTER` subcommands. They carry no client-side validation of
-subcommand strings or slot ranges and no extra guard rails: `cluster_reset`, `cluster_failover`, and `cluster_setslot`
+These are thin RESP wrappers around the server-side `CLUSTER` subcommands. `cluster_addslots` and `cluster_delslots` with
+no slot are refused here, with nothing sent. The client validates neither the subcommand strings nor the slot ranges, and
+adds no guard rail: `cluster_reset`, `cluster_failover`, and `cluster_setslot`
 mutate live cluster topology, and an invalid `cluster_setslot` subcommand or `cluster_reset` mode is passed straight to
 the server and only fails there (`cluster_commands.h:217,869,871`). Against a standalone (non-cluster) server most of
 these return an error reply rather than throwing; the snippets below check `reply.ok()` accordingly.
