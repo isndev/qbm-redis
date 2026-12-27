@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the actual compiled Redis extractor TU and qb ABI object as C++20/23
 # archives, then link a separately compiled consumer in all four combinations.
+# Two units that hand each other a qb::redis::AsyncResult, one type in both
+# language modes, are linked in the same four.
 # Before that, compare every function of the parser's headers between the two
 # language modes: one name must be one body. scripts/expected_abi.py does, and
 # holds its own rules' controls; it reads ELF objects only, so where the compiler
@@ -85,6 +87,40 @@ for main_std in 20 23; do
             "$cxx" -std="c++$main_std" "${extra[@]}" "${objects[@]}" "$build_dir/libqb-20.a" -o "$binary"
             echo "parser main C++$main_std + helper C++$helper_std ($order)"
             "$binary"
+        done
+    done
+done
+
+# An AsyncResult made in one mode and read, moved and destroyed in the other. Two objects share one copy of each inline
+# function, which agrees with itself whatever it does, so a third link sets the helper apart: in a library that is told to
+# run its own copies (-Bsymbolic), as the program runs its own. The program carries the control of that.
+for std in 20 23; do
+    units=()
+    for role in main helper; do
+        role_define=()
+        if [[ "$role" == main ]]; then role_define=(-DQB_EXPECTED_ABI_ASYNC_MAIN=1); fi
+        "$cxx" -std="c++$std" -O0 -g -fPIC "${extra[@]}" "${defines[@]}" "${includes[@]}" \
+            "${role_define[@]}" -c "$module_dir/tests/abi/async-result-cross-standard.cpp" \
+            -o "$build_dir/async-$role-$std.o" &
+        units+=($!)
+    done
+    for unit in "${units[@]}"; do wait "$unit"; done
+    "$cxx" -std="c++$std" -shared -Wl,-Bsymbolic "${extra[@]}" "$build_dir/async-helper-$std.o" \
+        -o "$build_dir/libasync-helper-$std.so"
+done
+
+for main_std in 20 23; do
+    for helper_std in 20 23; do
+        for order in main-first helper-first apart; do
+            binary="$build_dir/async-$main_std-$helper_std-$order"
+            case "$order" in
+                main-first) objects=("$build_dir/async-main-$main_std.o" "$build_dir/async-helper-$helper_std.o") ;;
+                helper-first) objects=("$build_dir/async-helper-$helper_std.o" "$build_dir/async-main-$main_std.o") ;;
+                apart) objects=("$build_dir/async-main-$main_std.o" "$build_dir/libasync-helper-$helper_std.so") ;;
+            esac
+            "$cxx" -std="c++$main_std" "${extra[@]}" "${objects[@]}" "$build_dir/libqb-20.a" -o "$binary"
+            echo "AsyncResult main C++$main_std + helper C++$helper_std ($order)"
+            "$binary" "$order"
         done
     done
 done
