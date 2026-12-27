@@ -127,8 +127,9 @@ connection, or put Redis behind a single actor and send it events.
 the engine holds its inbound business events and replays them once init succeeds, so nothing is served against a
 half-open connection. `co_return false` fails the init and the actor is destroyed without handling a message.
 
-Give `connect` a deadline — `connect(qb::duration)` — rather than relying on the default. The connect awaiter is one of
-the few things in this module that cannot be resolved by anything else if the peer simply never answers.
+`connect()` gives up after 3 s, one clock for the transport and the handshake; pass a `qb::duration` for another bound.
+With no handshake configured it is `true` on a peer that accepts and never answers: `set_command_timeout` bounds the
+commands.
 
 ### Awaiting a command from a handler
 

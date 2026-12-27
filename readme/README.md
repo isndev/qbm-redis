@@ -21,12 +21,11 @@ The public surface lives in the `qb::redis` namespace; `qb::redis::detail` holds
 is `<qbm/redis/redis.h>`.
 
 The module is a **compiled library**, not header-only. The build registers it through `qb_register_module`, producing a
-static or shared target under the alias `qbm::redis` (`qbm/redis/CMakeLists.txt`). Only `redis.cpp`, `reply.cpp`, and
-`server_reply.cpp` compile into that target; the 200-plus command methods are template code pulled in through the umbrella header — but you
-still link the target to get those translation units and the `PUBLIC` include directory. It compiles at C++20 by default
-and at
-C++23 when `QB_CXX_STANDARD=23`; the standard is governed by the framework, not the module, and propagates to consumers
-as a compile feature. The coroutine API requires it.
+static or shared target under the alias `qbm::redis` (`qbm/redis/CMakeLists.txt`). Only `redis.cpp`, `reply.cpp`,
+`server_reply.cpp` and `metrics.cpp` compile into that target; the 200-plus command methods are template code pulled in
+through the umbrella header — but you still link the target to get those translation units and the `PUBLIC` include
+directory. It compiles at C++20 by default and at C++23 when `QB_CXX_STANDARD=23`; the standard is governed by the
+framework, not the module, and propagates to consumers as a compile feature. The coroutine API requires it.
 
 Every command has two interchangeable completion models with the same method name — there is no `_async` suffix:
 
@@ -48,7 +47,7 @@ actor on it stops with you — silently, because nothing in the framework diagno
 **Building from source:** configure the qb-dev superproject; its qb module loader registers qbm-redis. The module's
 `CMakeLists.txt` is not standalone-configurable because it needs qb's development-time CMake helpers.
 
-<!-- src: qbm/redis/README.md:448-449 -->
+<!-- src: qbm/redis/README.md:449-450 -->
 
 ```cmake
 add_subdirectory(qb)                                   # the framework first
@@ -97,7 +96,8 @@ resolves qb itself. Do not hand-add the include directory; the `redis/` headers 
   |---|---|---|
   | Relative seconds | `EXPIRE`, `SETEX` | `std::chrono::seconds` or raw `long long` seconds |
   | Relative seconds | `GETEX` (`EX`) | raw `long long` seconds |
-  | Relative milliseconds | `PEXPIRE`, `PSETEX`, `GETEX` (`PX`), `WAIT` | `std::chrono::milliseconds` or raw `long long` milliseconds |
+  | Relative milliseconds | `PEXPIRE`, `PSETEX`, `WAIT` | `std::chrono::milliseconds` or raw `long long` milliseconds |
+  | Relative milliseconds | `GETEX` (`PX`) | `std::chrono::milliseconds` only: a raw integer is seconds |
   | Absolute Unix seconds | `EXPIREAT` | `std::chrono::time_point<std::chrono::system_clock, std::chrono::seconds>` or raw `long long` epoch seconds |
   | Absolute Unix milliseconds | `PEXPIREAT` | `std::chrono::time_point<std::chrono::system_clock, std::chrono::milliseconds>` or raw `long long` epoch milliseconds |
   | Relative milliseconds | `RESTORE` TTL, `MIGRATE` timeout | raw `long long` milliseconds; no chrono overload |
@@ -143,7 +143,7 @@ things up in, not a sequence you read.
 | Concept                                                                                 | Page                                                |
 |-----------------------------------------------------------------------------------------|-----------------------------------------------------|
 | Owning a client inside a `qb::Actor`: `onInit()`, `Actor::spawn`, cancellation, shutdown | [A Redis actor](./actors.md)                        |
-| Connecting, URIs, `hello(3)` for RESP3, `reset()`, auto-reconnect, TLS verification     | [Connection](./connection.md)                       |
+| Connecting, URIs, `with_resp3()` for RESP3, `reset()`, auto-reconnect, TLS verification | [Connection](./connection.md)                       |
 | Coroutine versus callback, `Reply<T>`, `ok()` / `result()` / `error()`                  | [Command execution](./commands_overview.md)         |
 | Callback batching, `pending_reply_count()`, `tcp::pipeline`, event-loop drain semantics | [Pipelining and `await()`](./pipeline_and_await.md) |
 | `ok() == false` on Redis errors; no exceptions for command errors                       | [Error handling](./error_handling.md)               |
@@ -203,16 +203,19 @@ renames to avoid C++ standard-library and keyword collisions: `COPY` → `copyKe
   (`key_commands.h:627-636`, `:605`, `:112-116`, `set_commands.h:110-111`, `hash_commands.h:687-698,889-896`).
 - **Empty required arguments resolve as a failed `Reply`, not a bad frame.** A required-variadic / required-collection
   command with nothing to act on (`del` / `exists` / `touch` / `unlink` with no keys, `lpush` / `rpush`, `sadd` / `srem`,
-  `sdiffstore` and the other `*store`, `hdel` / `hmget` / `hmset`, `zmpop` / `bzmpop`, `geoadd`, `pfcount` / `pfmerge`,
-  `script exists`, …) sends no frame and resolves the callback / awaiter with `ok() == false` and a reason in `error()`
-  via `fail_client` — never a silent no-op or a malformed command (`set_commands.h:163-164`, `reply.h:1770-1774`).
+  `sdiffstore` / `sinterstore` / `sunionstore`, `hdel` / `hmget` / `hmset`, `zmpop` / `bzmpop`, `geoadd`, `pfcount` /
+  `pfmerge`, `script exists`) sends no frame and resolves the callback / awaiter with `ok() == false` and a reason in
+  `error()` via `fail_client` (`set_commands.h:163-164`, `reply.h:1770-1774`). Any other command (`mget`, `zadd`, `zrem`,
+  `zunionstore`, `xdel`, `blpop`, …) is sent as given: the server answers its own error, and inside MULTI that error
+  aborts the EXEC.
 - **Every argument guard resolves the callback.** There is no silent no-op left: a command rejected client-side
   (empty key/member/field, empty key pack, a count below 1, …) invokes the callback — and resumes the coroutine —
   with `ok() == false` and a reason in `error()`, via `fail_client`. The single-argument guards on `scard` /
   `sismember` / `smembers` / `smove` / `spop` / `srandmember` / `{s,h,z}scan` / `lpos` used to return silently, which
   left the callback unfired and parked the coroutine form forever; they now behave like the rest.
-- **Multi-stream `xread` / `xreadgroup` throw synchronously.** They throw `std::invalid_argument` from the callback body
-  when `keys` is empty or `keys.size() != ids.size()` — catch it; it is not delivered as a `Reply` error (
+- **Multi-stream `xread` / `xreadgroup` throw.** When `keys` is empty or `keys.size() != ids.size()` the callback form
+  throws `std::invalid_argument` from the call, the coroutine form from its `co_await` — catch it; it is not delivered as
+  a `Reply` error (
   `stream_commands.h:538-539,449-450`).
 - **`GETEX` unit asymmetry.** The integer overload uses `EX` (seconds) while the `std::chrono::milliseconds` overload
   uses `PX` (milliseconds) — unlike `SET`, whose integer and chrono overloads both use milliseconds (

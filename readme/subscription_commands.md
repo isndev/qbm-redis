@@ -376,7 +376,8 @@ what you have to call.
 **Inside an actor**, the owning `VirtualCore` runs the loop once per pass and nothing else is needed. Launch the consume
 loop with `Actor::spawn` rather than `coro_scheduler().spawn`: the former joins the actor's cancellation scope and is
 counted by `has_active_coroutines()`, the latter is not tied to the actor at all. End the loop by disconnecting the
-consumer — `co_await receive()` parks on a channel that `on(disconnected)` closes, and on nothing a `kill()` can reach.
+consumer — `co_await receive()` parks on a channel the consumer closes when it goes down, and on nothing a `kill()` can
+reach.
 [actors.md](./actors.md#pubsub-receive-ends-on-close) has the complete shape.
 
 **Standalone** (tests, a simple `main`), drive it yourself:
@@ -449,9 +450,9 @@ that matched. Three things to know before relying on it:
 
 ## Pitfalls
 
-- **There is no `on_pmessage` / `on_subscribe` / `on_unsubscribe`.** `cb_consumer` exposes exactly `on_message`,
-  `on_error`, and `on_disconnected`. Pattern matches arrive through `on_message` (with `message::pattern` set);
-  subscribe/unsubscribe results come from the command's own `Reply<qb::redis::subscription>`.
+- **There is no `on_pmessage` / `on_subscribe` / `on_unsubscribe`.** `cb_consumer` has `on_message`, `on_gap`,
+  `on_error`, `on_connected`, `on_disconnected` and `on_down`. Pattern matches arrive through `on_message` (with
+  `message::pattern` set); subscribe/unsubscribe results come from the command's own `Reply<qb::redis::subscription>`.
 - **`error::what` is a field, not a method.** Write `err.what`, not `err.what()`. The struct is
   `{ std::string what; reply_ptr raw; }`.
 - **`subscription` fields are `channel` and `num`.** `channel` is an `std::optional<std::string>` — check
@@ -474,8 +475,8 @@ that matched. Three things to know before relying on it:
 
 ## See also
 
-- [actors.md](./actors.md) — a subscriber inside a `qb::Actor`, what actually ends the consume loop (the consumer's
-  destructor, not `disconnect()`), and the capture rule that follows from it.
+- [actors.md](./actors.md) — a subscriber inside a `qb::Actor`, what actually ends the consume loop (the consumer
+  going down, `disconnect()` included, or its destructor), and the capture rule that follows from it.
 - [publish_commands.md](./publish_commands.md) — `PUBLISH` and the publisher client.
 - [connection.md](./connection.md) — connecting, TLS, timeouts, reconnect.
 - [error_handling.md](./error_handling.md) — `Reply<T>`, `.ok()`, `.error()`.

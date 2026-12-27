@@ -17,8 +17,8 @@ client), [commands_overview.md](./commands_overview.md) (how commands run) — *
 
 `qbm-redis` is a compiled qb module (`qbm::redis`); pull it in with `add_subdirectory(qb)` →
 `qb_load_modules("<path>/qbm")` → `target_link_libraries(app PRIVATE qbm::redis)`. Almost all of the surface is template
-code in `<qbm/redis/redis.h>`; only `redis.cpp`, `reply.cpp`, and `server_reply.cpp` compile into the archive. Do not add the
-include directory by hand — link the target.
+code in `<qbm/redis/redis.h>`; only `redis.cpp`, `reply.cpp`, `server_reply.cpp` and `metrics.cpp` compile into the
+archive. Do not add the include directory by hand — link the target.
 
 ---
 

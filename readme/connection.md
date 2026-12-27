@@ -17,24 +17,25 @@ asynchronous socket, optionally authenticates and upgrades to TLS, enforces conn
 A Redis client is a single object. Construct it (optionally with a URI), then start the handshake with `connect()`,
 which returns an **awaiter** — there is no blocking `bool connect()`. Drive the awaiter with `co_await` inside a
 coroutine, or with `qb::io::async::run_sync(...)` from synchronous code; `connect(callback, ...)` overloads exist for
-callback-style code. The awaiter resolves to `true` once the socket is open and the RESP protocol is attached, `false`
-on failure or timeout.
+callback-style code. The awaiter resolves to `true` once the client is **ready** -- the socket is open and the
+handshake you configured has run --, `false` on failure or timeout.
 
-The client opens the connection but does **not** authenticate, select a database, or switch to RESP3 for you. Those are
-ordinary commands you issue after `connect()` resolves: `auth(...)`, `select(...)`, `hello(3)`.
+Configure what a session needs before `connect()`: `with_resp3()`, `with_auth(user, password)`, `with_select(index)`,
+and `set_handshake(hook)` for the rest. The client runs it on every connection, reconnections included. Nothing is
+configured by default: the session is then RESP2, unauthenticated, on database 0.
 
 ```mermaid
 flowchart LR
-    C["co_await connect()"] --> A["you call auth(user, pass)"]
-    A --> S["you call select(db)"]
-    S --> H["you call hello(3) — opt into RESP3"]
-    H --> R["ready for commands"]
+    H["with_resp3() / with_auth() / with_select()"] --> C["co_await connect()"]
+    C --> R["ready for commands"]
+    R -- "link lost, reconnected: the same handshake" --> R
 ```
 
-None of these are automatic, and **none are replayed across an auto-reconnect** — re-run them in your own post-reconnect flow. Connect timeouts, the
-`RetryPolicy` backoff delays, and the optional command-deadline watchdog are all expressed in **`qb::duration`** (
-`std::chrono`-backed). Redis command *arguments* that carry time (for example `EXPIRE` seconds) keep their native
-units — that boundary is covered in [commands_overview.md](./commands_overview.md), not here.
+`hello(3)`, `auth(...)` and `select(...)` sent as commands hold for one connection only: **they are not replayed across
+an auto-reconnect**. Connect timeouts, the `RetryPolicy` backoff delays, and the optional command-deadline watchdog are
+all expressed in **`qb::duration`** (`std::chrono`-backed). Redis command *arguments* that carry time (for example
+`EXPIRE` seconds) keep their native units — that boundary is covered in [commands_overview.md](./commands_overview.md),
+not here.
 
 ```cpp
 #include <qbm/redis/redis.h>
@@ -106,8 +107,8 @@ transport behavior:
 | `rediss://host:port`         | TLS — use with `qb::redis::tcp::ssl::client` |
 | `unix:///path/to/redis.sock` | Unix domain socket                           |
 
-The URI carries only the endpoint. Credentials and database selection are **not** taken from the URI; issue `auth(...)`
-and `select(...)` explicitly after connecting (see below).
+The URI carries only the endpoint. Credentials and database selection are **not** taken from the URI; configure
+them with `with_auth(...)` and `with_select(...)` before connecting (see below).
 
 The POSIX system test `qbm-redis-test-system-unix-socket-connection` covers RESP2/RESP3 PING,
 binary SET/GET values and failure on a missing socket. `REDIS_UNIX_SOCKET` must name an absolute
@@ -358,7 +359,7 @@ attempt's connect timeout.
 `Reply<status>`; a rejected credential then resolves with `ok() == false` and the server message in `error()` (for
 example `WRONGPASS`), without closing the connection. But what you send by hand belongs to one connection only: after a
 reconnection the server sees a fresh RESP2 session on database 0, unauthenticated, unless the handshake carries it.
-Credentials are stored on the client only through `with_auth()`. The dedicated error type is `qb::redis::AuthError`
+Credentials are stored on the client only through `with_auth()`. No exception is thrown: read `error()`
 (see [error_handling.md](./error_handling.md)).
 
 ---
@@ -683,6 +684,9 @@ struct CommandDone : qb::Event {
     qb::redis::command_family  family;
     qb::redis::command_outcome outcome;
     qb::duration               took;
+
+    CommandDone(qb::redis::command_family f, qb::redis::command_outcome o, qb::duration d)
+        : family(f), outcome(o), took(d) {}
 };
 
 // in the actor that owns the client
@@ -755,7 +759,7 @@ histograms. No Redis keys, credentials or user paths in labels.
 ## See also
 
 - [actors.md](./actors.md) — the client inside a `qb::Actor`: `onInit()`, `spawn`, cancellation, shutdown order
-- [error_handling.md](./error_handling.md) — `Reply<T>`, `ConnectionError`, `AuthError`, `TimeoutError`, the disconnect
+- [error_handling.md](./error_handling.md) — `Reply<T>`, the error types, the disconnect
   signal
 - [commands_overview.md](./commands_overview.md) — the coroutine/callback dual API and the native time-unit boundary for
   command arguments

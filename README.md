@@ -79,8 +79,8 @@ Four decisions carry the whole model, and [A Redis actor](./readme/actors.md) is
 
 - **`onInit()` is where you connect.** It is a coroutine, so the handshake reads as a straight line. While it is
   suspended the actor is *Activating* — the engine holds its inbound business events and replays them once init
-  succeeds — so nothing is served against a half-open connection. Give `connect` a deadline rather than relying on the
-  default: the connect awaiter is one of the few things here that nothing else can resolve if the peer never answers.
+  succeeds — so nothing is served against a half-open connection. `connect()` gives up after 3 s, one clock for the
+  transport and the handshake; pass a `qb::duration` for another bound.
 - **An event handler must return, so suspending work goes to `Actor::spawn`.**
 - **A spawned coroutine may not touch the actor's client after a `co_await`** — the actor, and any member of it, may
   have been destroyed while the coroutine was parked. Hence the `std::shared_ptr` the handler copies before spawning.
@@ -99,9 +99,9 @@ there cannot be one. See [Inter-actor messaging](https://github.com/isndev/qb/bl
 
 `co_consumer::receive()` is the one awaiter in this module that behaves differently, and usefully so. It does not return
 a `redis_awaiter`; it awaits a `qb::io::async::channel<message>` the consumer fills from its RESP push frames. A channel
-`recv()` is still not cancellation-aware, but it *is* woken by `close()` — and the consumer closes the channel when the
-connection drops and again in its own destructor. That gives a subscribe loop a clean termination condition with no
-cancellation machinery at all:
+`recv()` is still not cancellation-aware, but it *is* woken by `close()` — and the consumer closes the channel when it
+goes down (`disconnect()`, or a loss no reconnection recovers) and in its own destructor. That gives a subscribe loop a
+clean termination condition with no cancellation machinery at all:
 
 ```cpp
 struct Broadcast : qb::Event {
@@ -178,8 +178,8 @@ Each command group is a CRTP mixin that injects two overloads per command:
 - **Coroutine (awaitable):** the no-callback overload returns an awaiter that yields `Reply<T>`.
   `co_await redis.get("k")` suspends the coroutine until the reply arrives, without blocking the event loop.
 - **Callback:** the overload whose first parameter is the callback. It is SFINAE-gated on
-  `std::is_invocable_v<Func, Reply<T>&&>`, so the callback must accept exactly `Reply<T>&&`. It returns `Derived&` for
-  chaining and is the basis of pipelining.
+  `std::is_invocable_v<Func, Reply<T>&&>`, so the callback must be invocable with `Reply<T>&&`. It returns
+  `Derived&` for chaining and is the basis of pipelining.
 
 ```cpp
 // Coroutine
@@ -322,8 +322,8 @@ qb::io::async::task<void> chat() {
             qb::io::cout() << '[' << msg.channel << "] " << msg.payload << '\n';
         }};
 
+    consumer.with_resp3();                      // RESP3 for native push frames, on every connection
     co_await consumer.connect();
-    co_await consumer.hello(3);                 // RESP3 for native push frames
     co_await consumer.subscribe("alerts");
     co_await consumer.psubscribe("user:*:updates");
 
@@ -344,8 +344,8 @@ has a hole:
 ```cpp
 qb::io::async::task<void> notifications() {
     qb::redis::tcp::co_consumer consumer{qb::io::uri{"tcp://localhost:6379"}};
+    consumer.with_resp3();
     co_await consumer.connect();
-    co_await consumer.hello(3);
     co_await consumer.subscribe("notifications");
 
     while (auto msg = co_await consumer.receive()) {
@@ -396,7 +396,8 @@ are all implemented on top of `qb::io::async`. All wire I/O is non-blocking and 
 completion either by `co_await` or through callback overloads that the loop drains.
 
 The public surface lives in `qb::redis` (internals in `qb::redis::detail`, the parser in `qb::redis::parser`). A single
-header pulls in everything an application needs:
+header pulls in everything but the metrics bridge (`<qbm/redis/metrics.h>`) and the server-side reply helpers
+(`<qbm/redis/server_reply.h>`):
 
 ```cpp
 #include <qbm/redis/redis.h>   // brings in <qb/io/async.h> transitively
@@ -421,7 +422,7 @@ but inside `qb::Main` it is what most deployments do, which is why this page ope
 
 | Area                     | What you get                                                                                                                                                                                                                                                                                                                                                                                                                        |
 |:-------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Connection**           | Async connect from a URI (`tcp://host:port` or `redis://host:port` plaintext, `rediss://…` for TLS, `unix:///path`); `connect()`, `connect(uri)`, optional `qb::duration` connect timeout (default 3s); `hello(version)` to negotiate RESP2/RESP3; `select`, `swapdb`, `reset`, `quit`. The URI carries only the endpoint — credentials and DB are not parsed from it; issue `auth()`/`select()` after connect (see connection.md). |
+| **Connection**           | Async connect from a URI (`tcp://host:port` or `redis://host:port` plaintext, `rediss://…` for TLS, `unix:///path`); `connect()`, `connect(uri)`, optional `qb::duration` connect timeout (default 3s); `hello(version)` to negotiate RESP2/RESP3; `select`, `swapdb`, `reset`, `quit`. The URI carries only the endpoint — credentials and DB are not parsed from it; configure them with `with_auth()` / `with_select()`, and RESP3 with `with_resp3()`: every connection runs them, reconnections included (see connection.md). |
 | **TLS**                  | Available when the framework is built with `QB_HAS_SSL` (OpenSSL). Use the `qb::redis::tcp::ssl::*` aliases; `set_verify_peer(false)` disables chain + hostname verification for trusted/self-signed endpoints (set before `connect()`). Without SSL, the TCP aliases still build.                                                                                                                                                  |
 | **Full command surface** | String, key, list, hash, set, sorted-set, bitmap, HyperLogLog, geo, stream, scripting, function, pub/sub, transaction, server, cluster, ACL, and module command groups — each a CRTP mixin on the client.                                                                                                                                                                                                                           |
 | **Two async styles**     | Every command has a coroutine overload (`co_await redis.get(key)` yields `Reply<T>`) and a callback overload (`redis.get(cb, key)` where `cb` takes `Reply<T>&&`). Same method name, no `_async` suffix.                                                                                                                                                                                                                            |
@@ -600,7 +601,7 @@ after them is a reference catalogue you look things up in.
 
 - [readme/actors.md](./readme/actors.md) — **start here.** Owning a client inside a `qb::Actor`: `onInit()`,
   `Actor::spawn`, cancellation, shutdown.
-- [readme/connection.md](./readme/connection.md) — connect, URIs, `hello(3)` for RESP3, `reset`, auto-reconnect.
+- [readme/connection.md](./readme/connection.md) — connect, URIs, `with_resp3()` for RESP3, `reset`, auto-reconnect.
 - [readme/commands_overview.md](./readme/commands_overview.md) — coroutine vs callback, `Reply<T>` accessors, error
   handling.
 - [readme/error_handling.md](./readme/error_handling.md) — `ok()`, `error()`, and when exceptions are used.

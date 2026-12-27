@@ -362,6 +362,8 @@ qb::io::async::task<void> handshake(qb::redis::tcp::client &redis) {
     if (!co_await redis.connect())                 // see connection.md
         co_return;
 
+    // These hold for this connection only; with_resp3(), with_auth() and with_select(), set before connect(), are
+    // replayed on every one.
     co_await redis.hello(3);                        // opt into RESP3
 
     auto a = co_await redis.auth("app_user", "s3cr3t");
@@ -428,6 +430,6 @@ redis.connect([&redis](bool connected) {
   and what a reconnection replays (the handshake, a consumer's confirmed subscriptions)
 - [commands_overview.md](./commands_overview.md) — the coroutine/callback dual API, `Reply<T>`, and the native time-unit
   boundary for command arguments
-- [error_handling.md](./error_handling.md) — `Reply<T>`, `AuthError`, `ConnectionError`, the disconnect signal
+- [error_handling.md](./error_handling.md) — `Reply<T>`, the error types, the disconnect signal
 - [subscription_commands.md](./subscription_commands.md) — pub/sub and re-subscription after `RESET` or reconnect
 - [../README.md](../README.md) — install, `qb_load_modules`, `qbm::redis`, quick start
