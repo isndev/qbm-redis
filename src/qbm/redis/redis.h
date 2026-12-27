@@ -2193,6 +2193,7 @@ public:
         template <typename Promise>
         bool
         await_suspend(std::coroutine_handle<Promise> h) {
+            qb::io::async::track_suspension(h, "redis connect");
             _done.reset(); // what an earlier await was answered is no word on this one
             if (_client.in_session_()) {
                 char const *const part = _uri ? _client.refused_address_(*_uri) : nullptr;
@@ -2205,7 +2206,6 @@ public:
             if (_made_busy)
                 return false;
             _refused.clear();
-            qb::io::async::track_suspension(h, "redis connect");
             _wake.prepare(h);
             _done         = std::make_shared<connect_completion>();
             _done->waiter = h;

@@ -37,7 +37,7 @@ llm/qbm-redis.llm.api.md	parser/types.h:66-66	1f85eaa019e5	class ParseError {
 llm/qbm-redis.llm.api.md	publish_commands.h:38-38	3c65ae0990bb	class publish_commands {
 llm/qbm-redis.llm.api.md	publish_commands.h:91-91	a7fc816d80c4	spublish(const std::string &channel, const std::string &message) {
 llm/qbm-redis.llm.api.md	redis.h:111-113	39cb75f31c29	struct message {
-llm/qbm-redis.llm.api.md	redis.h:2136-2250	f5e8a21d0641	* @struct connect_awaiter
+llm/qbm-redis.llm.api.md	redis.h:2136-2250	e4b6e726db4d	* @struct connect_awaiter
 llm/qbm-redis.llm.api.md	redis.h:253-253	2a41a928458d	using RetryPolicy = qb::io::reconnect_policy;
 llm/qbm-redis.llm.api.md	redis.h:269-279	e871084531fb	struct command_retry {
 llm/qbm-redis.llm.api.md	redis.h:2743-2743	0657b2a52a29	class redis_awaiter {
