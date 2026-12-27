@@ -44,6 +44,7 @@
 #include <qb/io/async.h>
 #include <qb/io/async/coroutine.h>
 #include "../../shared/redis_integration_fixture.h"
+#include "../../shared/run_until.h"
 #include <qbm/redis/redis.h>
 
 using namespace qb::io;
@@ -51,17 +52,6 @@ using namespace std::chrono_literals;
 using namespace qb::redis::test;
 
 namespace {
-
-// Pump the loop until `pred()` holds or `timeout` elapses; returns whether it held.
-// At least twenty passes are made, however long one of them is held up: what has arrived by then is read.
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
 
 /// CLIENT KILL from another connection: a loss the client did not ask for -- the peer's, which an armed
 /// reconnection run recovers from -- unlike its own disconnect(), which is terminal (Huly QB-126a).

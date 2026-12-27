@@ -55,6 +55,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 #include "qb_test_global_allocation.h" // qb's tests/shared: the twenty global allocation forms, replaced
 
 using namespace std::chrono_literals;
@@ -178,14 +179,7 @@ public:
     }
 };
 
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 5000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
+using qb::redis::test::run_until;
 
 std::string
 bulk(std::string const &text) {
@@ -516,7 +510,7 @@ struct Scene {
 
     template <typename Pred>
     bool
-    until(Pred &&pred, std::chrono::milliseconds timeout = 4000ms) {
+    until(Pred &&pred, std::chrono::milliseconds timeout = qb::redis::test::kWaitBound) {
         return run_until(
             [&] {
                 server.turn();
@@ -1411,7 +1405,6 @@ TEST_P(RefusedConnect, IsToldOnceAndSoIsWhatWaitsForIt) {
                     const Aside aside;
                     s.client.get([&](auto &&reply) { tell(held[0], reply, [](auto const &v) { return v == "one"; }); }, "one");
                     s.client.get([&](auto &&reply) { tell(held[1], reply, [](auto const &v) { return v == "two"; }); }, "two");
-                    (void) s.until([&] { return s.client.state() == State::ready || s.client.state() == State::down; }, 0ms);
                 } else
                     held[0].times = held[1].times = 1;
                 (void) s.until(
@@ -1519,7 +1512,7 @@ struct Feed {
 
     template <typename Pred>
     bool
-    until(Pred &&pred, std::chrono::milliseconds timeout = 4000ms) {
+    until(Pred &&pred, std::chrono::milliseconds timeout = qb::redis::test::kWaitBound) {
         return run_until(
             [&] {
                 server.turn();

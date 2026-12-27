@@ -64,21 +64,13 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 
 using namespace std::chrono_literals;
 
 namespace co_consumer_lifecycle_test {
 
-// Pump the loop -- watchers and ready coroutines -- until `pred()` holds or `timeout` elapses.
-// At least twenty passes are made, however long one of them is held up: what has arrived by then is read.
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 30000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    for (int passes = 0; !pred() && (passes < 20 || std::chrono::steady_clock::now() < deadline); ++passes)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
+using qb::redis::test::run_until;
 
 /// Pump the loop for `d`: the frames written so far are parsed, ready coroutines run.
 void

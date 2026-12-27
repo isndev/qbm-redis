@@ -40,6 +40,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "run_until.h"
 
 namespace callback_ways {
 
@@ -49,14 +50,7 @@ using Client   = qb::redis::tcp::client;
 using Consumer = qb::redis::tcp::cb_consumer;
 using Handle   = Client::handshake_client;
 
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
+using qb::redis::test::run_until;
 
 /// What the calls did with the callbacks they were given. Static: a callback that is gone is counted too.
 struct Tally {

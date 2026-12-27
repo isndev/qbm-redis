@@ -51,6 +51,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 
 using namespace std::chrono_literals;
 
@@ -218,14 +219,7 @@ dead_port() {
     return probe.local_endpoint().port();
 }
 
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 20000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
+using qb::redis::test::run_until;
 
 /// The next link's endpoint: a server of that manner, or none at all.
 enum class Endpoint { answers, silent, hangs_up, babbles, refuses };

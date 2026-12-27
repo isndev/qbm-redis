@@ -42,6 +42,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 
 using namespace std::chrono_literals;
 
@@ -50,14 +51,7 @@ namespace transaction_replies_test {
 using Client = qb::redis::tcp::client;
 using Mixed  = qb::redis::Reply<std::vector<qb::redis::pipeline_result>>;
 
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
+using qb::redis::test::run_until;
 
 const std::string mixed_replies = "*5\r\n"
                                   "+OK\r\n"                       // SET

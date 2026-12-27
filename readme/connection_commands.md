@@ -38,7 +38,7 @@ qb::io::async::task<void> example(qb::redis::tcp::client &redis) {
 }
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:108-119 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:110-121 -->
 
 This command group carries **no time arguments** — none of its parameters are durations, so the seconds-vs-milliseconds
 boundary documented for key-expiry commands does not apply here. Connect and command *deadlines* (which are
@@ -87,7 +87,7 @@ if (r.ok() && r.result().ok()) {
 }
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:208-234 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:210-236 -->
 
 ---
 
@@ -175,7 +175,7 @@ if (!a)
 // co_await redis.auth("s3cr3t");
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:54-64 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:56-66 -->
 
 ### `echo` — round-trip check
 
@@ -197,7 +197,7 @@ if (r.ok())
     assert(r.result() == "hello");
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:94-106 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:96-108 -->
 
 ### `ping` — liveness probe
 
@@ -226,7 +226,7 @@ if (r.ok())
     assert(r.result() == "PONG");
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:108-119 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:110-121 -->
 
 Callback form:
 
@@ -282,7 +282,7 @@ auto r = co_await redis.select(1);
 assert(r.ok() && r.result().ok());
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:208-234 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:210-236 -->
 
 ### `swapdb` — swap two databases
 
@@ -304,7 +304,7 @@ auto r = co_await redis.swapdb(0, 1);
 assert(r.ok() && r.result().ok());
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:236-269 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:238-271 -->
 
 ### `reset` — reset connection state
 
@@ -330,7 +330,7 @@ if (reply.ok()) {
 }
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:189-206 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:191-208 -->
 
 On a Pub/Sub consumer, `RESET` is a **reply-ordered state barrier**. A successful reply clears the client's
 predicted channel and pattern subscriptions before the callback or coroutine resumes; an error leaves the old
@@ -380,7 +380,7 @@ qb::io::async::task<void> handshake(qb::redis::tcp::client &redis) {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h; qbm/redis/tests/integration/connection/connection-commands.cpp:168-185 (HELLO+PING, composed) -->
+<!-- src: qbm/redis/src/qbm/redis/commands/connection_commands.h; qbm/redis/tests/integration/connection/connection-commands.cpp:170-187 (HELLO+PING, composed) -->
 
 ### Callback chaining
 

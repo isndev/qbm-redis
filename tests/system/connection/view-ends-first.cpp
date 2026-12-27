@@ -48,6 +48,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 
 using namespace std::chrono_literals;
 
@@ -56,18 +57,7 @@ namespace view_ends_first_test {
 using Client = qb::redis::tcp::client;
 using Handle = Client::handshake_client;
 
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 3000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    for (;;) {
-        if (pred())
-            return true;
-        if (std::chrono::steady_clock::now() >= deadline)
-            return false;
-        qb::io::async::run(EVRUN_NOWAIT);
-    }
-}
+using qb::redis::test::run_until;
 
 /// A copy of a view, ended when the test says, in memory the test keeps and writes over.
 template <typename View>

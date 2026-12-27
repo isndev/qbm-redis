@@ -48,6 +48,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 
 using namespace std::chrono_literals;
 
@@ -56,14 +57,7 @@ namespace variadic_commands_test {
 using Client = qb::redis::tcp::client;
 using Words  = std::vector<std::string>;
 
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 10000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
+using qb::redis::test::run_until;
 
 /// A server of one connection: it keeps each command it reads and refuses it.
 struct Server {

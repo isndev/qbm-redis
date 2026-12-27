@@ -210,7 +210,7 @@ auto done = co_await redis.send_oneway(std::move(batch)); // or send_oneway(call
 // !done.ok() && done.result().safe_to_send_again: nothing of it left the client -- it may be built and sent again
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/oneway-batch.cpp:156-169 -->
+<!-- src: qbm/redis/tests/integration/connection/oneway-batch.cpp:148-161 -->
 
 - **What `ok()` says, and what it does not.** `ok()` means the server processed every command of the batch -- ran
   it, or rejected it. Their replies were never

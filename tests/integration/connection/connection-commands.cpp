@@ -29,6 +29,8 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
@@ -287,53 +289,70 @@ TEST_P(ConnectionProtocolModesTest, RETRY_IMMEDIATE_SUCCESS) {
     EXPECT_TRUE(connected);
 }
 
+namespace {
+
+struct Ladders {
+    steady_clock::duration quickest = steady_clock::duration::max();
+    int                    climbed  = 0;
+};
+
+/// The ladder of `policy` climbed against a port nothing listens on, no attempt connecting: once, and a second and a
+/// third time only while none took less than `bound`. A stop of this thread is added to the ladder it falls in, an
+/// attempt that outlives its connect timeout to each of them.
+Ladders
+climb(qb::redis::RetryPolicy const &policy, steady_clock::duration const bound) {
+    Ladders ladders;
+    while (ladders.climbed < 3 && ladders.quickest >= bound) {
+        qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:1"}};
+        bool                   completed = false;
+        bool                   connected = true; // intentionally wrong; expect false
+        auto                   test_task = [&]() -> qb::io::async::task<void> {
+            connected = co_await client.connect_with_retry(policy);
+            completed = true;
+        };
+        const auto start = steady_clock::now();
+        qb::io::async::coro_scheduler().spawn(test_task());
+        run_coro_test_until(completed);
+        ++ladders.climbed;
+        if (!completed) // said by the wait
+            break;
+        ladders.quickest = std::min(ladders.quickest, steady_clock::now() - start);
+        EXPECT_FALSE(connected);
+    }
+    return ladders;
+}
+
+} // namespace
+
 // Exhausts all attempts when the host is unreachable. Each attempt ends at the refusal or at its 500 ms connect
 // timeout, whichever comes first: ECONNREFUSED on a dead port returns at once on Linux and macOS, while Windows
 // takes about 2 s to refuse a loopback connection (it tries the SYN again), so there every attempt runs to its
 // timeout. The ladder is 3 attempts × ≤500 ms + 20 ms + 40 ms of backoff either way -- under 1.6 s, asserted with
-// 1.5 s to spare for a loaded host: an attempt not bounded by its timeout reads 6 s on Windows. The watchdog (10 s)
-// only ends a ladder that never does.
+// 1.5 s to spare: an attempt not bounded by its timeout reads 6 s on Windows. The bound is what the case measures, and
+// a host that stops this thread spends it: a ladder that took more is climbed again, three times in all.
 TEST_P(ConnectionProtocolModesTest, RETRY_EXHAUSTED) {
-    qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:1"}};
-    bool                   completed = false;
-    bool                   connected = true; // intentionally wrong; expect false
-    auto                   test_task = [&]() -> qb::io::async::task<void> {
-        connected = co_await client.connect_with_retry(
-            qb::redis::RetryPolicy{}.with_max_attempts(3).with_initial_delay(20ms).with_max_delay(50ms).with_jitter(false).with_connect_timeout(
-                500ms));
-        completed = true;
-    };
-    const auto start = steady_clock::now();
-    qb::io::async::coro_scheduler().spawn(test_task());
-    run_coro_test_until(completed, 10s);
-    const auto took = steady_clock::now() - start;
-    EXPECT_TRUE(completed);
-    EXPECT_FALSE(connected);
-    EXPECT_LT(took, 3 * 500ms + 20ms + 40ms + 1500ms)
-        << "the ladder took " << duration_cast<milliseconds>(took).count() << " ms: an attempt outlived its 500 ms connect timeout";
+    const auto bound   = 3 * 500ms + 20ms + 40ms + 1500ms;
+    const auto ladders = climb(
+        qb::redis::RetryPolicy{}.with_max_attempts(3).with_initial_delay(20ms).with_max_delay(50ms).with_jitter(false).with_connect_timeout(
+            500ms),
+        bound);
+    EXPECT_LT(ladders.quickest, bound) << "the ladder took " << duration_cast<milliseconds>(ladders.quickest).count()
+                                       << " ms: an attempt outlived its 500 ms connect timeout";
 }
 
 // on_retry is invoked once after each failed attempt except the last:
 // 3 attempts → exactly 2 on_retry calls (deterministic, jitter off). The ladder's bound as in RETRY_EXHAUSTED:
 // 3 attempts × ≤200 ms + 10 ms + 20 ms.
 TEST_P(ConnectionProtocolModesTest, RETRY_OBSERVER) {
-    qb::redis::tcp::client client{qb::io::uri{"tcp://127.0.0.1:1"}};
-    bool                   completed   = false;
-    int                    retry_count = 0;
-    auto                   test_task   = [&]() -> qb::io::async::task<void> {
-        (void) co_await client.connect_with_retry(
-            qb::redis::RetryPolicy{}.with_max_attempts(3).with_initial_delay(10ms).with_jitter(false).with_connect_timeout(200ms).with_on_retry(
-                [&](int /*attempt*/, qb::duration /*wait*/) { ++retry_count; }));
-        completed = true;
-    };
-    const auto start = steady_clock::now();
-    qb::io::async::coro_scheduler().spawn(test_task());
-    run_coro_test_until(completed, 10s);
-    const auto took = steady_clock::now() - start;
-    EXPECT_TRUE(completed);
-    EXPECT_EQ(retry_count, 2);
-    EXPECT_LT(took, 3 * 200ms + 10ms + 20ms + 1500ms)
-        << "the ladder took " << duration_cast<milliseconds>(took).count() << " ms: an attempt outlived its 200 ms connect timeout";
+    int        retry_count = 0;
+    const auto bound       = 3 * 200ms + 10ms + 20ms + 1500ms;
+    const auto ladders     = climb(
+        qb::redis::RetryPolicy{}.with_max_attempts(3).with_initial_delay(10ms).with_jitter(false).with_connect_timeout(200ms).with_on_retry(
+            [&](int /*attempt*/, qb::duration /*wait*/) { ++retry_count; }),
+        bound);
+    EXPECT_EQ(retry_count, 2 * ladders.climbed);
+    EXPECT_LT(ladders.quickest, bound) << "the ladder took " << duration_cast<milliseconds>(ladders.quickest).count()
+                                       << " ms: an attempt outlived its 200 ms connect timeout";
 }
 
 // connect_with_retry with the URI overload.

@@ -48,6 +48,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define QBM_ENDS_ASAN 1
@@ -63,6 +64,8 @@
 using namespace std::chrono_literals;
 
 namespace callback_ends_in_the_loop_test {
+
+using qb::redis::test::run_until;
 
 using Client     = qb::redis::tcp::client;
 using CbConsumer = qb::redis::tcp::cb_consumer;
@@ -295,14 +298,6 @@ protected:
         qb::io::async::init();
         server = std::make_unique<Server>();
         server->start();
-    }
-    template <typename Pred>
-    [[nodiscard]] bool
-    run_until(Pred &&pred, std::chrono::milliseconds timeout = 10000ms) {
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
-        while (!pred() && std::chrono::steady_clock::now() < deadline)
-            qb::io::async::run(EVRUN_NOWAIT);
-        return pred();
     }
     void
     connect(auto &client) {

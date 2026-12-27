@@ -56,7 +56,7 @@ qb::io::async::task<void> example() {
 }
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:108-119 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:110-121 -->
 
 > The client is **not thread-safe.** Use one client from a single I/O thread / strand (one concurrent accessor). The
 > reply queue and outbound pipe are unsynchronized.
@@ -296,7 +296,7 @@ if (!qb::io::async::run_sync(client->connect()))
     throw std::runtime_error("connection failed");
 ```
 
-<!-- src: qbm/redis/tests/system/connection/reconnect-lifetime-uaf.cpp:116-117 -->
+<!-- src: qbm/redis/tests/system/connection/reconnect-lifetime-uaf.cpp:106-107 -->
 
 ### Callback connect
 
@@ -436,7 +436,7 @@ auto policy = qb::redis::RetryPolicy{}
     });
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:319-338 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:346-357 -->
 
 The backoff is exponential: the delay starts at `initial_delay`, multiplies by `multiplier` after each failed attempt,
 and is capped at `max_delay`. With `jitter` on, each delay is randomized by ±25% to avoid thundering herds. The math
@@ -463,7 +463,7 @@ bool connected = co_await client.connect_with_retry(
 // co_await client.connect_with_retry(qb::io::uri{"tcp://..."}, policy);
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:276-353 -->
+<!-- src: qbm/redis/tests/integration/connection/connection-commands.cpp:278-372 -->
 
 ### `enable_auto_reconnect` — re-dial on a peer's loss
 
@@ -490,7 +490,7 @@ client.enable_auto_reconnect(qb::redis::RetryPolicy{}
 // is true again once an attempt's handshake ran. A command submitted meanwhile is held.
 ```
 
-<!-- src: qbm/redis/tests/integration/connection/reconnect-resilience.cpp:116-137 -->
+<!-- src: qbm/redis/tests/integration/connection/reconnect-resilience.cpp:106-127 -->
 
 `is_reconnecting()` is `true` for the lifetime of the run; `is_connected()` flips back to `true` when an attempt's
 handshake ran. A run that spends its `max_attempts` leaves the client `down` with `retries_exhausted`. The run uses the

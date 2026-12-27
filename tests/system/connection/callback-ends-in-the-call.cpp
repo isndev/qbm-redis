@@ -46,6 +46,7 @@
 #include <qb/io/tcp/listener.h>
 #include <qb/io/tcp/socket.h>
 #include <qbm/redis/redis.h>
+#include "../../shared/run_until.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define QBM_ENDS_ASAN 1
@@ -70,14 +71,7 @@ using RetryPolicy = qb::io::reconnect_policy;
 template <typename T>
 using Told = void(qb::redis::Reply<T> &&);
 
-template <typename Pred>
-bool
-run_until(Pred &&pred, std::chrono::milliseconds timeout = 5000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred() && std::chrono::steady_clock::now() < deadline)
-        qb::io::async::run(EVRUN_NOWAIT);
-    return pred();
-}
+using qb::redis::test::run_until;
 
 /// The ends that fall inside the call: the one `left` reaches lets go of the client.
 struct Ends {
