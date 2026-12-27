@@ -122,12 +122,13 @@ self_signed_server() {
     return {};
 }
 
-/// What the server saw of one client: a handshake done, or the reason its client gave for ending it.
+/// What one connect ended with: the handshake as the server saw it, and why the client says it failed.
 struct seen {
-    bool        accepted  = false;
-    bool        completed = false;
-    int         reason    = 0;
-    std::string words;
+    bool            accepted  = false;
+    bool            completed = false;
+    bool            connected = false;
+    std::error_code why;
+    std::string     words;
 };
 
 /// One connect of a secure client to a self-signed server that says nothing after its handshake.
@@ -151,17 +152,16 @@ one_client(bool verifies) {
         while (!session.handshake_complete() && session.handshake_status() >= 0 && std::chrono::steady_clock::now() < hang)
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         out.completed = session.handshake_complete();
-        out.reason    = ERR_GET_REASON(static_cast<unsigned long>(static_cast<unsigned int>(session.tls_failure().value())));
-        out.words     = session.tls_failure_message();
         session.disconnect();
     });
-    {
-        qb::redis::tcp::ssl::client client{qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}};
-        if (!verifies)
-            client.set_verify_peer(false);
-        const bool connected = qb::io::async::run_sync(client.connect());
-        EXPECT_TRUE(!verifies || !connected) << "a client that verifies took a self-signed server (MITM hole)";
-    }
+    // The client outlives the server's thread: closed before, its reset may take from the server what it has not read yet.
+    qb::redis::tcp::ssl::client client{qb::io::uri{"tcp://127.0.0.1:" + std::to_string(port)}};
+    if (!verifies)
+        client.set_verify_peer(false);
+    auto connecting = client.connect();
+    out.connected   = qb::io::async::run_sync(connecting);
+    out.why         = connecting.error();
+    out.words       = connecting.message();
     server.join();
     return out;
 }
@@ -169,15 +169,19 @@ one_client(bool verifies) {
 } // namespace redis_ssl_context_test
 
 // A secure client verifies its server by default, and a server no store vouches for is refused for its certificate: the
-// server reads the client's alert, "unknown ca". A connect that fails proves nothing by itself -- it fails as well for a
-// port nobody listens on, as in the case above. The control: the same server, the verification given up, handshakes.
+// connect says so. One that fails proves nothing by itself -- it fails as well for a port nobody listens on, as in the case
+// above. The client is asked, not the server: the alert it sends may be lost with the reset that follows it. The control:
+// the same server, the verification given up, handshakes.
 TEST(RedisSslContext, AClientThatVerifiesRefusesASelfSignedServerForItsCertificate) {
     qb::io::async::init();
 
     const auto refused = redis_ssl_context_test::one_client(true);
     ASSERT_TRUE(refused.accepted) << "no server certificate, or the client that verifies never dialed";
+    EXPECT_FALSE(refused.connected) << "a client that verifies took a self-signed server";
     EXPECT_FALSE(refused.completed) << "the handshake of a self-signed server was completed";
-    EXPECT_EQ(refused.reason, SSL_R_TLSV1_ALERT_UNKNOWN_CA) << "ended for something else than the certificate: " << refused.words;
+    EXPECT_STREQ(refused.why.category().name(), qb::io::ssl::openssl_category().name()) << refused.words;
+    EXPECT_EQ(ERR_GET_REASON(static_cast<unsigned long>(static_cast<unsigned int>(refused.why.value()))), SSL_R_CERTIFICATE_VERIFY_FAILED)
+        << "ended for something else than the certificate: " << refused.words;
 
     const auto taken = redis_ssl_context_test::one_client(false);
     ASSERT_TRUE(taken.accepted) << "no server certificate, or the client that does not verify never dialed";
