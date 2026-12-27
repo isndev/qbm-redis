@@ -17,6 +17,10 @@
 #include "../reply.h"
 #include "../stats.h"
 
+// <sys/param.h> defines a macro setbit(a, i): it is set aside while a command has its name, and put back at the end.
+#pragma push_macro("setbit")
+#undef setbit
+
 namespace qb::redis {
 
 /**
@@ -266,6 +270,8 @@ public:
      * @param value The bit value to set (0 or 1)
      * @return redis_awaiter yielding Reply<long long> with the original bit value
      * @note Time complexity: O(1)
+     * @note A program that includes `<sys/param.h>`, whose macro `setbit(a, i)` has this name, calls
+     *       `(client.setbit)(key, offset, value)`.
      * @see https://redis.io/commands/setbit
      */
     auto
@@ -329,5 +335,7 @@ public:
 };
 
 } // namespace qb::redis
+
+#pragma pop_macro("setbit")
 
 #endif // QBM_REDIS_BITMAP_COMMANDS_H

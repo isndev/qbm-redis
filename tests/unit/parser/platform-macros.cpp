@@ -17,11 +17,12 @@
 
 /**
  * @file qbm/redis/tests/unit/parser/platform-macros.cpp
- * @brief The module's headers compile after platform headers whose macros are plain words in capitals (Huly QB-1284).
+ * @brief The module's headers compile after platform headers whose macros are plain words (Huly QB-1284, QB-1404).
  *
  * A program includes what it needs in the order it likes. `<objc/objc.h>` defines `YES` and `NO`, `<apache2/httpd.h>`
- * `DONE`, `<protocols/talkd.h>` `FAILED`: an identifier of ours spelled so stops that program's build. The case is the
- * compilation of this file; the macros are defined before the module's headers, by the platform or here.
+ * `DONE`, `<protocols/talkd.h>` `FAILED`: an identifier of ours spelled so stops that program's build. `<sys/param.h>`
+ * defines `setbit(a, i)`, the name of a command. The case is the compilation of this file; the macros are defined before
+ * the module's headers, by the platform or here.
  *
  * @author qb - C++ Actor Framework
  * @copyright Copyright (c) 2011-2026 qb - isndev (cpp.actor)
@@ -32,6 +33,9 @@
 #include <gtest/gtest.h>
 #if defined(__APPLE__)
 #include <objc/runtime.h> // YES and NO, as every Objective-C++ file has them
+#endif
+#if __has_include(<sys/param.h>)
+#include <sys/param.h> // setbit(a, i)
 #endif
 
 // The spellings are the platforms': a number, an expression, never a name of ours. `FAILED` is a number in talkd.h and takes
@@ -48,10 +52,13 @@
 #if !defined(FAILED)
 #define FAILED 2
 #endif
+#if !defined(setbit)
+#define setbit(a, i) ((a)[(i) / 8] |= 1 << ((i) % 8))
+#endif
 
 #include <qbm/redis/redis.h>
 
-#if !defined(YES) || !defined(NO) || !defined(DONE) || !defined(FAILED)
+#if !defined(YES) || !defined(NO) || !defined(DONE) || !defined(FAILED) || !defined(setbit)
 #error "a header of the module takes a macro away from the program that includes it"
 #endif
 
@@ -70,6 +77,16 @@ TEST(PlatformMacros, TheHeadersCompileAfterThemAndTheParserAnswers) {
     EXPECT_FALSE(parser.parse().has_value());
 
     EXPECT_NE(static_cast<int>(YES), static_cast<int>(NO));
+}
+
+// A program that has the macro calls the command with its name in parentheses: no argument list follows the name.
+TEST(PlatformMacros, SetbitIsCalledUnderTheMacroOfItsName) {
+    qb::redis::tcp::client client;
+    auto                   refused = false;
+    (client.setbit)([&refused](qb::redis::Reply<long long> &&reply) { refused = !reply.ok(); }, "key", 7, true);
+    client.disconnect();
+    static_assert(requires { (client.setbit)("key", 7, true); });
+    (void) refused;
 }
 
 } // namespace

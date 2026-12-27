@@ -297,6 +297,10 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 ### Fixed
 
+- **`<qbm/redis/redis.h>` compiles after `<sys/param.h>` (Huly QB-1404).** That header defines a macro `setbit(a, i)`,
+  the name of a command: in 3.3.0 a program that included it first did not compile. The macro is set aside in the
+  module's header and put back at its end. Such a program calls `(client.setbit)(key, offset, value)`.
+
 - **A coroutine type of the program may be destroyed at any moment of a command or of a `connect()`, its wake queued too
   (Huly QB-1292).** The module wakes the coroutine that waits by queuing it, and the loop resumes it later. A
   `qb::io::async::task` destroyed in between leaves the queue. A coroutine of another type stayed there, in 3.3.0 too,

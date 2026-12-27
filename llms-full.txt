@@ -896,7 +896,7 @@ Use stable connection/core labels; canonicalize sums sources with equal label se
 ---
 
 ## Bitmap commands — `bitmap_commands<Derived>`
-`bitmap_commands.h:37`. Operate on strings as bit arrays.
+`bitmap_commands.h:41`. Operate on strings as bit arrays.
 
 | Command | Signature (coro) | Purpose / reply | Usage |
 |---|---|---|---|

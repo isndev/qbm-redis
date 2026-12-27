@@ -13,7 +13,7 @@
 # digest <TAB> excerpt.  Keyed WITHOUT the doc's own line number, so
 # re-flowing a paragraph does not re-key the file.
 llm/qbm-redis.llm.api.md	acl_commands.h:39-39	9e6db83181ab	class acl_commands {
-llm/qbm-redis.llm.api.md	bitmap_commands.h:37-37	af34bddea64b	class bitmap_commands {
+llm/qbm-redis.llm.api.md	bitmap_commands.h:41-41	af34bddea64b	class bitmap_commands {
 llm/qbm-redis.llm.api.md	cluster_commands.h:35-35	403efb70a077	class cluster_commands {
 llm/qbm-redis.llm.api.md	connection_commands.h:34-34	2370285d9c1b	class connection_commands {
 llm/qbm-redis.llm.api.md	function_commands.h:36-36	76bf3c2ae507	class function_commands {
