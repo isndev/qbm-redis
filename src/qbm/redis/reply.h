@@ -36,6 +36,7 @@
 #include <qb/system/allocator/pipe.h>
 #include <qb/system/container/unordered_map.h>
 #include <qb/utility/branch_hints.h>
+#include <qb/utility/owned_callable.h>
 #include <qb/utility/type_traits.h>
 
 // Include types first (which includes parser)
@@ -1486,23 +1487,6 @@ struct Reply {
 
 namespace detail {
 /**
- * @brief What a function keeps of a callable it calls after it has returned (Huly QB-1284).
- *
- * A callable given as a temporary or by `std::move` is moved in. One given by name is copied: the caller's object may
- * be gone before the answer -- a lambda named in a function that returns; in an actor, almost every call. `std::ref`
- * shares the caller's object. A const name is kept const. Kept by reference, as through 3.3.0, to be kept alive or
- * moved in: a name whose type cannot be built from it (a function is one), so that what compiled compiles; and one
- * whose class is polymorphic and not final, for a copy could be a slice. Only for a function that kept a reference to
- * every name through 3.3.0: one that copied there keeps `std::decay_t`. The same text in the three modules.
- */
-template <typename F>
-using kept_callable_t =
-    std::conditional_t<std::is_lvalue_reference_v<F>
-                           && (!std::is_constructible_v<std::remove_reference_t<F>, F>
-                               || (std::is_polymorphic_v<std::remove_cvref_t<F>> && !std::is_final_v<std::remove_cvref_t<F>>) ),
-                       F, std::remove_reference_t<F>>;
-
-/**
  * @brief The life of the client a callable is given to, held while the call moves that callable to where it is kept.
  * @details A callable may own the last reference to that client, and it may end inside the call: a standard library may end
  *          a small callable of a `std::function` as it moves it, and a temporary of the call ends with it. A call takes this
@@ -1674,16 +1658,18 @@ told_text(Source const &source) noexcept {
 /**
  * @class TReply
  * @brief Concrete reply handler that invokes a callback with Reply<T>
- * @tparam Func Callback type (invocable with Reply<T>&&), kept as `detail::kept_callable_t` says
+ * @details The callback is the handler's own, or does not compile: the rule of `qb/utility/owned_callable.h` (Huly QB-1362).
+ * @tparam Func Callback type (invocable with Reply<T>&&), as a forwarding reference deduced it
  * @tparam T Expected result type for parsing
  */
 template <typename Func, typename T>
-class TReply final : public detail::reply_of_t<detail::kept_callable_t<Func>> {
-    detail::kept_callable_t<Func> func;
+class TReply final : public detail::reply_of_t<qb::detail::owned_callable_t<Func>> {
+    static_assert(qb::detail::owns_callable<Func, Reply<T> &&>::value);
+    qb::detail::owned_callable_t<Func> func;
 
 public:
     explicit TReply(Func &&func)
-        : func(std::forward<Func>(func)) {}
+        : func(qb::detail::to_own<Func>(func)) {}
 
     ~TReply() override = default;
 
@@ -1800,17 +1786,19 @@ namespace detail {
 /**
  * @brief The callback of a command whose answer is decoded by a tag of its own and handed to the application as JSON.
  * @details A class, as present_answer, not a closure that captures the callable: MSVC moves the initialiser of a capture
- *          once more into its closure, and a const callable, which nothing moves from, is copied there.
+ *          once more into its closure. The command's handler is given this object, so the callable is one that is handed
+ *          on: `qb::detail::handed_callable_t`.
  * @tparam Func The application's callable, as a forwarding reference deduced it.
  * @tparam Tag  What the command decodes: its `value` is the JSON.
  */
 template <typename Func, typename Tag>
 class json_answer {
-    kept_callable_t<Func> _func;
+    static_assert(qb::detail::owns_callable<Func, Reply<qb::json> &&>::value);
+    qb::detail::handed_callable_t<Func> _func;
 
 public:
     explicit json_answer(Func &&func)
-        : _func(std::forward<Func>(func)) {}
+        : _func(qb::detail::to_own<Func>(func)) {}
 
     void
     operator()(Reply<Tag> &&reply) {
@@ -1821,11 +1809,12 @@ public:
 /// The callback nil_as_default() makes: `T{}` where the server answered nil.
 template <typename Func, typename T>
 class present_answer {
-    kept_callable_t<Func> _func;
+    static_assert(qb::detail::owns_callable<Func, Reply<T> &&>::value);
+    qb::detail::handed_callable_t<Func> _func;
 
 public:
     explicit present_answer(Func &&func)
-        : _func(std::forward<Func>(func)) {}
+        : _func(qb::detail::to_own<Func>(func)) {}
 
     void
     operator()(Reply<std::optional<T>> &&reply) {
@@ -1844,7 +1833,7 @@ public:
  * the server's nil for a caller that must tell it apart. A failure keeps its reason and raw reply.
  *
  * @tparam T The value type the callback receives in `Reply<T>`.
- * @param func The command's reply callback, kept as a command keeps it (`detail::kept_callable_t`).
+ * @param func The command's reply callback, owned as a command owns it (`qb/utility/owned_callable.h`).
  */
 template <typename T, typename Func>
 [[nodiscard]] auto

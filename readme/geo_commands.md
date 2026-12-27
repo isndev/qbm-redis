@@ -136,7 +136,7 @@ co_await redis.georadius(key, 13.361389, 38.115556, 200,
                          std::vector<std::string>{"ASC"});
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:238-239, qbm/redis/src/qbm/redis/reply.h:972-987 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/geo_commands.h:238-239, qbm/redis/src/qbm/redis/reply.h:973-988 -->
 
 You own the spelling and ordering of these tokens. The same vector reaches `geosearch` too — its callback overload
 appends `options` after the `BYRADIUS <radius> <unit>` tokens, so `COUNT`/`ASC`/`WITH*` are forwarded there as well.

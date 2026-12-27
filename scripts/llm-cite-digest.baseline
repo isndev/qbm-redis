@@ -47,63 +47,63 @@ llm/qbm-redis.llm.api.md	redis.h:2792-2813	da620bd5b626	template <typename QB_IO
 llm/qbm-redis.llm.api.md	redis.h:288-292	604b2e2f3c3d	struct redirect_policy {
 llm/qbm-redis.llm.api.md	redis.h:336-345	e5099ca2fa4f	struct oneway_result {
 llm/qbm-redis.llm.api.md	redis.h:364-434	31392922891d	class oneway_batch {
-llm/qbm-redis.llm.api.md	redis.h:3948-3968	6fa02651c2aa	send_oneway(Func &&func, oneway_batch batch) {
-llm/qbm-redis.llm.api.md	redis.h:4122-4126	80f3e10fb4d4	[[nodiscard]] RetryingClient<Redis<QB_IO_>>
-llm/qbm-redis.llm.api.md	redis.h:4144-4160	c5f97d730846	[[nodiscard]] RedirectingClient<Redis<QB_IO_>>
-llm/qbm-redis.llm.api.md	redis.h:4214-4214	fe3c529f759a	class RedisPipeline {
-llm/qbm-redis.llm.api.md	redis.h:4270-4270	cd678de7f8c1	class RedisConsumer
-llm/qbm-redis.llm.api.md	redis.h:5086-5086	fa35672aa0ac	class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallb...
+llm/qbm-redis.llm.api.md	redis.h:3952-3972	6fa02651c2aa	send_oneway(Func &&func, oneway_batch batch) {
+llm/qbm-redis.llm.api.md	redis.h:4126-4130	80f3e10fb4d4	[[nodiscard]] RetryingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:4148-4164	c5f97d730846	[[nodiscard]] RedirectingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:4218-4218	fe3c529f759a	class RedisPipeline {
+llm/qbm-redis.llm.api.md	redis.h:4274-4274	cd678de7f8c1	class RedisConsumer
+llm/qbm-redis.llm.api.md	redis.h:5091-5091	fa35672aa0ac	class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallb...
 llm/qbm-redis.llm.api.md	redis.h:515-688	90cd36036953	template <typename QB_IO_, typename Derived>
-llm/qbm-redis.llm.api.md	redis.h:5218-5218	73ee968f9466	class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsu...
+llm/qbm-redis.llm.api.md	redis.h:5223-5223	73ee968f9466	class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsu...
 llm/qbm-redis.llm.api.md	redis.h:533-533	94cca6232ff0	using handshake_client = HandshakeClient<Derived>;
-llm/qbm-redis.llm.api.md	redis.h:5412-5412	1d2fe40d4864	receive() {
-llm/qbm-redis.llm.api.md	redis.h:5694-5694	77fd328b928f	class RetryingClient<Redis<QB_IO_>>
-llm/qbm-redis.llm.api.md	redis.h:5976-6254	be99e43022d0	class RedirectingClient<Redis<QB_IO_>>
-llm/qbm-redis.llm.api.md	redis.h:6264-6264	5b0051a25645	using database = detail::Redis<QB_IO_>;
-llm/qbm-redis.llm.api.md	redis.h:6270-6270	e19a828745ea	struct tcp {
-llm/qbm-redis.llm.api.md	redis.h:6282-6282	97c8e8c3b177	struct ssl {
-llm/qbm-redis.llm.api.md	redis.h:6321-6398	e2fdb39a535f	class node_pool {
-llm/qbm-redis.llm.api.md	redis.h:6400-6400	5162a55f7775	inline constexpr auto no_check = [](auto &&) {
+llm/qbm-redis.llm.api.md	redis.h:5417-5417	1d2fe40d4864	receive() {
+llm/qbm-redis.llm.api.md	redis.h:5699-5699	77fd328b928f	class RetryingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:5983-6261	9734f096a5a8	class RedirectingClient<Redis<QB_IO_>>
+llm/qbm-redis.llm.api.md	redis.h:6271-6271	5b0051a25645	using database = detail::Redis<QB_IO_>;
+llm/qbm-redis.llm.api.md	redis.h:6277-6277	e19a828745ea	struct tcp {
+llm/qbm-redis.llm.api.md	redis.h:6289-6289	97c8e8c3b177	struct ssl {
+llm/qbm-redis.llm.api.md	redis.h:6328-6405	e2fdb39a535f	class node_pool {
+llm/qbm-redis.llm.api.md	redis.h:6407-6407	5162a55f7775	inline constexpr auto no_check = [](auto &&) {
 llm/qbm-redis.llm.api.md	redis.h:95-96	fec8f2f5d4ae	template <typename IO_>
 llm/qbm-redis.llm.api.md	reply.cpp:103-134	beeec2051461	parse_string_view_mismatch(const ReplyValue &reply) {
 llm/qbm-redis.llm.api.md	reply.cpp:68-77	d92ca935c8c4	unwrap_attributes(const ReplyValue &reply) noexcept {
-llm/qbm-redis.llm.api.md	reply.h:1120-1257	6f172527538f	redis_count(qb::redis::score const &) {
-llm/qbm-redis.llm.api.md	reply.h:122-122	8fb3eba7b399	class ProtoError : public Error {
-llm/qbm-redis.llm.api.md	reply.h:1323-1323	1a5512b24cb3	put_in_pipe(qb::allocator::pipe<char> &pipe, Args &&...args) {
-llm/qbm-redis.llm.api.md	reply.h:1338-1341	e905742f3f34	template <typename T>
-llm/qbm-redis.llm.api.md	reply.h:1355-1356	08ef64174d03	template <typename T>
-llm/qbm-redis.llm.api.md	reply.h:138-138	f053ab3c6ce5	class ConnectionError : public Error {
-llm/qbm-redis.llm.api.md	reply.h:154-154	7ecd93eaad38	class AuthError : public Error {
-llm/qbm-redis.llm.api.md	reply.h:1601-1601	910efe302e14	class IReply {
-llm/qbm-redis.llm.api.md	reply.h:1680-1681	9e0815a848d0	template <typename Func, typename T>
-llm/qbm-redis.llm.api.md	reply.h:1696-1721	6831dd760386	operator()(std::unique_ptr<ReplyValue> raw) final {
-llm/qbm-redis.llm.api.md	reply.h:170-170	1f4c9e70302c	class CommandError : public Error {
-llm/qbm-redis.llm.api.md	reply.h:1724-1729	03a196c4580b	QB_NOINLINE void
-llm/qbm-redis.llm.api.md	reply.h:1733-1766	a482dbcdb423	template <bool Attributed = false>
-llm/qbm-redis.llm.api.md	reply.h:1784-1788	d2914eb92b29	template <typename Ret, typename Func>
-llm/qbm-redis.llm.api.md	reply.h:186-186	3d0bb61a8d05	class TimeoutError : public Error {
-llm/qbm-redis.llm.api.md	reply.h:202-202	71dfda1919a5	class ReplyParseError : public ProtoError {
-llm/qbm-redis.llm.api.md	reply.h:229-229	e097c35dc8d6	struct ParseTag {};
-llm/qbm-redis.llm.api.md	reply.h:236-320	7611438c6046	is_string(const ReplyValue &reply) noexcept {
-llm/qbm-redis.llm.api.md	reply.h:288-306	9a3bfd0790c5	is_array_or_push(const ReplyValue &reply) noexcept {
-llm/qbm-redis.llm.api.md	reply.h:355-360	3ee11145beaa	template <typename T>
-llm/qbm-redis.llm.api.md	reply.h:374-385	bc600d15b7a6	template <typename T>
-llm/qbm-redis.llm.api.md	reply.h:479-479	1b2ae6a805a2	[[nodiscard]] qb::redis::message                   parse(ParseTag<qb:...
-llm/qbm-redis.llm.api.md	reply.h:52-52	f5e697d07586	using ReplyValue = parser::Value;
-llm/qbm-redis.llm.api.md	reply.h:62-62	7ddf13c124a6	enum class ReplyErrorType { ERR, MOVED, ASK };
-llm/qbm-redis.llm.api.md	reply.h:671-671	472864e3962c	parse_scan_reply(const ReplyValue &reply, Output output) {
-llm/qbm-redis.llm.api.md	reply.h:72-77	63377dad7053	struct redirection {
-llm/qbm-redis.llm.api.md	reply.h:741-741	00035867105e	[[nodiscard]] std::string type_to_string(const parser::Value &value);
-llm/qbm-redis.llm.api.md	reply.h:748-748	52e3fe26a3ea	to_status(const ReplyValue &reply) {
-llm/qbm-redis.llm.api.md	reply.h:760-760	7da5abd61f5b	parse_set_reply(const ReplyValue &reply) {
-llm/qbm-redis.llm.api.md	reply.h:787-834	2b4e4b6e1de0	redis_count(const char (&)[N]) noexcept {
-llm/qbm-redis.llm.api.md	reply.h:84-84	ab884c8b8ab9	[[nodiscard]] ReplyErrorType error_type(std::string_view error) noexc...
-llm/qbm-redis.llm.api.md	reply.h:849-849	5a2e88e33883	constexpr std::size_t REDIS_MAX_STRING_SIZE = 512 * 1024 * 1024; // 5...
-llm/qbm-redis.llm.api.md	reply.h:851-851	942df14650e3	class SecurityError : public Error {
-llm/qbm-redis.llm.api.md	reply.h:858-858	700a3550088e	is_valid_redis_string_size(const std::string &s) {
-llm/qbm-redis.llm.api.md	reply.h:868-1115	c137ddf46832	to_redis_string(qb::allocator::pipe<char> &pipe, const char (&str)[N]) {
-llm/qbm-redis.llm.api.md	reply.h:92-92	dc9252aa4558	[[nodiscard]] std::optional<redirection> parse_redirection(std::strin...
-llm/qbm-redis.llm.api.md	reply.h:98-98	8eb7bb1bf680	class Error : public std::exception {
+llm/qbm-redis.llm.api.md	reply.h:1121-1258	6f172527538f	redis_count(qb::redis::score const &) {
+llm/qbm-redis.llm.api.md	reply.h:123-123	8fb3eba7b399	class ProtoError : public Error {
+llm/qbm-redis.llm.api.md	reply.h:1324-1324	1a5512b24cb3	put_in_pipe(qb::allocator::pipe<char> &pipe, Args &&...args) {
+llm/qbm-redis.llm.api.md	reply.h:1339-1342	e905742f3f34	template <typename T>
+llm/qbm-redis.llm.api.md	reply.h:1356-1357	08ef64174d03	template <typename T>
+llm/qbm-redis.llm.api.md	reply.h:139-139	f053ab3c6ce5	class ConnectionError : public Error {
+llm/qbm-redis.llm.api.md	reply.h:155-155	7ecd93eaad38	class AuthError : public Error {
+llm/qbm-redis.llm.api.md	reply.h:1585-1585	910efe302e14	class IReply {
+llm/qbm-redis.llm.api.md	reply.h:1665-1666	c6abfc698774	template <typename Func, typename T>
+llm/qbm-redis.llm.api.md	reply.h:1682-1707	6831dd760386	operator()(std::unique_ptr<ReplyValue> raw) final {
+llm/qbm-redis.llm.api.md	reply.h:171-171	1f4c9e70302c	class CommandError : public Error {
+llm/qbm-redis.llm.api.md	reply.h:1710-1715	03a196c4580b	QB_NOINLINE void
+llm/qbm-redis.llm.api.md	reply.h:1719-1752	a482dbcdb423	template <bool Attributed = false>
+llm/qbm-redis.llm.api.md	reply.h:1770-1774	d2914eb92b29	template <typename Ret, typename Func>
+llm/qbm-redis.llm.api.md	reply.h:187-187	3d0bb61a8d05	class TimeoutError : public Error {
+llm/qbm-redis.llm.api.md	reply.h:203-203	71dfda1919a5	class ReplyParseError : public ProtoError {
+llm/qbm-redis.llm.api.md	reply.h:230-230	e097c35dc8d6	struct ParseTag {};
+llm/qbm-redis.llm.api.md	reply.h:237-321	7611438c6046	is_string(const ReplyValue &reply) noexcept {
+llm/qbm-redis.llm.api.md	reply.h:289-307	9a3bfd0790c5	is_array_or_push(const ReplyValue &reply) noexcept {
+llm/qbm-redis.llm.api.md	reply.h:356-361	3ee11145beaa	template <typename T>
+llm/qbm-redis.llm.api.md	reply.h:375-386	bc600d15b7a6	template <typename T>
+llm/qbm-redis.llm.api.md	reply.h:480-480	1b2ae6a805a2	[[nodiscard]] qb::redis::message                   parse(ParseTag<qb:...
+llm/qbm-redis.llm.api.md	reply.h:53-53	f5e697d07586	using ReplyValue = parser::Value;
+llm/qbm-redis.llm.api.md	reply.h:63-63	7ddf13c124a6	enum class ReplyErrorType { ERR, MOVED, ASK };
+llm/qbm-redis.llm.api.md	reply.h:672-672	472864e3962c	parse_scan_reply(const ReplyValue &reply, Output output) {
+llm/qbm-redis.llm.api.md	reply.h:73-78	63377dad7053	struct redirection {
+llm/qbm-redis.llm.api.md	reply.h:742-742	00035867105e	[[nodiscard]] std::string type_to_string(const parser::Value &value);
+llm/qbm-redis.llm.api.md	reply.h:749-749	52e3fe26a3ea	to_status(const ReplyValue &reply) {
+llm/qbm-redis.llm.api.md	reply.h:761-761	7da5abd61f5b	parse_set_reply(const ReplyValue &reply) {
+llm/qbm-redis.llm.api.md	reply.h:788-835	2b4e4b6e1de0	redis_count(const char (&)[N]) noexcept {
+llm/qbm-redis.llm.api.md	reply.h:85-85	ab884c8b8ab9	[[nodiscard]] ReplyErrorType error_type(std::string_view error) noexc...
+llm/qbm-redis.llm.api.md	reply.h:850-850	5a2e88e33883	constexpr std::size_t REDIS_MAX_STRING_SIZE = 512 * 1024 * 1024; // 5...
+llm/qbm-redis.llm.api.md	reply.h:852-852	942df14650e3	class SecurityError : public Error {
+llm/qbm-redis.llm.api.md	reply.h:859-859	700a3550088e	is_valid_redis_string_size(const std::string &s) {
+llm/qbm-redis.llm.api.md	reply.h:869-1116	c137ddf46832	to_redis_string(qb::allocator::pipe<char> &pipe, const char (&str)[N]) {
+llm/qbm-redis.llm.api.md	reply.h:93-93	dc9252aa4558	[[nodiscard]] std::optional<redirection> parse_redirection(std::strin...
+llm/qbm-redis.llm.api.md	reply.h:99-99	8eb7bb1bf680	class Error : public std::exception {
 llm/qbm-redis.llm.api.md	scripting_commands.h:37-37	ad1c3b4f6a52	class scripting_commands {
 llm/qbm-redis.llm.api.md	server_commands.h:42-42	6b7e173c7bf2	class server_commands {
 llm/qbm-redis.llm.api.md	server_reply.h:106-106	85cf63923001	class ValueExtractor {
@@ -167,7 +167,7 @@ llm/qbm-redis.llm.md	server_reply.h:406-409	79d03de029e8	/// @throws std::logic_
 llm/qbm-redis.llm.md	server_reply.h:443-458	a4739270dd02	class AsyncResult<void> {
 llm/qbm-redis.llm.md	server_reply.h:464-475	d632a814f9c9	[[nodiscard]] bool
 llm/qbm-redis.llm.md	src/qbm/redis/reply.cpp:68-77	d92ca935c8c4	unwrap_attributes(const ReplyValue &reply) noexcept {
-llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1432-1460	ccd4b6a184c4	[[nodiscard]] reply_ptr &
-llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1696-1721	6831dd760386	operator()(std::unique_ptr<ReplyValue> raw) final {
-llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1724-1729	03a196c4580b	QB_NOINLINE void
-llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1733-1766	a482dbcdb423	template <bool Attributed = false>
+llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1433-1461	ccd4b6a184c4	[[nodiscard]] reply_ptr &
+llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1682-1707	6831dd760386	operator()(std::unique_ptr<ReplyValue> raw) final {
+llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1710-1715	03a196c4580b	QB_NOINLINE void
+llm/qbm-redis.llm.md	src/qbm/redis/reply.h:1719-1752	a482dbcdb423	template <bool Attributed = false>

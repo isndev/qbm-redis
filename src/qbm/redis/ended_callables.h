@@ -18,7 +18,7 @@
 namespace qb::redis::detail {
 
 /// Whether the end of a kept callable releases nothing of the application's: known for a type that does nothing as it ends
-/// -- no capture, or `this`, pointers, integers --, for one kept by reference, and for the module's own that say so.
+/// -- no capture, or `this`, pointers, integers --, for a function given by its name, and for the module's own that say so.
 template <typename F>
 inline constexpr bool ends_quietly_v = std::is_trivially_destructible_v<F>;
 

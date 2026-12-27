@@ -23,7 +23,7 @@ how the command surface is organized.
 ### Where the methods come from
 
 The client class composes a stack of CRTP mixins, one per Redis command group. `qb::redis::tcp::client` is an alias for
-`qb::redis::detail::Redis<qb::io::transport::tcp>` (`redis.h:6271`), and that class inherits — in this order — from
+`qb::redis::detail::Redis<qb::io::transport::tcp>` (`redis.h:6278`), and that class inherits — in this order — from
 `connection_commands`, `server_commands`, `key_commands`, `string_commands`, `list_commands`, `hash_commands`,
 `set_commands`, `sorted_set_commands`, `hyperloglog_commands`, `geo_commands`, `scripting_commands`, `publish_commands`,
 `stream_commands`, `bitmap_commands`, `transaction_commands`, `cluster_commands`, `acl_commands`, `module_commands`, and
@@ -47,14 +47,14 @@ Both forms end in the same place. The callback form serializes the command name 
 then pushes one reply handler onto a FIFO queue:
 
 ```cpp
-// redis.h:3826-3836 — the callback dispatcher, simplified
+// redis.h:3831-3841 — the callback dispatcher, simplified
 template <typename Ret, typename Func, typename... Args>
     requires std::invocable<Func, Reply<Ret> &&>
 Redis &command(Func &&func, std::string const &name, Args &&...args);
 ```
 
 A command group passes its verb resolved at compile time -- `detail::verb<"GET">`, a verb with no row in the command
-table does not compile -- to the same dispatcher's other overload (`redis.h:3842-3851`): the verb's family and flags
+table does not compile -- to the same dispatcher's other overload (`redis.h:3847-3856`): the verb's family and flags
 are read at its row, with no lookup (`stats.h:373-434`). A verb named at run time, as above, is looked up once
 (`redis.h:2912-2920`). Both forms then share one path (`redis.h:3608-3630`).
 
@@ -68,7 +68,7 @@ see [Pipelining and `await()`](./pipeline_and_await.md).
 
 A numeric `qb::json` or `json_value` passed to a generic command emits its number as one decimal bulk string, not a
 JSON document. Floating values use the same round-trip formatting as a direct `double` argument; `1e-7` stays nonzero
-for `command<double>("INCRBYFLOAT", key, qb::json(1e-7))` (`reply.h:1060-1061`, `reply.h:1087-1098`).
+for `command<double>("INCRBYFLOAT", key, qb::json(1e-7))` (`reply.h:1061-1062`, `reply.h:1088-1099`).
 Numeric `qb::json` integers preserve their signed or unsigned decimal value through the full 64-bit domain.
 A value above `INT64_MAX` remains a positive unsigned decimal argument; it is not cast to a signed value first.
 
@@ -91,28 +91,37 @@ sequenceDiagram
 
 The coroutine form is a thin wrapper over the callback form. It calls `make_coro_command<Ret>(...)`, which returns a
 `redis_awaiter<Ret>` whose `await_suspend` invokes the same `command<Ret>(callback, name, args...)` internally and
-resumes your coroutine when the reply lands (`redis.h:4165-4169`, `redis.h:2743-2750`).
+resumes your coroutine when the reply lands (`redis.h:4169-4173`, `redis.h:2743-2750`).
 
 The callback form writes its arguments inside the call. The awaitable writes them when it is awaited, so it keeps them
 until then, text included: a `std::string_view` or a `const char *`, alone or inside a pair, a tuple, an optional or a
 container, is copied, and what it pointed at may change or go before the `co_await` (`detail::kept_argument()` in
 `reply.h`). `std::ref(x)` keeps the reference, and `x` is read when the command is written.
 
-A callback is kept until it has been called, after the call that was given it has returned: a temporary, or
-`std::move(callback)`, is moved in, and one given by name is copied, so its scope may end before the reply.
-`std::ref(callback)` shares the caller's object, state included. Two kinds of call differ on a callback given by name whose
-type cannot be copied, or whose class is polymorphic and not `final`:
+A callback is kept until it has been called, after the call that was given it has returned, so the call owns it. A
+temporary, or `std::move(callback)`, is moved in, and one given by name is copied: its scope may end before the reply.
+`std::ref(callback)` shares the caller's object, state included, which must then outlive the reply. The rule is qb's
+(`qb/utility/owned_callable.h`). A name whose copy may not be the same callback does not compile, and the message says
+what to write:
 
-- the scanners without a cursor, multi-key `hvals`, `multi`, `exec`, `discard`, `connect(callback)` and a command that
-  `retrying()` may send again copy it like any other, as in 3.3.0: one given by the name of its base is copied as that
-  base, and one that cannot be copied does not compile, there nor in any command of `retrying()`;
-- every other command, of a client, a consumer, a pipeline, a handshake or a `following_redirects()` view, and
-  `send_oneway`, keeps such a name by reference: keep it alive until it has been called, or move it
-  (`detail::kept_callable_t` in `reply.h`).
+| Given by name                                        | Write instead                                 |
+|------------------------------------------------------|-----------------------------------------------|
+| A `mutable` lambda with a capture, a `std::function` | `std::ref(callback)` or `std::move(callback)` |
+| A class with a state and a call operator not `const` | `std::ref(callback)` or `std::move(callback)` |
+| A class that does not copy                           | `std::ref(callback)` or `std::move(callback)` |
+| A polymorphic class that is not `final`              | `std::ref(callback)`                          |
+| A CRTP base, a class that shares itself              | `std::ref(callback)`                          |
+
+`std::ref` keeps the state in your object; `std::move` hands the callback over.
+
+This holds for every command of a client, a consumer, a pipeline and a handshake, for `send_oneway()`, and for every
+command of a `retrying()` or a `following_redirects()` view, sent again or not. Some calls copy a name whatever its class,
+as in 3.3.0: `connect(callback)`, `multi`, `exec`, `discard`, `config_get`, the scanners without a cursor and multi-key
+`hvals`. One given by the name of its base is copied there as that base, and `std::ref(callback)` shares the object.
 
 ### The reply type: `qb::redis::Reply<T>`
 
-Every command resolves to a `qb::redis::Reply<T>` (`reply.h:1344`), where `T` is the **expected successful result type**
+Every command resolves to a `qb::redis::Reply<T>` (`reply.h:1345`), where `T` is the **expected successful result type**
 for that command — fixed per command, never chosen by you for the wrapped methods. Examples:
 
 | Command                 | Result type `T`                           |
@@ -127,7 +136,7 @@ for that command — fixed per command, never chosen by you for the wrapped meth
 | `SCAN`                  | `qb::redis::scan<Out>`                    |
 
 `Reply<T>` carries four things: a success flag, the parsed result, the raw owning `parser::Value`, and an owned error
-string (`reply.h:1344`). Its surface:
+string (`reply.h:1345`). Its surface:
 
 - `reply.ok()` / `if (reply)` — `true` when the command was sent, a reply arrived, and it was **not** a Redis error.
 - `reply.result()` / `reply.value()` — the decoded `T` (aliases; `value()` is preferred in new code).
@@ -159,7 +168,7 @@ if (!r) {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1344-1481 (Reply<T>) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1345-1482 (Reply<T>) -->
 
 #### `qb::redis::status` — the "OK" reply
 
@@ -171,7 +180,7 @@ fail at the protocol level, and `reply.value().ok()` confirms the server replied
 ### How replies are decoded
 
 Decoding lives in `reply.h` and runs inside the reply handler (`TReply<Func, T>`), which takes ownership of the parsed
-RESP node and produces the `Reply<T>` (`reply.h:1681`). The handler distinguishes three cases:
+RESP node and produces the `Reply<T>` (`reply.h:1666`). The handler distinguishes three cases:
 
 1. **Disconnect / failure** — a null reply yields `Reply{ ok = false, error = "disconnected" }` (or the explicit
    `fail()` reason, e.g. `"command timed out"`).
@@ -191,7 +200,7 @@ arrive as a flat `[k, v, k, v]` array (RESP2) or a native map (RESP3), and the m
 See [Error handling](./error_handling.md) for the full error taxonomy and the few command-specific exceptions to the
 no-throw rule.
 
-<!-- src: qbm/redis/src/qbm/redis/reply.h:1696-1721,1724-1729,1733-1766 (the TReply operator, cold dispatch member and decoder template), 374-385 (generic dispatch) -->
+<!-- src: qbm/redis/src/qbm/redis/reply.h:1682-1707,1710-1715,1719-1752 (the TReply operator, cold dispatch member and decoder template), 375-386 (generic dispatch) -->
 
 ### Coroutine vs callback
 

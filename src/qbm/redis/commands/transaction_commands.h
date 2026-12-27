@@ -136,16 +136,18 @@ private:
     enum class boundary : std::uint8_t {
         multi,   ///< opens it
         closing, ///< EXEC, DISCARD
-        reset,   ///< closes it; its callback is kept and called as any command's, where the others' is a copy, called once
+        reset,   ///< closes it; its callback is owned and called as any command's, where the others' is a copy, called once
     };
 
     /**
      * @brief The callback of a boundary: what its answer says of the transaction is known first.
-     * @details A class, not a closure: a capture has no way to keep a callback by reference (`detail::kept_callable_t`).
+     * @details RESET's callback is owned by the rule of `qb/utility/owned_callable.h`, and handed on to the command's
+     *          handler. Those of MULTI, EXEC and DISCARD are copied when they are given by name, whatever their class.
      */
     template <boundary Which, typename Func>
     class boundary_answer {
-        using kept_func = std::conditional_t<Which == boundary::reset, detail::kept_callable_t<Func>, std::decay_t<Func>>;
+        static_assert(std::conditional_t<Which == boundary::reset, qb::detail::owns_callable<Func, Reply<status> &&>, std::true_type>::value);
+        using kept_func = std::conditional_t<Which == boundary::reset, qb::detail::handed_callable_t<Func>, std::decay_t<Func>>;
 
         decltype(std::declval<transaction_commands &>().transaction_()) _state;
         detail::transaction_boundary                                   *_own; ///< there while the call runs
@@ -181,7 +183,7 @@ private:
             , _own(&own)
             , _epoch(own.epoch)
             , _closes(own.before.close_epoch)
-            , _func(std::forward<Func>(func)) {}
+            , _func(qb::detail::to_own<Func>(func)) {}
 
         template <typename Answer>
         void

@@ -184,9 +184,16 @@ qredis_test(system transaction-replies system/connection/transaction-replies.cpp
 # a transaction (Huly QB-1284). A loopback peer, no daemon.
 qredis_test(system view-ends-first system/connection/view-ends-first.cpp EXTRA_LABELS commands coroutine)
 
-# SYSTEM -- who owns a callback: each way to one, with a callback gone before its reply, a temporary, std::ref and a type
-# that cannot be copied (Huly QB-1284). A loopback peer refuses every command, no daemon.
+# SYSTEM -- a call owns its callback (qb/utility/owned_callable.h): each way to one, with a callback gone before its reply, a
+# temporary, std::move, a const name and std::ref (Huly QB-1284, QB-1362). A loopback peer refuses every command, no daemon.
 qredis_test(system named-callbacks system/connection/named-callbacks.cpp EXTRA_LABELS commands)
+
+# UNIT -- a build contract: a callback with a state given by name does not compile, and the message says what to write
+# (Huly QB-1362). At a call of the retrying() view that is not sent again; its control is the call written as it says.
+qb_add_build_contract(MODULE qbm-redis NAME named-callback-with-state
+        SOURCE unit/build-contracts/named-callback-with-state.cpp LINK qbm-redis
+        CONTROL_DEFINITION QB_CONTRACT_CONTROL LABELS commands
+        MESSAGE "a call may change this one, the copy and not your object: give std::ref.name. to keep its state in your object, alive until its last call, or std::move.name. to hand it over")
 
 # SYSTEM -- the client's side of the reconnect contract (Huly QB-126a): the handshake gate, held work,
 # terminal disconnect, refusals, the state machine and its notifications. A loopback peer, no daemon.
@@ -216,8 +223,8 @@ qredis_test(system command-retry system/connection/command-retry.cpp EXTRA_LABEL
 # (Huly QB-129). Loopback peers as the cluster's nodes, no daemon.
 qredis_test(system cluster-redirects system/connection/cluster-redirects.cpp EXTRA_LABELS coroutine)
 
-# SYSTEM -- the calls that copied a callback given by name in 3.3.0, and those new since: a callback of any class, gone
-# before its reply (Huly QB-1284). A loopback peer refuses every command, no daemon.
+# SYSTEM -- the calls that copied a callback given by name in 3.3.0: a callback of any class, gone before its reply
+# (Huly QB-1284). A loopback peer refuses every command, no daemon.
 qredis_test(system copied-callbacks system/connection/copied-callbacks.cpp EXTRA_LABELS commands)
 
 # SYSTEM -- a callback that owns the last reference to its client and ends inside the call it is given to: that call touches

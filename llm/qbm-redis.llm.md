@@ -103,7 +103,7 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   `attributes()` is then a `std::optional<parser::Map>`, no pointer): binding
   `auto const &` to it, or a range-for over it, is safe; a non-const `T &` is not accepted.
   Metadata blocks are not merged; moving or releasing `raw()` transfers their lifetime
-  (`src/qbm/redis/reply.h:1432-1460`).
+  (`src/qbm/redis/reply.h:1433-1461`).
 - **Command groups are CRTP mixins** (`key_commands<Derived>`,
   `string_commands<Derived>`, …) composed into the client. You never
   instantiate them directly. Method names are lowercase Redis verbs, with
@@ -514,7 +514,7 @@ if (!r.ok()) {
   runs after decoding returns, outside its catches, whether invoked
   by the operator or the cold member; a callback exception cannot cause a second completion.
   Attribute traversal is iterative, with no new depth limit beyond the configured wire parser.
-  _(src/qbm/redis/reply.h:1696-1721,1724-1729,1733-1766; src/qbm/redis/reply.cpp:68-77)_
+  _(src/qbm/redis/reply.h:1682-1707,1710-1715,1719-1752; src/qbm/redis/reply.cpp:68-77)_
 
 ---
 
@@ -524,15 +524,17 @@ if (!r.ok()) {
   `redis.get("k", cb)`. Callback overloads are SFINAE-gated on
   `std::is_invocable_v<Func, Reply<T>&&>` — a wrong signature silently fails to
   match the overload rather than erroring at the call site.
-- **A call that takes a callback owns it.** A temporary, or `std::move(cb)`, is moved in (move-only
-  captures are fine). One given by NAME is copied, so its scope may end before the reply; its own
-  state is then the copy's. `std::ref` shares the caller's object. Two kinds of name are kept by
-  reference instead -- a type that cannot be copied, a class that is polymorphic and not `final`:
-  keep it alive until it has been called, or move it. Not so for the calls that always copy, as in
-  3.3.0 (scanners, multi-key `hvals`, `multi` / `exec` / `discard`, `connect(cb)`, a command
-  `retrying()` may send again): there, and in any command of `retrying()`, a type that cannot be
-  copied does not compile. `send_oneway` and a command through `following_redirects()` keep a
-  callback as every plain command does.
+- **A call that takes a callback owns it, or does not compile**, by qb's own rule. A temporary,
+  or `std::move(cb)`, is moved in (move-only captures are fine). One given by NAME is copied, so its
+  scope may end before the reply. `std::ref` shares the caller's object: keep it alive until it has
+  been called. Refused by name, with a message that says what to write: a `mutable` lambda with a
+  capture, a `std::function`, a class with a state and a call operator that is not `const`, a class
+  that does not copy (write `std::ref` or `std::move`); a polymorphic class that is not `final`, a
+  CRTP base, a class that shares itself (write `std::ref`). So for every command of a client, a
+  consumer, a pipeline, a handshake, `send_oneway`, and the `retrying()` and
+  `following_redirects()` views. These calls copy a name whatever its class, as in 3.3.0:
+  `connect(cb)`, `multi` / `exec` / `discard`, `config_get`, scanners without a cursor, multi-key
+  `hvals`.
 - **Auto-iterating scanners and multi-key `hvals` are callback-only.** The
   no-cursor `sscan`/`zscan`/`hscan` and fan-out `hvals` buffer the whole result
   and fire once; **no coroutine form**, and a throwing callback is caught/logged,

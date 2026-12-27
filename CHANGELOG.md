@@ -205,30 +205,31 @@ All notable changes to the qbm-redis module are documented here. The format is b
   the complete replies in the result. Single-value `parse()` consumes no bytes on an incomplete or
   invalid reply.
 
-- **Upgrade note: a call that takes a callback keeps a copy of one given by name (Huly QB-1284).** In 3.3.0
+- **Upgrade note: a call that takes a callback owns it, or does not compile (Huly QB-1284, QB-1362).** In 3.3.0
   `auto callback = [](auto &&) {}; redis.get(callback, "k");` kept a reference to the caller's object, which had to
-  outlive the reply. The function that sends the command has usually returned by then. A callback is now kept until it
-  has been called. One given by name is copied. A temporary, or `std::move(callback)`, is moved in, or copied if its
-  type has no move. The next three entries say what a program may have to change, and which callbacks are still kept
-  by reference. `readme/commands_overview.md` has the rules.
+  outlive the reply. The function that sends the command has usually returned by then. The call now owns the callback
+  until it has been called (`qb/utility/owned_callable.h`). A temporary, or `std::move(callback)`, is moved in, or
+  copied if its type has no move. A name is copied. `std::ref(callback)` shares your object, which must then outlive the
+  reply. The next three entries say which names no longer compile, what changes without a word from the compiler, and
+  which calls have always copied. `readme/commands_overview.md` has the rules.
 
-- **A callback with state of its own no longer shares it with the caller's object (Huly QB-1284).** This change says
-  nothing at compile time. A function object or a `mutable` lambda given by name to two commands counts from the start
-  in each. The caller's object stays as it was, and what is assigned to it after the call is not seen.
+- **A callback given by name whose copy may not be the same callback no longer compiles (Huly QB-1362).** The message
+  says what to write. Write `std::ref(callback)`, which keeps the state in your object, or `std::move(callback)`, which
+  hands it over, for a `mutable` lambda with a capture, a `std::function`, a class that does not copy, or another class
+  with a state and a call operator that is not const. Write `std::ref(callback)` for a polymorphic class that is not
+  `final`, a CRTP base, or a class that shares itself (`std::enable_shared_from_this`). This holds for each command of a
+  client, a consumer, a pipeline, a handshake or a view. A command that `retrying()` may send again copied such a name in
+  3.3.0: it refuses it too. So do `send_oneway()` and `following_redirects()`, new in this version.
+
+- **A callback given by name is the copy made by the call, not your object (Huly QB-1284).** This change says nothing at
+  compile time. What the program changes in its own object after the call is not seen by the reply. A state the compiler
+  cannot see is copied too: a class with a `mutable` member, or an object that holds a `std::function`.
   `std::ref(callback)` shares the object, as 3.3.0 did: it must then outlive the reply.
 
-- **A named callback whose copy does not compile is given by `std::move` or `std::ref` (Huly QB-1284).** This is a
-  callback whose type declares a copy it cannot make, such as a closure that holds a `std::vector<std::unique_ptr<T>>`.
-  `redis.get(callback, "k")` no longer compiles for it. Write `redis.get(std::move(callback), "k")` or
-  `redis.get(std::ref(callback), "k")`.
-
-- **Some callbacks are still kept by reference, and some calls always keep a copy (Huly QB-1284).** Kept by reference,
-  as in 3.3.0, are a callback given by name whose type cannot be copied, and one whose class is polymorphic and not
-  `final`. Keep it alive until it has been called, or move it in as its own type: moved through a reference to its
-  base class, only the base is kept. Some calls copy a callback given by name whatever its class. They are
-  `connect()`, `multi()`, `exec()`, `discard()`, `config_get()`, the scans that ask for every page by themselves,
-  `hvals()` with several keys, and a command that `retrying()` may send again, all as in 3.3.0. To share the object there, give
-  `std::ref(callback)`, and keep the object alive until it has been called.
+- **Some calls copy a callback given by name whatever its class, as in 3.3.0 (Huly QB-1284).** They are `connect()`,
+  `multi()`, `exec()`, `discard()`, `config_get()`, the scans that ask for every page by themselves, and `hvals()` with
+  several keys. A name of a base class is copied as that base. To share the object there, give `std::ref(callback)`, and
+  keep the object alive until it has been called.
 
 - **The connect timeout bounds one attempt whole, from its beginning to ready (Huly QB-1308).**
   `RetryPolicy::connect_timeout`, and the timeout of `connect()`, was given whole to the transport, then whole again
@@ -272,7 +273,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
     command's returns `bool`. Call it with the handle, as `co_await` does;
   - `await_resume()` on a `const` awaitable of `connect()`: it is no longer `const`;
   - a structured binding of `qb::redis::stats` with the ten names of 3.3.0: name `redirects` and `oneway` after them;
-  - a callback given by name whose copy does not compile (an entry above);
+  - a callback given by name whose copy may not be the same callback (an entry above);
   - a non-const reference to what a temporary reply holds, or a pointer to its `attributes()`: name the reply first.
 
 ### Removed

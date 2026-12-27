@@ -623,16 +623,14 @@ TEST(ReplyJsonCommands, RoleNamesThatLookLikeJsonRemainStrings) {
     ASSERT_TRUE(reply.result()[1][1].is_string());
 }
 
-// ROLE and COMMAND STATS transform the reply, so they wrap the callback: the wrapper keeps it as every command does. Given by
-// name it is copied, and the caller's object is left as it was; std::ref() shares the caller's.
+// ROLE and COMMAND STATS transform the reply, so they wrap the callback: the wrapper owns it as every command does. Given by
+// name it is copied; std::ref() shares the caller's.
 TEST(ReplyJsonCommands, ANamedCallbackIsCopiedAndStdRefSharesIt) {
     struct Counter {
-        size_t &all; // of the caller's object and of its copies
-        size_t  calls{0};
+        size_t calls{0};
         void
         operator()(qb::redis::Reply<qb::json> &&reply) {
             EXPECT_TRUE(reply.ok()) << reply.error();
-            ++all;
             ++calls;
         }
     };
@@ -646,28 +644,30 @@ TEST(ReplyJsonCommands, ANamedCallbackIsCopiedAndStdRefSharesIt) {
     const auto stats = [] {
         return Value(BulkString{"# Commandstats\r\n"});
     };
+    const auto token  = std::make_shared<int>(0);
+    size_t     copies = 0;
+    auto       named  = [token, given = &token, &copies](qb::redis::Reply<qb::json> &&reply) {
+        EXPECT_TRUE(reply.ok()) << reply.error();
+        EXPECT_NE(token, nullptr) << "a copy was made, nothing was moved out";
+        copies += given->use_count() > 2; // the token's own share, and that of the caller's object
+    };
     {
-        size_t                 all = 0;
-        Counter                counter{all};
-        ScriptedServerCommands named(role()), shared(role());
-        named.role(counter);
-        EXPECT_EQ(all, 1u);
-        EXPECT_EQ(counter.calls, 0u);
+        Counter                counter;
+        ScriptedServerCommands by_name(role()), shared(role());
+        by_name.role(named);
+        EXPECT_EQ(copies, 1u);
         shared.role(std::ref(counter));
-        EXPECT_EQ(all, 2u);
         EXPECT_EQ(counter.calls, 1u);
     }
     {
-        size_t                 all = 0;
-        Counter                counter{all};
-        ScriptedServerCommands named(stats()), shared(stats());
-        named.command_stats(counter);
-        EXPECT_EQ(all, 1u);
-        EXPECT_EQ(counter.calls, 0u);
+        Counter                counter;
+        ScriptedServerCommands by_name(stats()), shared(stats());
+        by_name.command_stats(named);
+        EXPECT_EQ(copies, 2u);
         shared.command_stats(std::ref(counter));
-        EXPECT_EQ(all, 2u);
         EXPECT_EQ(counter.calls, 1u);
     }
+    EXPECT_EQ(token.use_count(), 2);
 }
 
 TEST(ReplyJsonCommands, MalformedCommandRepliesKeepDecodeFailureAndRawValue) {

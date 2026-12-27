@@ -147,21 +147,21 @@ TEST_F(PipelineCallbackTest, CallbacksRunInSendOrder) {
 }
 
 // A callback given by name is copied by each command it is given to: each reply is answered by the copy its own command
-// kept, whose captures and mutable state start from those of the caller's object, and that object is left as it was.
+// owns, and the caller's object is left as it was.
 TEST_F(PipelineCallbackTest, NamedCallbackIsCopiedByEachQueuedCommand) {
     std::vector<std::string> replies;
     std::vector<std::string> captures;
-    std::vector<unsigned>    invocations;
-    auto                     callback = [token = std::make_shared<std::string>("named-callback-state"), calls = 0u, &replies, &captures,
-                                         &invocations](qb::redis::Reply<std::string> &&reply) mutable {
+    const auto               token    = std::make_shared<std::string>("named-callback-state");
+    auto                     callback = [token, &replies, &captures](qb::redis::Reply<std::string> &&reply) {
         EXPECT_TRUE(reply.ok()) << reply.error();
         replies.push_back(reply.result());
         captures.push_back(token ? *token : "moved-from");
-        invocations.push_back(++calls);
     };
+    ASSERT_EQ(token.use_count(), 2);
 
     redis.ping(callback, "first");
     redis.ping(callback, "second");
+    EXPECT_EQ(token.use_count(), 4) << "each command owns a copy of the callback";
     EXPECT_EQ(redis.pending_reply_count(), 2u);
     EXPECT_TRUE(replies.empty()) << "completion must cross the actual asynchronous reply queue";
 
@@ -169,12 +169,11 @@ TEST_F(PipelineCallbackTest, NamedCallbackIsCopiedByEachQueuedCommand) {
 
     EXPECT_EQ(replies, (std::vector<std::string>{"first", "second"}));
     EXPECT_EQ(captures, (std::vector<std::string>{"named-callback-state", "named-callback-state"}));
-    EXPECT_EQ(invocations, (std::vector<unsigned>{1u, 1u})) << "each command calls the copy it kept";
+    EXPECT_EQ(token.use_count(), 2) << "each copy ends once it has been called";
     EXPECT_EQ(redis.pending_reply_count(), 0u);
 
     callback(qb::redis::Reply<std::string>{true, "third", nullptr, ""});
     EXPECT_EQ(captures.back(), "named-callback-state") << "a copy was made, nothing was moved out";
-    EXPECT_EQ(invocations.back(), 1u) << "the caller's own object was never called by a command";
 }
 
 // std::ref() shares it: one object answers both replies, and it is the caller's, which stays alive until await() has

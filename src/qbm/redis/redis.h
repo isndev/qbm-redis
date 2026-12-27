@@ -3659,15 +3659,16 @@ private:
      *          (`oneway_result::safe_to_send_again`): only one told that it never left (`fail_unsent()`) may.
      */
     template <typename Func>
-    class OnewayReply final : public detail::reply_of_t<detail::kept_callable_t<Func>> {
-        detail::kept_callable_t<Func> _func; ///< kept as a command keeps its callback
-        std::size_t                   _commands;
-        Redis                        *_client;
-        std::shared_ptr<bool>         _alive;
+    class OnewayReply final : public detail::reply_of_t<qb::detail::owned_callable_t<Func>> {
+        static_assert(qb::detail::owns_callable<Func, Reply<oneway_result> &&>::value);
+        qb::detail::owned_callable_t<Func> _func; ///< owned as a command owns its callback
+        std::size_t                        _commands;
+        Redis                             *_client;
+        std::shared_ptr<bool>              _alive;
 
     public:
         OnewayReply(Func &&func, std::size_t const commands, Redis *client, std::shared_ptr<bool> alive)
-            : _func(std::forward<Func>(func))
+            : _func(qb::detail::to_own<Func>(func))
             , _commands(commands)
             , _client(client)
             , _alive(std::move(alive)) {}
@@ -3817,8 +3818,12 @@ public:
      *
      * @tparam Ret  Expected decoded reply type for `Reply<Ret>`.
      * @param func  Callback invoked with `Reply<Ret>&&` on success, Redis error, or
-     *              disconnect. The command owns it (`detail::kept_callable_t`): a temporary is
-     *              moved in, one given by name is copied, and `std::ref` shares the caller's.
+     *              disconnect. The command owns it (`qb/utility/owned_callable.h`): a temporary and a
+     *              `std::move(cb)` are moved in, a name is copied, and `std::ref(cb)` shares the
+     *              caller's own, which must then outlive the reply. A name whose copy may not be the
+     *              same callable does not compile -- a `mutable` lambda with a capture, a
+     *              `std::function`, a class that does not copy, that shares itself, that may be a base
+     *              of the object --, and the message says what to write.
      * @param name  Redis command verb, any letter case: its family and flags are looked up in the command table.
      * @param args  Command arguments, serialized in order.
      * @return *this, for fluent chaining.
@@ -3937,8 +3942,7 @@ public:
      * replies cannot be detected.
      *
      * @param func  Called once with `Reply<oneway_result>&&`: first, as the callback of every command of the client. Kept
-     *              until then as a command keeps its callback (`detail::kept_callable_t`): a temporary is moved in, one
-     *              given by name is copied, and `std::ref` shares the caller's.
+     *              until then as a command keeps its callback (`command()`): owned, or refused at compile time.
      * @param batch The commands (see `oneway_batch` for what it refuses).
      * @return *this, for fluent chaining.
      */
@@ -4500,12 +4504,13 @@ private:
     // Until its reply arrives, later Pub/Sub commands have no reliable count.
     template <typename Func>
     struct ResetCompletion {
-        RedisConsumer        *owner;
-        kept_callable_t<Func> callback;
+        static_assert(qb::detail::owns_callable<Func, Reply<status> &&>::value);
+        RedisConsumer                      *owner;
+        qb::detail::handed_callable_t<Func> callback; ///< handed on with this object to the command's handler
 
         ResetCompletion(RedisConsumer *consumer, Func &&func)
             : owner(consumer)
-            , callback(std::forward<Func>(func)) {}
+            , callback(qb::detail::to_own<Func>(func)) {}
 
         void
         operator()(Reply<status> &&reply) {
@@ -5734,29 +5739,31 @@ class RetryingClient<Redis<QB_IO_>>
             submit(std::forward<Func>(func));
     }
 
-    /// One command being retried: the arguments it was serialized with, the attempts made, its callback.
+    /// One command being retried: the arguments it was serialized with, the attempts made, its callback -- owned as a
+    /// command of the client owns it (`Func` as the call deduced it).
     template <typename Ret, typename Func>
     struct attempt_state final
         : std::enable_shared_from_this<attempt_state<Ret, Func>>
         , shared_callable {
-        Client                   *client;
-        std::shared_ptr<bool>     alive;
-        qb::redis::command_retry  retry;
-        std::string               name;
-        std::vector<std::string>  parts;
-        Func                      callback;
-        std::optional<Reply<Ret>> last; ///< the failure a retry waits behind: the outcome if it is not issued again
-        int                       attempts = 0;
-        bool                      held     = false; ///< counted in the client's view-held commands
-        bool                      told     = false; ///< the callback had its outcome
+        static_assert(qb::detail::owns_callable<Func, Reply<Ret> &&>::value);
+        Client                            *client;
+        std::shared_ptr<bool>              alive;
+        qb::redis::command_retry           retry;
+        std::string                        name;
+        std::vector<std::string>           parts;
+        qb::detail::owned_callable_t<Func> callback;
+        std::optional<Reply<Ret>>          last; ///< the failure a retry waits behind: the outcome if it is not issued again
+        int                                attempts = 0;
+        bool                               held     = false; ///< counted in the client's view-held commands
+        bool                               told     = false; ///< the callback had its outcome
 
-        attempt_state(Client *c, std::shared_ptr<bool> a, qb::redis::command_retry r, std::string n, std::vector<std::string> p, Func f)
+        attempt_state(Client *c, std::shared_ptr<bool> a, qb::redis::command_retry r, std::string n, std::vector<std::string> p, Func &&f)
             : client(c)
             , alive(std::move(a))
             , retry(std::move(r))
             , name(std::move(n))
             , parts(std::move(p))
-            , callback(std::move(f)) {}
+            , callback(qb::detail::to_own<Func>(f)) {}
 
         attempt_state(attempt_state const &)            = delete;
         attempt_state &operator=(attempt_state const &) = delete;
@@ -5806,7 +5813,7 @@ class RetryingClient<Redis<QB_IO_>>
 
         void
         settle(Reply<Ret> &&reply) {
-            if (!ends_quietly_v<Func> || retry.backoff.on_retry)
+            if (!ends_quietly_v<qb::detail::owned_callable_t<Func>> || retry.backoff.on_retry)
                 client->let_go_(this->shared_from_this());
             if (reply.ok() || !retry.backoff.allows_attempt(attempts) || !retryable(reply)) {
                 deliver(std::move(reply));
@@ -5905,9 +5912,8 @@ private:
             _client->template command<Ret>(std::forward<Func>(func), verb, std::forward<Args>(args)...);
             return *this;
         }
-        using State = attempt_state<Ret, std::decay_t<Func>>;
-        const auto attempt =
-            std::make_shared<State>(_client, _alive, _retry, std::string{name}, std::move(parts), std::decay_t<Func>(std::forward<Func>(func)));
+        using State        = attempt_state<Ret, Func>;
+        const auto attempt = std::make_shared<State>(_client, _alive, _retry, std::string{name}, std::move(parts), std::forward<Func>(func));
         if (*_alive) [[likely]] // else the callback's own end destroyed the client
             attempt->issue();
         return *this;
@@ -5922,7 +5928,8 @@ public:
 
     /**
      * @brief Send a raw command through the view (callback API): retried when eligible, else passed through.
-     * @details @p func is called once, with the last outcome.
+     * @details @p func is called once, with the last outcome. Retried or not, the command owns it as the client's own
+     *          `command()` does, or refuses it at compile time.
      */
     template <typename Ret, typename Func, typename... Args>
     requires std::invocable<Func, Reply<Ret> &&>
@@ -6022,25 +6029,26 @@ private:
             submit(std::forward<Func>(func));
     }
 
-    /// One command being followed: the arguments it was serialized with, where it was last sent, its callback -- kept as
-    /// a command of the client keeps it (`detail::kept_callable_t`, `Func` as the call deduced it).
+    /// One command being followed: the arguments it was serialized with, where it was last sent, its callback -- owned as
+    /// a command of the client owns it (`Func` as the call deduced it).
     template <typename Ret, typename Func>
     struct hop_state final
         : std::enable_shared_from_this<hop_state<Ret, Func>>
         , shared_callable {
-        Client                       *origin;
-        std::shared_ptr<bool>         origin_alive;
-        resolver                      resolve;
-        qb::redis::redirect_policy    policy;
-        std::string                   name;
-        std::vector<std::string>      parts;
-        detail::kept_callable_t<Func> callback;
-        Client                       *current;
-        std::shared_ptr<bool>         current_alive;
-        std::optional<Reply<Ret>>     last; ///< the redirection being followed: the outcome if it is not sent on
-        int                           redirects = 0;
-        bool                          held      = false; ///< counted in the origin's view-held commands
-        bool                          told      = false; ///< the callback had its outcome
+        static_assert(qb::detail::owns_callable<Func, Reply<Ret> &&>::value);
+        Client                            *origin;
+        std::shared_ptr<bool>              origin_alive;
+        resolver                           resolve;
+        qb::redis::redirect_policy         policy;
+        std::string                        name;
+        std::vector<std::string>           parts;
+        qb::detail::owned_callable_t<Func> callback;
+        Client                            *current;
+        std::shared_ptr<bool>              current_alive;
+        std::optional<Reply<Ret>>          last; ///< the redirection being followed: the outcome if it is not sent on
+        int                                redirects = 0;
+        bool                               held      = false; ///< counted in the origin's view-held commands
+        bool                               told      = false; ///< the callback had its outcome
 
         hop_state(Client *c, std::shared_ptr<bool> a, resolver r, qb::redis::redirect_policy p, std::string n, std::vector<std::string> args,
                   Func &&f)
@@ -6050,7 +6058,7 @@ private:
             , policy(std::move(p))
             , name(std::move(n))
             , parts(std::move(args))
-            , callback(std::forward<Func>(f))
+            , callback(qb::detail::to_own<Func>(f))
             , current(c)
             , current_alive(std::move(a)) {}
 
@@ -6210,9 +6218,8 @@ public:
 
     /**
      * @brief Send a raw command through the view (callback API), its redirections followed.
-     * @details @p func is called once, with the last outcome. It is kept as the client's own `command()` keeps it
-     *          (`detail::kept_callable_t`): a temporary is moved in, one given by name is copied, and `std::ref` shares
-     *          the caller's.
+     * @details @p func is called once, with the last outcome. Followed or not, the command owns it as the client's own
+     *          `command()` does, or refuses it at compile time.
      */
     template <typename Ret, typename Func, typename... Args>
     requires std::invocable<Func, Reply<Ret> &&>

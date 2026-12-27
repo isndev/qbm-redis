@@ -328,8 +328,10 @@ struct Case {
 
 template <Way...>
 struct Ways {};
-/// A call that takes any callable.
+/// A call that copies any callable given by name.
 using Any = Ways<Way::temporary, Way::named, Way::closure, Way::named_closure>;
+/// A call that owns its callable by qb's rule, which refuses a `std::function` given by name (qb/utility/owned_callable.h).
+using Owned = Ways<Way::temporary, Way::closure, Way::named_closure>;
 /// A setter that takes a `std::function` by value: moved in, it would end in the caller.
 using Setter  = Ways<Way::named, Way::replaced>;
 using ByValue = Ways<Way::named>;
@@ -397,29 +399,29 @@ run_to_its_end(qb::io::async::task<bool> task) {
 [[nodiscard]] std::vector<Case>
 cases() {
     std::vector<Case> all;
-    add(all, "CommandInfo", Any{}, GIVEN(Client, Told<qb::json>, c.command_info(CB, std::vector<std::string>{"get"})));
-    add(all, "CommandStats", Any{}, GIVEN(Client, Told<qb::json>, c.command_stats(CB)));
-    add(all, "Role", Any{}, GIVEN(Client, Told<qb::json>, c.role(CB)));
-    add(all, "ConsumerReset", Any{}, GIVEN(CbConsumer, Told<qb::redis::status>, c.reset(CB)));
+    add(all, "CommandInfo", Owned{}, GIVEN(Client, Told<qb::json>, c.command_info(CB, std::vector<std::string>{"get"})));
+    add(all, "CommandStats", Owned{}, GIVEN(Client, Told<qb::json>, c.command_stats(CB)));
+    add(all, "Role", Owned{}, GIVEN(Client, Told<qb::json>, c.role(CB)));
+    add(all, "ConsumerReset", Owned{}, GIVEN(CbConsumer, Told<qb::redis::status>, c.reset(CB)));
     add(all, "OnConnected", Setter{}, GIVEN(Client, void(), c.on_connected(CB)));
     add(all, "OnDisconnected", Setter{}, GIVEN(Client, void(qb::io::down_reason), c.on_disconnected(CB)));
     add(all, "OnDown", Setter{}, GIVEN(Client, void(qb::io::down_reason), c.on_down(CB)));
 
     // The client's commands.
-    add(all, "Command", Any{}, GIVEN(Client, Told<std::string>, c.template command<std::string>(CB, std::string("PING"))));
-    add(all, "Get", Any{}, GIVEN(Client, Told<std::optional<std::string>>, c.get(CB, "k")));
-    add(all, "Monitor", Any{}, GIVEN(Client, Told<std::string>, c.monitor(CB)));
-    add(all, "SendOneway", Any{}, GIVEN(Client, Told<qb::redis::oneway_result>, c.send_oneway(CB, one_command())));
-    add(all, "Pipeline", Any{},
+    add(all, "Command", Owned{}, GIVEN(Client, Told<std::string>, c.template command<std::string>(CB, std::string("PING"))));
+    add(all, "Get", Owned{}, GIVEN(Client, Told<std::optional<std::string>>, c.get(CB, "k")));
+    add(all, "Monitor", Owned{}, GIVEN(Client, Told<std::string>, c.monitor(CB)));
+    add(all, "SendOneway", Owned{}, GIVEN(Client, Told<qb::redis::oneway_result>, c.send_oneway(CB, one_command())));
+    add(all, "Pipeline", Owned{},
         GIVEN(Client, Told<std::string>, qb::redis::tcp::pipeline{c}.template command<std::string>(CB, std::string("PING"))));
-    add(all, "Reset", Any{}, GIVEN(Client, Told<qb::redis::status>, c.reset(CB)));
+    add(all, "Reset", Owned{}, GIVEN(Client, Told<qb::redis::status>, c.reset(CB)));
     add(all, "Multi", Any{}, GIVEN(Client, Told<qb::redis::status>, c.multi(CB)));
     add(all, "Exec", Any{}, GIVEN(Client, Told<std::vector<std::string>>, c.template exec<std::string>(CB)));
     add(all, "Discard", Any{}, GIVEN(Client, Told<qb::redis::status>, c.discard(CB)));
     add(all, "ConfigGet", Any{}, GIVEN(Client, Told<Pairs>, c.config_get(CB, "maxmemory")));
-    add(all, "MemoryUsage", Any{}, GIVEN(Client, Told<long long>, c.memory_usage(CB, "k")));
-    add(all, "LpopSeveral", Any{}, GIVEN(Client, Told<std::vector<std::string>>, c.lpop(CB, "k", 2)));
-    add(all, "RpopSeveral", Any{}, GIVEN(Client, Told<std::vector<std::string>>, c.rpop(CB, "k", 2)));
+    add(all, "MemoryUsage", Owned{}, GIVEN(Client, Told<long long>, c.memory_usage(CB, "k")));
+    add(all, "LpopSeveral", Owned{}, GIVEN(Client, Told<std::vector<std::string>>, c.lpop(CB, "k", 2)));
+    add(all, "RpopSeveral", Owned{}, GIVEN(Client, Told<std::vector<std::string>>, c.rpop(CB, "k", 2)));
     add(all, "Scan", Any{}, GIVEN(Client, Told<qb::redis::scan<>>, c.scan(CB, "k*")));
     add(all, "Hscan", Any{}, GIVEN(Client, Told<Fields>, c.hscan(CB, "k")));
     add(all, "Sscan", Any{}, GIVEN(Client, Told<qb::redis::scan<>>, c.sscan(CB, "k")));
@@ -443,27 +445,27 @@ cases() {
 
     // Its views, and what they carry.
     add(all, "Retrying", ByValue{}, WITH_POLICY(qb::redis::command_retry, c.retrying(CB)));
-    add(all, "RetryingGet", Any{}, GIVEN(Client, Told<std::optional<std::string>>, c.retrying().get(CB, "k")));
-    add(all, "RetryingAppend", Any{}, GIVEN(Client, Told<long long>, c.retrying().append(CB, "k", "v"))); // not retried: passed on
-    add(all, "RetryingRole", Any{}, GIVEN(Client, Told<qb::json>, c.retrying().role(CB)));
+    add(all, "RetryingGet", Owned{}, GIVEN(Client, Told<std::optional<std::string>>, c.retrying().get(CB, "k")));
+    add(all, "RetryingAppend", Owned{}, GIVEN(Client, Told<long long>, c.retrying().append(CB, "k", "v"))); // not retried: passed on
+    add(all, "RetryingRole", Owned{}, GIVEN(Client, Told<qb::json>, c.retrying().role(CB)));
     add(all, "FollowingRedirects", ByValue{}, GIVEN(Client, Client * (std::string const &, std::uint16_t), c.following_redirects(CB)));
-    add(all, "RedirectedAppend", Any{}, GIVEN(Client, Told<long long>, c.following_redirects(nowhere).append(CB, "k", "v")));
-    add(all, "RedirectedInMulti", Any{}, GIVEN(Client, Told<long long>, in_multi(c).following_redirects(nowhere).append(CB, "k", "v")));
+    add(all, "RedirectedAppend", Owned{}, GIVEN(Client, Told<long long>, c.following_redirects(nowhere).append(CB, "k", "v")));
+    add(all, "RedirectedInMulti", Owned{}, GIVEN(Client, Told<long long>, in_multi(c).following_redirects(nowhere).append(CB, "k", "v")));
     add(all, "RedirectedConfigGet", Any{}, GIVEN(Client, Told<Pairs>, c.following_redirects(nowhere).config_get(CB, "maxmemory")));
 
     // The handle of a handshake.
-    add(all, "InHandshakeCommand", Any{}, IN_HANDSHAKE(Client, Told<std::string>, c.template command<std::string>(CB, std::string("PING"))));
-    add(all, "InHandshakeGet", Any{}, IN_HANDSHAKE(Client, Told<std::optional<std::string>>, c.get(CB, "k")));
-    add(all, "InHandshakeRole", Any{}, IN_HANDSHAKE(Client, Told<qb::json>, c.role(CB)));
-    add(all, "InHandshakeConsumerPing", Any{}, IN_HANDSHAKE(CbConsumer, Told<std::string>, c.ping(CB)));
-    add(all, "InHandshakeSubscribe", Any{}, IN_HANDSHAKE(CbConsumer, Told<qb::redis::subscription>, c.subscribe(CB, "k")));
+    add(all, "InHandshakeCommand", Owned{}, IN_HANDSHAKE(Client, Told<std::string>, c.template command<std::string>(CB, std::string("PING"))));
+    add(all, "InHandshakeGet", Owned{}, IN_HANDSHAKE(Client, Told<std::optional<std::string>>, c.get(CB, "k")));
+    add(all, "InHandshakeRole", Owned{}, IN_HANDSHAKE(Client, Told<qb::json>, c.role(CB)));
+    add(all, "InHandshakeConsumerPing", Owned{}, IN_HANDSHAKE(CbConsumer, Told<std::string>, c.ping(CB)));
+    add(all, "InHandshakeSubscribe", Owned{}, IN_HANDSHAKE(CbConsumer, Told<qb::redis::subscription>, c.subscribe(CB, "k")));
 
     // The consumers.
     add(all, "ConsumerConnect", Any{}, GIVEN(CoConsumer, void(bool), c.connect(CB, there())));
-    add(all, "ConsumerPing", Any{}, GIVEN(CoConsumer, Told<std::string>, c.ping(CB)));
-    add(all, "Subscribe", Any{}, GIVEN(CbConsumer, Told<qb::redis::subscription>, c.subscribe(CB, "k")));
-    add(all, "Psubscribe", Any{}, GIVEN(CoConsumer, Told<qb::redis::subscription>, c.psubscribe(CB, "k*")));
-    add(all, "Unsubscribe", Any{}, GIVEN(CbConsumer, Told<qb::redis::subscription>, c.unsubscribe(CB)));
+    add(all, "ConsumerPing", Owned{}, GIVEN(CoConsumer, Told<std::string>, c.ping(CB)));
+    add(all, "Subscribe", Owned{}, GIVEN(CbConsumer, Told<qb::redis::subscription>, c.subscribe(CB, "k")));
+    add(all, "Psubscribe", Owned{}, GIVEN(CoConsumer, Told<qb::redis::subscription>, c.psubscribe(CB, "k*")));
+    add(all, "Unsubscribe", Owned{}, GIVEN(CbConsumer, Told<qb::redis::subscription>, c.unsubscribe(CB)));
     add(all, "OnMessage", Sink{}, GIVEN(CbConsumer, void(qb::redis::message &&), c.on_message(CB)));
     add(all, "OnError", Sink{}, GIVEN(CbConsumer, void(qb::redis::error &&), c.on_error(CB)));
     add(all, "OnGap", Setter{}, GIVEN(CbConsumer, void(qb::io::gap_info const &), c.on_gap(CB)));

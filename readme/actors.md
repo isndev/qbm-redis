@@ -186,11 +186,11 @@ draining it, precisely so a failing handler that re-issues a command does not ge
 
 The coroutine consumer is the exception worth knowing. `receive()` does **not** return a `redis_awaiter`; it awaits a
 `qb::io::async::channel<message>` that the consumer fills from its RESP push frames.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:5411-5426 (receive() → co_await _msg_channel->recv()) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:5416-5431 (receive() → co_await _msg_channel->recv()) -->
 
 A channel `recv()` is still not cancellation-aware — `cancel()` does nothing to it — but it *is* woken by
 `close()`, and the consumer closes the channel in two places: when the consumer goes down, and in its own destructor.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:5330-5332 (consumer_down_ → _msg_channel->close()), :5407-5409 (destructor closes it) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:5335-5337 (consumer_down_ → _msg_channel->close()), :5412-5414 (destructor closes it) -->
 
 That makes `receive()` yield `std::nullopt` after buffered messages drain. If the actor can be reaped before a
 scheduled receiver resumes, keep the consumer in the coroutine frame and check actor-scope cancellation before
@@ -206,7 +206,7 @@ using actor state or forwarding a message.
 > `std::nullopt`, and `down_reason()` says why. A loss an armed run recovers from leaves the loop parked:
 > the confirmed subscriptions are replayed and one gap marker (`msg->is_gap()`) precedes the new
 > connection's first message.
-> <!-- src: qbm/redis/src/qbm/redis/redis.h:2616-2647 (disconnect()), :4698 (going down ends the stream), :5308-5312 (consumer_down_), :5314-5330 (the next lifecycle's queue) -->
+> <!-- src: qbm/redis/src/qbm/redis/redis.h:2616-2647 (disconnect()), :4703 (going down ends the stream), :5313-5317 (consumer_down_), :5319-5335 (the next lifecycle's queue) -->
 > In the ordinary actor handler below, `disconnect()` closes the channel before it returns.
 > If called from this consumer's own message callback, teardown waits until that callback
 > returns; no nested loop pass runs. The parked loop resumes on a later scheduler pass.
@@ -332,7 +332,7 @@ void on(TouchSession const &ev) {
 a kernel block, but a spin *on the `VirtualCore` thread* that does not return until every pending reply has landed. For the duration this core dispatches no actor events, ticks no `ICallback` and reaps nothing, and there is
 no diagnostic: the guard those calls carry only fires inside the coroutine scheduler's ready-drain, which an actor
 handler is not running under.
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4002-4006 (await: spin the loop until no reply is awaited, sent or held) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4006-4010 (await: spin the loop until no reply is awaited, sent or held) -->
 
 Inside an actor, that call has no job to do anyway — the loop pass already drains the queue.
 See [pipeline_and_await.md](./pipeline_and_await.md) for what `await()` is for, which is a thread you own.

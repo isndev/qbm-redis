@@ -19,10 +19,10 @@
  * @file copied-callbacks.cpp
  * @brief The calls that copied a callback given by name in 3.3.0: they keep a copy, whatever its class.
  *
- * System tier: a loopback socket and NO external redis daemon. The scanners, multi-key `hvals`, `connect()`, a retried
- * command, `multi()`, `exec()` and `discard()` kept a decayed copy in 3.3.0. A callback given by name may be gone before its
- * reply, one of a polymorphic class included, as a program written for 3.3.0 has it. `std::ref(cb)` shares the caller's
- * object. `send_oneway()` and `following_redirects()`, new since, keep a callback as a command does: named-callbacks.cpp.
+ * System tier: a loopback socket and NO external redis daemon. The scanners, multi-key `hvals`, `config_get()`, `connect()`,
+ * `multi()`, `exec()` and `discard()` kept a decayed copy in 3.3.0. A callback given by name may be gone before its reply, one
+ * of a polymorphic class included, as a program written for 3.3.0 has it. `std::ref(cb)` shares the caller's object. Every
+ * other call owns a callback by qb's rule: named-callbacks.cpp.
  */
 
 #include <functional>
@@ -51,7 +51,7 @@ ways() {
         Way{"Hscan", [](Scene &s, auto &&cb) { s.client.hscan(FWD(cb), "k"); }},
         Way{"Zscan", [](Scene &s, auto &&cb) { s.client.zscan(FWD(cb), "k"); }},
         Way{"HvalsOfSeveral", [](Scene &s, auto &&cb) { s.client.hvals(FWD(cb), std::vector<std::string>{"a", "b"}); }},
-        Way{"Retried", [](Scene &s, auto &&cb) { s.client.retrying().get(FWD(cb), "k"); }},
+        Way{"ConfigGet", [](Scene &s, auto &&cb) { s.client.config_get(FWD(cb), "maxmemory"); }},
         Way{"Connect", [](Scene &s, auto &&cb) { s.idle.connect(FWD(cb), s.server.uri()); }},
     };
 #undef FWD
