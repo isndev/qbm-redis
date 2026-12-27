@@ -24,7 +24,7 @@ All notable changes to the qbm-redis module are documented here. The format is b
   whose commands have left still returns there. A release build is unchanged.
 
 - **What a client, a consumer and a `node_pool` kept in static storage do at process exit is documented (Huly
-  QB-1246).** This entry changes no code. `exit()` destroys the main thread's event loop before the objects with static
+  QB-1246).** `exit()` destroys the main thread's event loop before the objects with static
   storage, so a `static` client ends after the loop it ran on. No destructor of the module asks for that loop. A client
   or a consumer destroyed is not disconnected: what was in flight or held is discarded, and none of its callbacks runs.
   If they must run, call `disconnect()`, then `await()`, before the process exits. That also waits for what a view
@@ -128,6 +128,11 @@ All notable changes to the qbm-redis module are documented here. The format is b
   of Changed).
 
 ### Changed
+
+- **Rebuild every file that includes the Redis client (Huly QB-129, QB-902, QB-1284).** An object compiled against the
+  headers of 3.3.0 must not be linked with this library: the classes changed size. Each with the qb of its version,
+  `qb::redis::tcp::client` is 1928 bytes against 1640, `qb::redis::parser::RespParser` 376 against 96 and
+  `qb::redis::stats` 256 against 240 (g++ 14, x86-64).
 
 - **The reply parsers take RESP3 attributes themselves; `reply::parse<T>` is a plain forward for them (Huly
   QB-1086).** A program changes nothing: `reply::parse<T>` still gives the value that the attributes decorate. The
