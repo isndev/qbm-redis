@@ -84,9 +84,9 @@ TEST(PlatformMacros, SetbitIsCalledUnderTheMacroOfItsName) {
     qb::redis::tcp::client client;
     auto                   refused = false;
     (client.setbit)([&refused](qb::redis::Reply<long long> &&reply) { refused = !reply.ok(); }, "key", 7, true);
-    client.disconnect();
     static_assert(requires { (client.setbit)("key", 7, true); });
-    (void) refused;
+    qb::io::async::run(EVRUN_NOWAIT); // a client that never connected refuses its commands on the next pass
+    EXPECT_TRUE(refused);
 }
 
 } // namespace
