@@ -93,17 +93,17 @@ Six rules decide whether generated qbm-redis code is correct; everything else is
   - a **callback** overload whose **first** argument is a `Func` invocable with
     `Reply<T>&&`, returning the client for fluent chaining.
   Pick one style per call stack.
-- **RESP3 is opt-in — you must send `HELLO 3` yourself.** The parser supports
-  RESP3, but `connect()` only switches the protocol object and starts I/O; it
-  never issues HELLO, so the session stays RESP2 until you call
-  `co_await client.hello(3)` (and `consumer.hello(3)`) as the first command
-  after connect. Until then, RESP3 `PUSH` frames (pub/sub, cache invalidation)
-  are inactive. Once enabled, those PUSH frames are out-of-band and never pop a
-  command-reply handler.
+- **RESP3 is opt-in: `client.with_resp3()` (and `consumer.with_resp3()`)
+  before `connect()`.** The client then sends HELLO 3 on every connection,
+  reconnections included; without it the session is RESP2. `hello(3)` sent as a
+  command holds for one connection only. RESP3 `PUSH` frames (pub/sub, cache
+  invalidation) are out-of-band and never pop a command-reply handler.
 - **Redis command errors are not exceptions.** A `WRONGTYPE`/`ERR` reply arrives
-  as a normal `Reply<T>` with `ok() == false` and `error()` set. Exceptions
-  (`qb::redis::*Error`, all `std::exception`-derived) are reserved for the
-  connect/parse layer and the sync entry paths.
+  as a normal `Reply<T>` with `ok() == false` and `error()` set. What throws, at
+  the call or at its `co_await`: `std::invalid_argument` from a multi-stream
+  `xread` / `xreadgroup` whose vectors do not match, `std::bad_alloc` when memory
+  is refused; and `qb::redis::Error` from the constructor of an interval given a
+  bound type it does not take.
 - **`Reply<T>` is the universal result.** `T` is the decoded type:
   `qb::redis::status` (OK strings), `long long`, `double`, `bool`,
   `std::optional<std::string>`, `std::vector<...>`, qb-core containers
@@ -200,8 +200,8 @@ completion with `qb::io::async::run_sync(...)`. Inside a coroutine on the loop,
 ```cpp
 qb::redis::tcp::client redis{qb::io::uri{"tcp://127.0.0.1:6379"}};
 // tcp:// or redis://: plaintext. The client alias fixes the transport type.
-// URI is endpoint-only: credentials and DB are NOT parsed from it;
-// call co_await redis.auth(...) / redis.select(n) after connect.
+// URI is endpoint-only: credentials and DB are NOT parsed from it. Configure the session
+// before connect, every connection runs it: redis.with_auth(user, password).with_select(n);
 
 // coroutine: the connect awaiter yields bool -- true at once on a client that is already ready
 if (!co_await redis.connect())               // or redis.connect(qb::io::uri{...})
@@ -220,8 +220,8 @@ A coroutine parked on a command shows as `"redis"` in qb's
 `CoroutineScheduler::dump()` (on `connect()`, `"redis connect"`) when its thread
 tracks suspensions (3.3).
 
-Enable RESP3 yourself: issue `co_await redis.hello(3)` as the first command
-after connect (the session is RESP2 until you do). TLS requires the separate
+Enable RESP3 with `redis.with_resp3()` before `connect()` (the session is RESP2
+without it). TLS requires the separate
 `qb::redis::tcp::ssl::client` alias, compiled only with `QB_HAS_SSL`; changing
 the URI of `tcp::client` to `rediss://` cannot change its plaintext transport:
 
@@ -288,14 +288,14 @@ qb::redis::tcp::cb_consumer consumer{qb::io::uri{"tcp://127.0.0.1:6379"}};
 consumer.on_message([](qb::redis::message&& m) {
     handle(m.channel, m.payload);
 });
+consumer.with_resp3();                      // RESP3 push frames, on every connection
 co_await consumer.connect();
-co_await consumer.hello(3);                 // RESP3 push frames
 co_await consumer.subscribe("alerts");      // also subscribe(vector), psubscribe(...)
 
 // Coroutine consumer: pull sequentially; receive() yields std::nullopt once the consumer is down.
 qb::redis::tcp::co_consumer rx{qb::io::uri{"tcp://127.0.0.1:6379"}};
+rx.with_resp3();
 co_await rx.connect();
-co_await rx.hello(3);
 co_await rx.subscribe("alerts");
 while (auto msg = co_await rx.receive()) { handle(msg->channel, msg->payload); }
 
@@ -388,11 +388,11 @@ if (!r.ok()) {
     co_return;
 }
 // Connect failure → connect awaiter yields false (no throw).
-// Sync helpers / parse layer may throw qb::redis::ConnectionError, CommandError,
-// TimeoutError, ProtoError, ReplyParseError, AuthError — all derive from
-// qb::redis::Error : std::exception (e.what()). SecurityError (an argument over
-// 512 MiB) never reaches you: the command fails with "String too large", leaving
-// no handler and no partial frame (Huly QB-255).
+// ProtoError, ReplyParseError and CommandError (qb::redis::Error : std::exception) leave
+// qb::redis::reply::parse<T>() called by hand, nothing else; nothing throws ConnectionError,
+// AuthError or TimeoutError. SecurityError (an argument over 512 MiB) never reaches you:
+// the command fails with "String too large", leaving no handler and no partial frame
+// (Huly QB-255).
 ```
 
 ---
@@ -486,7 +486,7 @@ if (!r.ok()) {
   callback. Off, both cost one branch. To feed a metrics actor, push a COPY from the hook:
   its `std::string_view`s die with the call; never drive the client from it.
 - **Snapshot metrics export** (Huly QB-154): explicitly include `<qbm/redis/metrics.h>`;
-  `qb::metrics::describe(snapshot, client.stats(), labels)` emits nine exact integer
+  `qb::metrics::describe(snapshot, client.stats(), labels)` emits eleven exact integer
   totals and separate `qb_redis_commands_by_family_total{family}`. `failed` is contained
   in `errors`, contained in `commands`; do not sum these subsets. A separate overload
   takes `(snapshot, latency_histogram, command_family, labels)`: call it only when
@@ -566,11 +566,12 @@ if (!r.ok()) {
   and preserve both its `error()` and `raw()`.
 - **Empty required args → a failed `Reply`, not a bad frame.** A required-variadic
   or required-collection command with nothing to act on (`del`/`exists`/`touch`/
-  `unlink` with no keys, `lpush`/`rpush`, `sadd`/`srem`, `sdiffstore`/`*store`,
-  `hdel`/`hmget`/`hmset`, `zmpop`/`bzmpop`, `geoadd`, `pfcount`/`pfmerge`,
-  `script exists`, …) sends no frame and resolves the callback/awaiter with
-  `ok()==false` (reason in `error()`) via `fail_client` — uniform, never a silent
-  no-op or a malformed command.
+  `unlink` with no keys, `lpush`/`rpush`, `sadd`/`srem`, `sdiffstore`/`sinterstore`/
+  `sunionstore`, `hdel`/`hmget`/`hmset`, `zmpop`/`bzmpop`, `geoadd`, `pfcount`/`pfmerge`,
+  `script exists`) sends no frame and resolves the callback/awaiter with
+  `ok()==false` (reason in `error()`) via `fail_client`. Any other command (`mget`,
+  `zadd`, `zrem`, `zunionstore`, `xdel`, `blpop`, …) is sent as given: the server answers
+  its own error, and inside MULTI that error aborts the EXEC.
 - **No callback silently no-ops any more.** The callback **cursor** forms
   `hscan`/`zscan` on an empty key, and `lpos` on an empty key/element, used to
   `return` without firing the callback — which parked the coroutine form forever.
@@ -604,8 +605,8 @@ if (!r.ok()) {
   `sortKeyGet`/`sortKeyRoGet` keep it as `std::nullopt`.
 - **Reply containers are qb-core types**, not `std::`: `smembers` →
   `qb::unordered_set<std::string>`; `hgetall`/`zscan` → `qb::unordered_map<...>`.
-- **`reset()` after disconnect** does not re-establish subscriptions; consumers
-  must re-`subscribe`.
+- **A successful `reset()` forgets a consumer's subscriptions**: the next
+  handshake does not replay them; `subscribe` again.
 
 ---
 
@@ -649,7 +650,8 @@ Every signature in this file is confirmed against the headers. For prose/concept
 - **Two API styles per command.** Every command mixin exposes (1) a **coroutine** form `cmd(args...)` returning a `redis_awaiter` you `co_await` to get `Reply<T>`, and (2) a **callback** form `cmd(Func&& func, args...)` (callback first) that invokes `func(Reply<T>&&)` and returns `Derived&` for chaining. Signatures below show the coroutine form; the callback overload is implied unless noted "callback-only" / "coroutine-only". The callback form writes its arguments inside the call; the awaitable keeps them until it is awaited, and copies the text of a literal, a `const char *` or a `std::string_view` (inside a pair, tuple, optional or container too), so the text it was given need not outlive the call. `std::ref` keeps a reference. The callback is owned by the call: a temporary or a `std::move(cb)` is moved in, a name is copied, and `std::ref` shares the caller's object. A name whose copy may not be the same callback -- its call changes it, it does not copy, it may be a base -- does not compile, and the message says what to write: see `llm/qbm-redis.llm.md`.
 - **`Reply<T>`** is the universal result wrapper: `ok()` / `operator bool` = no Redis error; `result()` / `value()` = parsed `T`; `raw()` = owning `parser::Value`; `error()` = owned error string. `result()`, `value()`, `error()`, `raw()` and `attributes()` are ref-qualified (3.4): `T& result() &`, `T const& result() const &`, `T result() &&`, `T result() const &&` (the same for `value()`), `std::string& error() & noexcept`, `std::string const& error() const & noexcept`, `std::string error() && noexcept`, `std::string error() const &&`; so are `raw()` (`reply_ptr& raw() & noexcept`, `reply_ptr const& raw() const & noexcept`, `reply_ptr raw() && noexcept`) and `attributes()` (`parser::Map const* attributes() const & noexcept`, `std::optional<parser::Map> attributes() && noexcept`), both deleted on a const temporary -- a NAMED reply lends references; a TEMPORARY one (`(co_await c.get(k)).result()`) gives the value itself, moved out, so `auto const& v = (co_await ...).result();` and a range-for over it are safe. A non-const reference cannot bind to a temporary's.
 - **`awaiter<Reply<T>>`** below is shorthand for the `redis_awaiter<T, ...>` returned by the coroutine form.
-- **Empty-argument guard.** A required-variadic / required-collection command called with nothing to act on (`del`/`exists`/`touch`/`unlink` with no keys, `lpush`/`rpush(x)`, `sadd`/`srem`/`smismember`, `sdiff(store)`/`sinter(card/store)`/`sunion(store)`, `hdel`/`hmget`/`hmset`, `zmpop`/`bzmpop`, `lmpop`/`blmpop`, `geoadd`/`geohash`/`geopos`, `pfcount`/`pfmerge`, `cluster addslots`/`delslots`, `script exists`, …) does **not** send a frame: it resolves the callback / awaiter with a **failed `Reply`** (`ok()==false`, reason in `error()`) via `fail_client` (`reply.h:1770-1774`). **No exceptions**: the callback cursor forms `hscan`/`zscan` on an empty key and `lpos` on an empty key/element used to return unfired — parking the coroutine form forever — and now resolve the same way.
+- **`qb::json` replies** keep the shape of the RESP reply with two exceptions: an even-sized array whose keys are all strings, with at least one non-string value, becomes an object, and a bulk string that is itself a JSON object or array is parsed. `XREAD` is `[{"stream": [{"id": ["f", "v"]}]}]` under RESP2, `{"stream": [{"id": ["f", "v"]}]}` under RESP3, `null` when there is nothing to read.
+- **Empty-argument guard.** A required-variadic / required-collection command called with nothing to act on (`del`/`exists`/`touch`/`unlink` with no keys, `lpush`/`rpush(x)`, `sadd`/`srem`/`smismember`, `sdiff(store)`/`sinter(card/store)`/`sunion(store)`, `hdel`/`hmget`/`hmset`, `zmpop`/`bzmpop`, `lmpop`/`blmpop`, `geoadd`/`geohash`/`geopos`, `pfcount`/`pfmerge`, `cluster addslots`/`delslots`, `script exists`) does **not** send a frame: it resolves the callback / awaiter with a **failed `Reply`** (`ok()==false`, reason in `error()`) via `fail_client` (`reply.h:1770-1774`). So do `hscan`/`zscan` on an empty key, `lpos` on an empty key or element, and the single-key set commands on an empty key or member. Any other command -- `mget`, `mset`, `zadd`, `zrem`, `zunionstore`, `xdel`, `xack`, `blpop`, ... -- sends what it was given: the server answers its own error, and inside MULTI that error aborts the EXEC.
 
 ### TIME / UNITS — the boundary you must get right
 
@@ -813,10 +815,10 @@ Use stable connection/core labels; canonicalize sums sources with equal label se
 
 | Command | Signature (coro) | Purpose / reply | Usage |
 |---|---|---|---|
-| `hello` | `auto hello(int version=3)` | Switch RESP2/RESP3. Reply `qb::json` (server info map in RESP3). First command after connect to enable RESP3. | `co_await c.hello(3);` |
+| `hello` | `auto hello(int version=3)` | Switch RESP2/RESP3. Reply `qb::json` (server info map in RESP3). Holds for one connection: `with_resp3()` before `connect()` enables RESP3 on every one. | `co_await c.hello(3);` |
 | `auth` | `auto auth(const std::string& password); auto auth(const std::string& user, const std::string& password)` | AUTH password or user+password. Reply `status`. | `co_await c.auth("pass");` |
 | `echo` | `auto echo(const std::string& message)` | ECHO. Reply `std::string`. | `co_await c.echo("hi");` |
-| `ping` | `auto ping(); auto ping(const std::string& message)` | PING (optional message). Reply `std::string`. | `co_await c.ping();` |
+| `ping` | `auto ping(); auto ping(const std::string& message)` | PING (optional message). Reply `std::string` (`pong`, the message dropped, on a RESP2 consumer with a subscription). | `co_await c.ping();` |
 | `quit` | `auto quit()` | QUIT. Reply `status`. | `co_await c.quit();` |
 | `select` | `auto select(long long index)` | SELECT logical DB index. Reply `status`. | `co_await c.select(1);` |
 | `swapdb` | `auto swapdb(long long index1, long long index2)` | SWAPDB two databases. Reply `status`. | `co_await c.swapdb(0,1);` |
@@ -923,7 +925,7 @@ Use stable connection/core labels; canonicalize sums sources with equal label se
 | `hset` | `auto hset(key, field, val); auto hset(key, const std::pair<std::string,std::string>& item)` | Set one field; number of NEW fields. `Reply<long long>` | `co_await c.hset("h","f","v");` |
 | `hsetnx` | `auto hsetnx(key, field, val); auto hsetnx(key, const std::pair<...>& item)` | Set field if absent. `Reply<bool>` | `co_await c.hsetnx("h","f","v");` |
 | `hscan` | `template<class Out=qb::unordered_map<std::string,std::string>> auto hscan(key, long long cursor, pattern="*", long long count=10)` | Cursor scan, output container `Out` propagated into the page. Callback-only no-cursor overload auto-iterates into the same `Out` and requires owning elements; nested standard wrappers of `std::string_view` are rejected. `Reply<qb::redis::scan<Out>>` | `co_await c.hscan("h",0);` |
-| `hvals` (fan-out) | `template<class Func> Derived& hvals(Func&&, std::vector<std::string> keys)` | **Callback-only**: HVALS across many hashes (concatenated); `ok()` AND-folded. No coroutine form. | `c.hvals(cb,{"h1","h2"});` |
+| `hvals` (fan-out) | `template<class Func> Derived& hvals(Func&&, std::vector<std::string> keys)` | **Callback-only**: HVALS across many hashes (concatenated); `ok()` AND-folded. No coroutine form. | `c.hvals(cb,std::vector<std::string>{"h1","h2"});` |
 
 ---
 
@@ -935,7 +937,7 @@ Use stable connection/core labels; canonicalize sums sources with equal label se
 | `llen` | `auto llen(const std::string& key)` | Length. `Reply<long long>` | `co_await c.llen("l");` |
 | `lpush` / `lpushx` / `rpush` / `rpushx` | `template<class...Args> auto lpush(const std::string& key, Args&&...args)` | Variadic push head/tail (`x`=only if exists). `Reply<long long>` (new length) | `co_await c.lpush("l","a","b");` |
 | `lpop` / `rpop` | `auto lpop(key, long long count); auto lpop(key)` | Count form → `vector<string>`, empty for a missing key (Redis nil, kept in `raw()`); one-arg → `optional<string>`. | `co_await c.lpop("l");` |
-| `blpop` / `brpop` | `auto blpop(const std::vector<std::string>& keys, long long timeout=0); auto blpop(keys, const std::chrono::seconds& timeout)` | Blocking pop; **timeout SECONDS** (0=forever). `Reply<std::optional<std::pair<std::string,std::string>>>` | `co_await c.blpop({"l"},5);` |
+| `blpop` / `brpop` | `auto blpop(const std::vector<std::string>& keys, long long timeout=0); auto blpop(keys, const std::chrono::seconds& timeout)` | Blocking pop; **timeout SECONDS** (0=forever; the callback form has no default). `Reply<std::optional<std::pair<std::string,std::string>>>` | `co_await c.blpop({"l"},5);` |
 | `lindex` | `auto lindex(const std::string& key, long long index)` | Element at index (-1=last). `Reply<std::optional<std::string>>` | `co_await c.lindex("l",0);` |
 | `linsert` | `auto linsert(key, InsertPosition position, const std::string& pivot, const std::string& val)` | Insert before/after pivot (`InsertPosition` BEFORE/AFTER). `Reply<long long>` | `co_await c.linsert("l",InsertPosition::BEFORE,"p","v");` |
 | `lrange` | `auto lrange(const std::string& key, long long start, long long stop)` | Range by index (inclusive, neg-from-end). `Reply<std::vector<std::string>>` | `co_await c.lrange("l",0,-1);` |
@@ -1240,6 +1242,7 @@ value and error.
 
 | Symbol | Header / kind | Purpose |
 |---|---|---|
+| namespaces | | `parse`, `ParseTag`, `attribute_aware_v`, `unwrap_attributes`, `to_status`, `parse_set_reply`, `parse_scan_reply`, the type predicates, `is_array_or_push`, `get_pubsub_*`, `type_to_string`: `qb::redis::reply`. The rest: `qb::redis`. |
 | `ReplyValue` | `reply.h:53` · type alias | `= parser::Value`; the native RESP reply value (variant over RESP2/RESP3 nodes). |
 | `ReplyErrorType` | `reply.h:63` · enum class | `{ ERR, MOVED, ASK }` — what `error_type(reply.error())` returns: a `Reply` carries the error text only. |
 | `redirection` | `reply.h:73-78` · struct | `{ ReplyErrorType kind; std::uint16_t slot; std::string host; std::uint16_t port; }` — a cluster redirection; `host` as sent: empty = the answering node's, `?` = unknown, IPv6 unbracketed (Huly QB-129). |
@@ -1259,6 +1262,7 @@ value and error.
 
 ### Error hierarchy (`reply.h`)
 All derive from `qb::redis::Error : std::exception` (`reply.h:99`; `what()` valid for the exception's lifetime).
+Nothing throws `ConnectionError`, `AuthError` or `TimeoutError`: those failures are a connect's `false` or a failed `Reply`.
 
 | Class | Header | Meaning |
 |---|---|---|
@@ -1270,7 +1274,7 @@ All derive from `qb::redis::Error : std::exception` (`reply.h:99`; `what()` vali
 | `ReplyParseError` | `reply.h:203` (: `ProtoError`) | Wrong RESP type for the requested C++ type. |
 | `SecurityError` | `reply.h:852` | Serialized argument exceeds `REDIS_MAX_STRING_SIZE`. |
 
-### Server-side reply helpers (`server_reply.h`)
+### Server-side reply helpers (`<qbm/redis/server_reply.h>`, which `<qbm/redis/redis.h>` does not include)
 - `ServerReply<T>` (`server_reply.h:52`, +`void` specialization) — `{bool ok; T value; std::string error;}` with ref-qualified `result()`.
 - `ValueExtractor` (`server_reply.h:106`) — non-throwing `std::optional`-based accessors over a **borrowed** `parser::Value` (must outlive the extractor): `as_string/as_string_view/as_integer/as_double/as_bool/as_array/as_map/as_set/is_null/is_error/raw`.
 - `AsyncResult<T>` (`server_reply.h:362`, +`void` at `server_reply.h:443`) — coroutine-friendly result wrapper, one type in C++20 and in C++23 (two files of one program may hand one over, each in its mode); `is_ok()`, `has_error()`, `operator bool`, and for non-void `T`, ref-qualified `value()` and `operator->`, which throw `std::logic_error` on a failure.
@@ -1318,7 +1322,7 @@ All derive from `qb::redis::Error : std::exception` (`reply.h:99`; `what()` vali
 ## Protocol & parser (advanced)
 
 - `qb::protocol::redis<IO_>` (`redis.h:96-97`) · `class template : qb::io::async::AProtocol<IO_>` — native RESP2/RESP3 protocol attached to a qb-io session (CRTP). RESP3, `max_nesting_depth=64`, `max_bulk_size=512MiB`, `max_array_size=1,000,000`. `message{std::unique_ptr<parser::Value> reply}` (`redis.h:111-113`) — one parsed reply (ownership moved into `on(message)`).
-- `qb::redis::redis_awaiter<T,Operation>` (`redis.h:2743`) — coroutine awaiter yielding `Reply<T>`; guards resume with a `shared_ptr<bool>` so a reply arriving after the awaiter is destroyed no-ops. Its `await_suspend` records `"redis"` in the coroutine scheduler's suspension dump (`redis.h:2770-2771`). `make_redis_awaiter<T>(Func&&)` (`redis.h:2788`) builds one from a callback op.
+- `qb::redis::detail::redis_awaiter<T,Operation>` (`redis.h:2743`) — coroutine awaiter yielding `Reply<T>`; guards resume with a `shared_ptr<bool>` so a reply arriving after the awaiter is destroyed no-ops. Its `await_suspend` records `"redis"` in the coroutine scheduler's suspension dump (`redis.h:2770-2771`). `qb::redis::detail::make_redis_awaiter<T>(Func&&)` (`redis.h:2788`) builds one from a callback op.
 - `qb::redis::parser` namespace (`src/qbm/redis/parser/types.h`): `Value : ValueBase` (`src/qbm/redis/parser/types.h:455`) — variant of all 15 RESP node types (`Null/SimpleString/SimpleError/Integer/BulkString/Array/Boolean/Double/BigNumber/BulkError/VerbatimString/Map/Attribute/Set/Push`) with `is_*`/`as_*`/`to_*` helpers; `ProtocolVersion{RESP2=2,RESP3=3}` (`parser/types.h:43`); `ParseErrorCode` (`parser/types.h:50`) / `ParseError` (`parser/types.h:66`) / `ParseResult<T> = expected<T,ParseError>` (`parser/types.h:122`); `type_id::*` first-byte prefix constants (`parser/types.h:138`); `is_valid_type_prefix` / `is_resp3_type` / `is_aggregate_type`.
 - `ParserConfig::strict_mode` (default `false`) applies to the one-shot `parser::parse()` only, whose input is complete: a byte left after the first value is a `PROTOCOL_ERROR`. The streaming `RespParser` never applies it — there the next bytes are the next pipelined reply.
 - `RespParser::parse()` (`parser/parser.h:251`), `parse_all()` (`parser/parser.h:276`), `has_complete_value()` (`parser/parser.h:328`) and one-shot `parser::parse()` (`parser/parser.h:1526`) are templates with a default ABI discriminator for C++20 and C++23 callers. Without a deducing target type, use `auto p = &RespParser::parse<>`. A typed pointer can use `ParseResult<Value> (RespParser::*p)() = &RespParser::parse`. As in 3.3.0, `&make_parse_error<>` selects the error-code and message signature. A direct call can omit the message.
