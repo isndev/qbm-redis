@@ -260,9 +260,12 @@ private:
     template <typename Visit>
     static void
     at(std::size_t which, Visit &&visit) {
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            ((I == which ? (void) visit(std::get<I>(Ways())) : void()), ...);
-        }(std::make_index_sequence<count>{});
+        std::apply(
+            [&](auto const &...way) {
+                std::size_t place = 0;
+                ((place++ == which ? (void) visit(way) : void()), ...);
+            },
+            Ways());
     }
 };
 

@@ -288,7 +288,7 @@ ends_inside(Call const &call, int const nth) {
         for (int pass = 0; ends.gone && pass < 3; ++pass)
             qb::io::async::run(EVRUN_NOWAIT); // what the connection still had to run finds no client
     } else {
-        if (where == Where::ready) {
+        if constexpr (where == Where::ready) {
             bool up = false;
             client.connect([&up](bool ok) { up = ok; }, there());
             EXPECT_TRUE(run_until([&] { return up; }));

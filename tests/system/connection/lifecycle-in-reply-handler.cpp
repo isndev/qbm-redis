@@ -1199,9 +1199,12 @@ TYPED_TEST(DestroyedByWhatItTells, NothingReadsTheClientAfterwards) {
              Row{End::handshake_refused, {in_flight, held, on_down, verdict}},
              Row{End::comes_up, {on_connected, verdict}},
          })
-        for (const Told_by by : row.tellers)
-            if (this->has_command_timeout || (row.end != End::times_out && row.end != End::held_too_long))
-                this->run(row.end, by);
+        for (const Told_by by : row.tellers) {
+            if constexpr (!TestFixture::has_command_timeout)
+                if (row.end == End::times_out || row.end == End::held_too_long)
+                    continue;
+            this->run(row.end, by);
+        }
 }
 
 // ---------------------------------------------------------------------------------------- QB-1284
