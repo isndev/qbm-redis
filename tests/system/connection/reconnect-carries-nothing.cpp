@@ -188,9 +188,11 @@ TEST(RedisReconnectCarriesNothing, AfterAnExplicitDisconnectTheNextConnectionCar
     EXPECT_EQ(client.pending_reply_count(), 0u);
 
     ASSERT_TRUE(qb::io::async::run_sync(client.connect())) << "the same client reconnects";
-    auto              second = server.accept_one();
-    const std::string got    = read_while_pumping(second, 1);
-    EXPECT_TRUE(got.empty()) << "the next connection must carry nothing of the one that dropped, got: " << got;
+    auto second = server.accept_one();
+    // The bytes of a link are ordered: whatever the connection that dropped had left would come before this command.
+    client.command<std::string>([](qb::redis::Reply<std::string> &&) {}, "ECHO", "third");
+    const std::string kEchoThird = "*2\r\n$4\r\nECHO\r\n$5\r\nthird\r\n";
+    EXPECT_EQ(read_while_pumping(second, kEchoThird.size()), kEchoThird) << "the next connection must carry nothing of the one that dropped";
 }
 
 TEST(RedisReconnectCarriesNothing, ACommandAFailingCallbackReissuesLeavesWithTheRecoveredConnection) {
