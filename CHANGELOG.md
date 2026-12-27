@@ -9,6 +9,20 @@ All notable changes to the qbm-redis module are documented here. The format is b
 
 ### Added
 
+- **A client destroyed by its own callback stops a Debug build (Huly QB-1363).** A client destroyed directly from its
+  own callback is undefined behaviour, as in 3.3.0: let the callback own the last reference, or call `disconnect()` and
+  destroy the client once the callback has returned. A Debug build of the module stops there and says so (Huly QB-1363).
+  That callback is one that a read of the client runs: the callback of a reply, a consumer's `on_message`, `on_error` or
+  `on_gap`. Outside that read, the callback of a command that ends without a reply, `on_disconnected`, `on_down`,
+  `on_connected`, `on_retry` and the callback of a `connect(callback)` may still destroy it (an entry below, QB-1284).
+  Any callback may still call `exit()` when the client is `static`. When it is `thread_local`, an `exit()` called by
+  one of those callbacks can stop there too. A release build is unchanged.
+
+- **An `await()` that cannot end stops a Debug build (Huly QB-1363).** It is one made from a coroutine while a command
+  is held until the client is ready. The connection is a coroutine too, and waits for the one that runs: the command
+  never leaves, and the program hangs, as in 3.3.0. `co_await` the command instead: the message says so. An `await()`
+  whose commands have left still returns there. A release build is unchanged.
+
 - **A client, a consumer and a node pool kept in static storage are witnessed through process exit, and what they do
   there is written down (Huly QB-1246).** This entry changes no code. `exit()` destroys the main thread's event loop
   before the objects with static storage, so a `static` client ends after the loop it ran on. No destructor of the

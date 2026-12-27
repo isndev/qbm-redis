@@ -354,7 +354,8 @@ them (since 3.3, Huly QB-253), but no coroutine resumes until it yields — the
 `set_command_timeout()` watcher included, so there they return on the replies or a
 disconnect only -- and never on a command HELD while the client is not ready: the
 connection, its handshake and the reconnection run are coroutines too. In a coroutine,
-`co_await` the command. (`RedisPipeline::flush()` is unrelated to Redis `FLUSHDB`/`FLUSHALL`.)
+`co_await` the command; a Debug build stops on that `await()` (3.4).
+(`RedisPipeline::flush()` is unrelated to Redis `FLUSHDB`/`FLUSHALL`.)
 
 ### Generic escape hatch
 
@@ -481,15 +482,19 @@ if (!r.ok()) {
   Keep registry handles after their client members, destroyed first on the owner core.
   _(metrics.h:21,31)_
 - A client or a consumer destroyed is NOT disconnected: what was in flight or held is
-  discarded with it, no callback runs, and the transport closes with the object. A
-  callback told no reply came, `on_disconnected`, `on_down`, `on_connected`, `on_retry` or a
-  `connect(cb)` verdict may destroy it; NEVER destroy it in the callback of a reply or in
-  `on_message` (the read below is its own): `defer([last = std::move(shared)] {})`. A
-  callback may own the last reference (`c->get([keep = c](auto &&) {}, key)`): told a reply,
-  it ends in the same loop pass, after the pass's other handlers, before what `defer()` queued
-  and before `await()` returns (at once when trivially destructible), as does a hook, a sink or
-  a policy a handler replaces; ended inside the call it is given to (moved from, or replaced by
-  a setter), that call touches nothing of the client after. A
+  discarded with it, no callback runs, and the transport closes with the object. Outside
+  its own read, the callback of a command that ends without a reply, `on_disconnected`,
+  `on_down`, `on_connected`, `on_retry` and the callback of a `connect(callback)` may
+  destroy it; a callback run by that read may NOT: the callback of a reply, `on_message`,
+  `on_error`, `on_gap`. A client destroyed directly from its own callback is undefined
+  behaviour, as in 3.3.0: let the callback own the last reference, or call `disconnect()`
+  and destroy the client once the callback has returned. A Debug build of the module stops
+  there and says so (Huly QB-1363). Owning it: `c->get([keep = c](auto &&) {}, key)`, or
+  `defer([last = std::move(shared)] {})`. Told a reply, that one ends in the same loop
+  pass, after the pass's other handlers, before what `defer()` queued and before `await()`
+  returns (at once when trivially destructible), as does a hook, a sink or a policy a
+  handler replaces; ended inside the call it is given to (moved from, or replaced by a
+  setter), that call touches nothing of the client after. A
   `node_pool` destroyed disconnects its node clients first: what was in flight on one
   fails once with "disconnected", inside the pool's destructor, and `node_pool::get()`
   returns nullptr from then on -- a callback or a hook that runs there is refused a node:

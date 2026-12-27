@@ -267,10 +267,10 @@ jobs:
 
           check "qbm-redis (integration tier)" "$(count -L 'module:qbm-redis' -L 'tier:integration')" 30
           total="$(count -L 'module:qbm-redis')"
-          check "qbm-redis (total)" "${total}" 80
+          check "qbm-redis (total)" "${total}" 81
 
           # Every later step gates on the same number; computing it twice is how the two drift.
-          echo "QBM_TEST_FLOOR=80" >> "${GITHUB_ENV}"
+          echo "QBM_TEST_FLOOR=81" >> "${GITHUB_ENV}"
           exit "${fail}"
 
       # Build this module's test binaries only -- not qb's own ~174, which this lane does not
@@ -395,7 +395,7 @@ jobs:
           # The floor is computed once, in the registration step, and carried here through
           # GITHUB_ENV. A 0 means that step never ran, which is itself a failure: it would let
           # an empty report satisfy `total >= floor`.
-          if floor < 80:
+          if floor < 81:
               print(f"::error::floor is {floor}; the registration step did not run or did not export one"); bad = True
           if total < floor:
               print(f"::error::only {total} qbm-redis tests in the report, floor is {floor}"); bad = True

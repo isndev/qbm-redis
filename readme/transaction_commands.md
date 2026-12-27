@@ -341,10 +341,10 @@ not, and `is_in_multi()` says so, in that callback already (3.4, Huly QB-1284). 
 `discard()`.
 
 > `reset_transaction_state()` is one of three same-named `reset` surfaces in the client; do not confuse it with the
-> others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:226-229`) and the server-facing `RESET` command
+> others: the protocol-level `redis<IO_>::reset()` (parser reset, `redis.h:227-230`) and the server-facing `RESET` command
 > in [connection.md](./connection.md) (`connection_commands.h:308-333`). This one only clears the client-side MULTI flag.
 
-<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:250-260,474-486, qbm/redis/src/qbm/redis/redis.h:3368-3369 -->
+<!-- src: qbm/redis/src/qbm/redis/commands/transaction_commands.h:250-260,474-486, qbm/redis/src/qbm/redis/redis.h:3398-3399 -->
 
 ---
 

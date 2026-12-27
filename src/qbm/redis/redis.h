@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -508,6 +509,13 @@ class handshake_writer;
  *   transient server error (LOADING, BUSY, TRYAGAIN, MASTERDOWN) or an attempt past its deadline is only
  *   one more attempt;
  * - `down` fails held work once, with the reason; only an explicit `connect()` leaves it.
+ *
+ * @par Destruction
+ * A client destroyed directly from its own callback is undefined behaviour, as in 3.3.0: let the callback own the last
+ * reference, or call `disconnect()` and destroy the client once the callback has returned. A Debug build of the module stops
+ * there and says so (Huly QB-1363). That callback is one that a read of the client runs. Outside that read, the callback of
+ * a command that ends without a reply, `on_disconnected`, `on_down`, `on_connected`, `on_retry` and the callback of a
+ * `connect(callback)` may destroy it.
  *
  * @tparam QB_IO_ I/O transport type (e.g. qb::io::transport::tcp)
  * @tparam Derived CRTP derived class (Redis or RedisConsumer)
@@ -1761,7 +1769,12 @@ private:
 
 protected:
     connector() = default;
+    /// Not from a callback that a read of the client runs: that read goes on with it. A callback that calls `exit()` never
+    /// returns to its read, and a client with static storage ends after the thread's loop: that is allowed.
     ~connector() {
+        assert(!(_ended.in_read() && qb::io::async::detail::thread_loop().phase == qb::io::async::detail::thread_loop_phase::alive)
+               && "a client destroyed directly from its own callback, and the read that runs it goes on with it: "
+                  "let the callback own the last reference, or call disconnect() and destroy the client once the callback has returned");
         *_alive = false;
     }
 
@@ -1983,12 +1996,18 @@ protected:
      *          ends by saying it again, as qb-io's own pumps do (`listener::relay_break()`, qb, Huly QB-1246): called from a
      *          watcher's handler of a main loop (`async::run()`), a `break_parent()` another handler asked meanwhile still
      *          ends that loop when the handler returns.
+     *
+     *          Under a coroutine these passes resume no other. A connection, its handshake and a reconnection run are
+     *          coroutines: what the client holds until it is ready would never leave, and a Debug build says so.
      */
     template <typename Waiting>
     void
     pump_while_(Waiting &&waiting) {
         const auto alive = _alive;
         while (*alive && waiting()) {
+            assert(!(derived().holds_commands_() && under_a_coroutine_())
+                   && "await() from a coroutine, with a command held until the client is ready: the connection is a coroutine too, "
+                      "and waits for this one, so the command never leaves. co_await the command instead");
             if (_link_ending && (holding_() || derived().has_in_flight_())) [[unlikely]] {
                 end_old_link_();
                 continue;
@@ -2001,6 +2020,13 @@ protected:
             qb::io::async::listener::current.run(EVRUN_NOWAIT);
         }
         qb::io::async::listener::current.relay_break();
+    }
+
+    /// Whether the thread's scheduler is resuming a coroutine, or a callback one of them runs.
+    [[nodiscard]] static bool
+    under_a_coroutine_() noexcept {
+        auto const *const scheduler = qb::io::async::detail::thread_loop().scheduler;
+        return scheduler != nullptr && scheduler->is_draining_ready();
     }
 
     /// The counts, for the derived class's paths (Huly QB-134).
@@ -2783,9 +2809,13 @@ make_redis_awaiter(Func &&operation) {
  * loop. See also RedisPipeline for a named wrapper.
  *
  * @par Destruction
- * Never from the callback of a reply, nor from a consumer's `on_message` or `on_gap`: the read below them is the client's
- * own. Hand the client, a `std::shared_ptr`, to the loop there: `qb::io::async::defer([last = std::move(client)] {})`.
- * A callback may own the client and destroy it by its end: what ends under that read is ended by the loop, once it is over.
+ * A client destroyed directly from its own callback is undefined behaviour, as in 3.3.0: let the callback own the last
+ * reference, or call `disconnect()` and destroy the client once the callback has returned. A Debug build of the module stops
+ * there and says so (Huly QB-1363). That callback is one that a read of the client runs, the callback of a reply. Outside
+ * that read, the callback of a command that ends without a reply, `on_disconnected`, `on_down`, `on_connected`, `on_retry`
+ * and the callback of a `connect(callback)` may destroy it. The last reference is kept by the callback itself,
+ * `client->get([keep = client](auto &&) {}, key)`, or given to the loop,
+ * `qb::io::async::defer([last = std::move(client)] {})`, `client` a `std::shared_ptr`.
  *
  * @tparam QB_IO_ I/O transport type (e.g. qb::io::transport::tcp)
  */
@@ -3384,6 +3414,12 @@ private:
     [[nodiscard]] bool
     has_in_flight_() const noexcept {
         return !_replies.empty();
+    }
+
+    /// Whether a command waits for the client to be ready.
+    [[nodiscard]] bool
+    holds_commands_() const noexcept {
+        return !_held.empty();
     }
 
     /// Fail the next thing the lost link had in flight -- its MONITOR session first --, once each; false when nothing is
@@ -3992,7 +4028,8 @@ public:
      *          watcher among them: from a coroutine, @c await() returns on the replies
      *          or a disconnect, never on @c set_command_timeout(). Nor does a command
      *          held there ever leave: the connection, its handshake and the reconnection
-     *          run are coroutines too -- from a coroutine, @c co_await the command.
+     *          run are coroutines too -- from a coroutine, or from a callback that one of
+     *          these runs, @c co_await the command. A Debug build stops there.
      *
      * @note A @c break_parent() asked while it spins is not lost to it (3.4): it relays the
      *       break when it returns, as qb-io's own pumps do.
@@ -4266,6 +4303,13 @@ public:
  * PMESSAGE frames to the derived consumer. Concrete consumers
  * (`RedisCallbackConsumer`, `RedisCoroConsumer`) derive from this via CRTP and
  * implement the `on(message&&)` / `on(error&&)` / `on(disconnected&&)` sinks.
+ *
+ * @par Destruction
+ * A client destroyed directly from its own callback is undefined behaviour, as in 3.3.0: let the callback own the last
+ * reference, or call `disconnect()` and destroy the client once the callback has returned. A Debug build of the module stops
+ * there and says so (Huly QB-1363). That callback is one that a read of the consumer runs: the callback of a reply,
+ * `on_message`, `on_error`, `on_gap`. Outside that read, the callback of a command that ends without a reply,
+ * `on_disconnected`, `on_down`, `on_connected`, `on_retry` and the callback of a `connect(callback)` may destroy it.
  *
  * @tparam QB_IO_   I/O transport type (e.g. qb::io::transport::tcp)
  * @tparam Derived  CRTP derived consumer type
@@ -4999,6 +5043,12 @@ private:
         return !_replies.empty();
     }
 
+    /// Whether a command waits for the client to be ready.
+    [[nodiscard]] bool
+    holds_commands_() const noexcept {
+        return !_held.empty();
+    }
+
     /// Fail the next command the lost link had in flight; false when none is left. `_replies` holds that link's alone
     /// until the last has failed: only a ready client adds to it. The callback runs last: it may wait for the next link,
     /// which fails the rest from inside it, or destroy the consumer.
@@ -5086,6 +5136,10 @@ public:
  * @brief Pub/Sub consumer with callback-based message handling
  *
  * Set on_message(), on_error(), on_disconnected() before subscribing.
+ *
+ * @par Destruction
+ * As `RedisConsumer` says: not directly from a callback that its own read runs, `on_message` first. Let the callback own the
+ * last reference, or call `disconnect()` and destroy the consumer once the callback has returned.
  */
 template <typename QB_IO_>
 class RedisCallbackConsumer : public RedisConsumer<QB_IO_, RedisCallbackConsumer<QB_IO_>> {
@@ -5218,6 +5272,10 @@ public:
  * queue open: receive() waits, then yields a gap marker (`msg->is_gap()`) ahead of
  * the new link's messages. Every new link, a reconnection's or a connect()'s, replays
  * the subscriptions the server had confirmed before the consumer is ready.
+ *
+ * @par Destruction
+ * As `RedisConsumer` says: not directly from a callback that its own read runs. Let the callback own the last reference, or
+ * call `disconnect()` and destroy the consumer once the callback has returned.
  */
 template <typename QB_IO_>
 class RedisCoroConsumer : public RedisConsumer<QB_IO_, RedisCoroConsumer<QB_IO_>> {

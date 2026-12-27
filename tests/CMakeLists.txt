@@ -235,6 +235,10 @@ qredis_test(system callback-ends-in-the-call system/connection/callback-ends-in-
 # over (Huly QB-1284). A loopback peer that answers from the same loop, no daemon.
 qredis_test(system callback-ends-in-the-loop system/connection/callback-ends-in-the-loop.cpp EXTRA_LABELS commands)
 
+# SYSTEM -- the two misuses of a client that a build with assertions stops on, and the forms that are allowed: await() from a
+# coroutine with a command held, a client destroyed by a callback of its own read (Huly QB-1363). A loopback peer, no daemon.
+qredis_test(system client-assertions system/connection/client-assertions.cpp EXTRA_LABELS coroutine)
+
 # SYSTEM -- each allocation of a call and of the reading of its reply refused in turn: every command, connect and subscription
 # is told once, and the replies keep their commands (Huly QB-1284). A loopback peer on the same thread, no daemon.
 qredis_test(system refused-allocations system/connection/refused-allocations.cpp EXTRA_LABELS commands coroutine)
