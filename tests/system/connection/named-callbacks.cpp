@@ -49,13 +49,17 @@ protected:
     }
 };
 
-/// Polymorphic, and nothing derives from it: a copy is the whole object.
-struct Sealed final : Steady {
-    Sealed()               = default;
-    Sealed(Sealed const &) = default;
-    Sealed(Sealed &&)      = default;
-    virtual ~Sealed()      = default;
+struct Rooted {
+    Rooted()               = default;
+    Rooted(Rooted const &) = default;
+    Rooted(Rooted &&)      = default;
+    virtual ~Rooted()      = default;
 };
+
+/// Polymorphic by its base, and nothing derives from it: a copy is the whole object.
+struct Sealed final
+    : Steady
+    , Rooted {};
 
 /// Its copy is not made by an initialisation written with `=`.
 struct ExplicitCopy : Steady {
