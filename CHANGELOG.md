@@ -23,14 +23,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   never leaves, and the program hangs, as in 3.3.0. `co_await` the command instead: the message says so. An `await()`
   whose commands have left still returns there. A release build is unchanged.
 
-- **A client, a consumer and a node pool kept in static storage are witnessed through process exit, and what they do
-  there is written down (Huly QB-1246).** This entry changes no code. `exit()` destroys the main thread's event loop
-  before the objects with static storage, so a `static` client ends after the loop it ran on. No destructor of the
-  module asks for that loop. A client or a consumer destroyed is not disconnected: what was in flight or held is
-  discarded, and none of its callbacks runs. If they must run, call `disconnect()`, then `await()`, before the process
-  exits. That also waits for what a view retries or has sent to another node, but not for the callback of a
-  `connect()` in progress: run the loop until it is called. A `node_pool` destroyed disconnects its nodes first, and
-  what was in flight on one fails with `"disconnected"`. See `readme/connection.md`.
+- **What a client, a consumer and a `node_pool` kept in static storage do at process exit is documented (Huly
+  QB-1246).** This entry changes no code. `exit()` destroys the main thread's event loop before the objects with static
+  storage, so a `static` client ends after the loop it ran on. No destructor of the module asks for that loop. A client
+  or a consumer destroyed is not disconnected: what was in flight or held is discarded, and none of its callbacks runs.
+  If they must run, call `disconnect()`, then `await()`, before the process exits. That also waits for what a view
+  retries or has sent to another node, but not for the callback of a `connect()` in progress: run the loop until it is
+  called. A `node_pool` destroyed disconnects its nodes first, and what was in flight on one fails with
+  `"disconnected"`. See `readme/connection.md`.
 
 - **A view that follows a cluster's redirections: `redis.following_redirects(nodes)` (Huly QB-129).** A command for a
   key that another node of a Redis Cluster serves is answered `MOVED <slot> <host>:<port>`, or `ASK` while the slot
@@ -206,9 +206,8 @@ All notable changes to the qbm-redis module are documented here. The format is b
   plus what the bytes left can hold (3 bytes for an element, 6 for a pair), 4,096 at most. It never asks for more than
   the declared count. The library decides the actual capacity.
 
-- **The parser keeps the 3.3.0 error helper signature (Huly QB-1284).** `&make_parse_error<>` selects the
-  function taking an error code and a message. The message defaults to an empty view on direct calls.
-  `ParseError(code)` is `noexcept` and default-constructs its empty message string.
+- **`ParseError(code)` is `noexcept` (Huly QB-1284).** A constructor of its own takes the code alone and leaves the
+  message empty. `ParseError(code, message)` copies the message, as in 3.3.0.
 
 - **Moving a parser transfers the pending reply and any fault (Huly QB-1284).** Both moves are `noexcept`,
   as in 3.3.0. The source keeps its configuration and becomes empty and `READY`. In 3.3.0 a faulted
@@ -488,11 +487,6 @@ All notable changes to the qbm-redis module are documented here. The format is b
   it and another handler asked for a `break_parent()` meanwhile, that break was lost and the main loop went on. The main
   loop now ends when the handler that called `await()` returns. This requires qb 3.4 (`listener::relay_break()`).
 
-- **The reconnect suite's in-flight disconnect case holds its reply instead of racing it, and the command-timeout case
-  sizes its stall from the fastest of five probes (Huly QB-1272).** Only the module's own tests change. The disconnect
-  case waits until the server holds a blocking command. The timeout case takes a fixed stall when a probe fails. A
-  program sees no difference.
-
 - **The retrying view: `await()` waits for a retry in its backoff, and a command behind an unanswered `multi()` is
   never retried (Huly QB-129).** In 3.3.0 `await()` returned while a retry waited for its backoff, and
   `pending_reply_count()` read 0. Both count it now. In 3.3.0 a read sent behind a `multi()` not yet answered could be
@@ -572,6 +566,14 @@ All notable changes to the qbm-redis module are documented here. The format is b
   `reconnect` for a reconnection the queue had no room to tell; `on_gap` is told and `stats().gaps` counts it then.
   It needs no place in the queue. A stream that dropped nothing ends as before, and the loss it ended on is still
   told at the next connection's ready.
+
+### Documentation
+
+- **The entries `xread` reads are an object under RESP3, an array under RESP2 (Huly QB-1385).** The example of the
+  stream page tested `result().is_array()`: a program written from it on a RESP3 connection skipped every entry it
+  read. The reply is `[{"stream": [{"id": ["f", "v"]}]}]` under RESP2, `{"stream": [{"id": ["f", "v"]}]}` under RESP3,
+  and `null` when there is nothing to read. Test `is_null()`, then read the shape of the protocol the connection
+  speaks. The same holds for `xreadgroup`. See `readme/stream_commands.md`.
 
 ## [3.3.0] - 2026-10-26
 
