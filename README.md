@@ -254,7 +254,7 @@ You never block the qb-io thread. Reach completion one of three ways:
 is yours; inside an actor it is the `VirtualCore`, and every other actor on it stops with you — silently, because
 nothing in the framework diagnoses it.
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:4044-4047 (await), qb/src/qb/io/async/coroutine/utils.h:302 (run_sync) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:4044-4047 (await), qb/src/qb/io/async/coroutine/utils.h:307 (run_sync) -->
 
 ### Pipelining
 
@@ -305,7 +305,7 @@ int main() {
 }
 ```
 
-<!-- src: qbm/redis/src/qbm/redis/redis.h:2257 (connect), string_commands.h:157/536, key_commands.h:142, qb/src/qb/io/async/coroutine/utils.h:302 (run_sync) -->
+<!-- src: qbm/redis/src/qbm/redis/redis.h:2257 (connect), string_commands.h:157/536, key_commands.h:142, qb/src/qb/io/async/coroutine/utils.h:307 (run_sync) -->
 
 Inside a coroutine you `co_await` directly. Pub/sub uses a dedicated consumer plus a separate client to publish, because
 the publishing command lives only on the full client:
@@ -471,7 +471,7 @@ Linking `qbm::redis` is the supported way to get the `<qbm/redis/...>` headers �
 by `qb_register_module`, so you do not add it by hand. Because the target propagates `cxx_std_${QB_CXX_STANDARD}` as a
 `PUBLIC` usage requirement, linking it forces your target to the framework C++ standard — **C++20 by default, C++23
 if `QB_CXX_STANDARD=23`**. The coroutine API (`co_await`) needs at least C++20.
-<!-- src: qb/cmake/qbConfig.cmake:250-251 (C++20 by default, 23 allowed), qb/cmake/qbFunctions.cmake:112 (the standard a target propagates) -->
+<!-- src: qb/cmake/qbConfig.cmake:257-258 (C++20 by default, 23 allowed), qb/cmake/qbFunctions.cmake:112 (the standard a target propagates) -->
 
 With GCC 13, a command given a braced list of strings inside its own `co_await` —
 `co_await redis.eval<long long>(script, {key}, {token})` — makes the compiler crash: name the list before the call. qb's
