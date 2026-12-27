@@ -138,13 +138,16 @@ one_client(bool verifies) {
     listener.init(self_signed_server());
     if (listener.ssl_handle() == nullptr || listener.listen_v4(0, "127.0.0.1") != 0)
         return out;
+    listener.set_nonblocking(true); // a client that never dials ends the wait below, and its case, with accepted false
     const auto  port = listener.local_endpoint().port();
     std::thread server([&] {
+        const auto               hang = std::chrono::steady_clock::now() + std::chrono::seconds{30};
         qb::io::tcp::ssl::socket session;
-        out.accepted = listener.accept(session) == 0; // the client below always dials: only a hang waits here
+        while (!(out.accepted = listener.accept(session) == 0) && std::chrono::steady_clock::now() < hang)
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
         if (!out.accepted)
             return;
-        const auto hang = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        session.set_nonblocking(true);
         while (!session.handshake_complete() && session.handshake_status() >= 0 && std::chrono::steady_clock::now() < hang)
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
         out.completed = session.handshake_complete();
@@ -172,12 +175,12 @@ TEST(RedisSslContext, AClientThatVerifiesRefusesASelfSignedServerForItsCertifica
     qb::io::async::init();
 
     const auto refused = redis_ssl_context_test::one_client(true);
-    ASSERT_TRUE(refused.accepted);
+    ASSERT_TRUE(refused.accepted) << "no server certificate, or the client that verifies never dialed";
     EXPECT_FALSE(refused.completed) << "the handshake of a self-signed server was completed";
     EXPECT_EQ(refused.reason, SSL_R_TLSV1_ALERT_UNKNOWN_CA) << "ended for something else than the certificate: " << refused.words;
 
     const auto taken = redis_ssl_context_test::one_client(false);
-    ASSERT_TRUE(taken.accepted);
+    ASSERT_TRUE(taken.accepted) << "no server certificate, or the client that does not verify never dialed";
     EXPECT_TRUE(taken.completed) << "set_verify_peer(false) did not give the verification up: " << taken.words;
 }
 
