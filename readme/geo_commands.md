@@ -382,7 +382,7 @@ redis.georadius(
     key, 13.361389, 38.115556, 200, qb::redis::GeoUnit::KM);
 ```
 
-The handler parameter must be exactly `Reply<T>&&` for that command's `T` (here `std::vector<std::string>`); for every
+The handler must be invocable with `Reply<T>&&` for that command's `T` (here `std::vector<std::string>`); for every
 gated overload a mismatched signature removes the callback overload from consideration and the call will not compile.
 The one exception is `geodist`, whose callback overload is not SFINAE-gated (see the Command reference note above): a
 wrong-typed handler still binds it and the error appears deeper rather than as "no viable overload".

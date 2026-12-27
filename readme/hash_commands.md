@@ -26,7 +26,7 @@ Each command exposes two overloads:
 - a **coroutine** form (no callback argument) that returns an awaiter yielding `Reply<T>` — drive it with `co_await`
   inside a `qb::io::async::task<...>`, or with `qb::io::async::run_sync(...)` from synchronous code;
 - a **callback** form whose **first** argument is the handler and which returns `Derived&` for chaining. Your callback
-  must accept exactly `Reply<T>&&` for the command's `T`. **Seven** callback overloads across six command names
+  must be invocable with `Reply<T>&&` for the command's `T`. **Seven** callback overloads across six command names
   (`hdel`, `hkeys`, `hlen`, `hmget`, `hmset`, and *both* `hscan` forms) add an explicit
   `std::enable_if_t<std::is_invocable_v<Func, Reply<T>&&>, …>` gate so the compiler can tell the callback overload apart
   from the coroutine overload (`hash_commands.h:318`, `:508`, `:536`, `:570`, `:610`, `:656`, `:688`); the remaining
@@ -523,7 +523,7 @@ Behavior to know (`hash_commands.h:78-197`):
 
 ## Pitfalls
 
-- **`HMSET` is deprecated; mind its return type.** Prefer variadic `hset` for new writes. If you do use `hmset`, it
+- **`HMSET` is deprecated; mind its return type.** Prefer `hset` for new writes, one pair a call. If you do use `hmset`, it
   returns `qb::redis::status` (check `result().ok()`), whereas `hset` returns `long long`. The wire semantics differ
   too: `HMSET` sends a distinct command.
 - **`HSET` return value is a *new-field* count, not a success flag.** Overwriting an existing field returns `0`, which

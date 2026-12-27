@@ -230,10 +230,10 @@ void cb_example(qb::redis::tcp::client &redis) {
 }
 ```
 
-The callback overload is SFINAE-gated on `std::is_invocable_v<Func, Reply<T>&&>`: the handler must accept **exactly**
-`Reply<T>&&` for that command's `T`. A handler with the wrong `Reply<U>` signature does not mismatch at the call site —
-it simply fails to select the overload, so a misspelled reply type surfaces as "no matching call" rather than a parse
-error.
+The callback overload is SFINAE-gated on `std::is_invocable_v<Func, Reply<T>&&>`: the handler must be invocable
+with `Reply<T>&&` for that command's `T` (a `Reply<T>&&`, `Reply<T>`, `const Reply<T>&` or `auto&&` parameter qualifies).
+A handler with the wrong `Reply<U>` signature does not mismatch at the call site — it simply fails to select the
+overload, so a misspelled reply type surfaces as "no matching call" rather than a parse error.
 
 |              | Coroutine form                                                   | Callback form                              |
 |--------------|------------------------------------------------------------------|--------------------------------------------|
@@ -331,9 +331,9 @@ on the client; the table links the per-group reference pages.
   Always check `if (reply)` or `reply.ok()` before reading `result()`. A handful of commands do throw synchronously for
   argument-shape mistakes (for example, multi-stream `XREAD` with mismatched key/id counts, and the JSON parsers on an
   error reply) — those are documented on their group pages, not here.
-- **Callback signature must match `Reply<T>&&` exactly.** Because the overload is SFINAE-gated, a callback declared with
+- **The callback must be invocable with `Reply<T>&&`.** Because the overload is SFINAE-gated, a callback declared with
   the wrong reply type silently fails to bind. If the compiler says there is no matching `cmd(...)` call, check that
-  your lambda parameter is `Reply<T>&&` with the command's exact `T`.
+  your lambda takes a `Reply<T>` of the command's exact `T`, and not by a non-const `Reply<T>&`.
 - **`status` truthiness is "OK"-only.** `reply.value().ok()` is `true` only when the server returned exactly `+OK`. Do
   not compare against arbitrary status strings.
 - **Move-only sub-replies.** `exec<pipeline_result>()` (and similar aggregate results) cannot clone the per-command
@@ -349,7 +349,7 @@ on the client; the table links the per-group reference pages.
 ## See also
 
 - [A Redis actor](./actors.md) — running these commands from inside a `qb::Actor`
-- [Connection](./connection.md) — opening a client, URIs, RESP3 via `hello(3)`, timeouts, auto-reconnect
+- [Connection](./connection.md) — opening a client, URIs, RESP3 via `with_resp3()`, timeouts, auto-reconnect
 - [Pipelining and `await()`](./pipeline_and_await.md) — batching callback commands and draining the loop
 - [Error handling](./error_handling.md) — the `ok()`/`error()` contract and the error type taxonomy
 - [String commands](./string_commands.md) — a worked group showing both overload forms per command

@@ -62,7 +62,7 @@ than assuming either family.
 | `sdiff`, `sinter`, `sunion`                                                       | `std::vector<std::string>`                                           |
 | `spop(key)`, `srandmember(key)`                                                   | `std::optional<std::string>`                                         |
 | `spop(key, count)`, `srandmember(key, count)`                                     | `std::vector<std::string>`                                           |
-| `sscan` (cursor form)                                                             | `qb::redis::scan<Out>`, `Out` defaults to `std::vector<std::string>` |
+| `sscan` (cursor form)                                                             | `qb::redis::scan<>`, whose `items` is a `std::vector<std::string>`   |
 
 <!-- src: qbm/redis/src/qbm/redis/commands/set_commands.h:143, 178, 215, 249, 287, 321, 362, 399, 439, 475, 511, 549, 584, 620, 656, 694, 734, 807, 844; qbm/redis/src/qbm/redis/types.h:622 -->
 

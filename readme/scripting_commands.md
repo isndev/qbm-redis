@@ -73,7 +73,8 @@ auto arr = co_await redis.eval<std::vector<long long>>("return {1, 2, 3}"); // R
 Pick a `Ret` that matches what the script actually returns. If the script returns a richer shape than `Ret` can hold,
 the parse fails and the `Reply` carries an error (see [error_handling.md](./error_handling.md)); it does not throw
 across the coroutine boundary. For genuinely dynamic, schema-less return values, decode into `qb::redis::json_value` (a
-variant over string/number/boolean/array/map/null) and inspect it with `std::visit` or `std::holds_alternative`.
+tagged value over string/number/boolean/array/map/null) and inspect it with `is_string()`, `is_array()`, …, or with
+`std::visit` on its `data`.
 
 ### `numkeys` is computed for you — never pass it
 

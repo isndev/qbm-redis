@@ -633,8 +633,8 @@ auto reply = co_await redis.readwrite();
 
 ## Callback form
 
-Every method has a callback overload whose first argument is the handler. The handler must accept exactly `Reply<T>&&`
-for the command's `T`:
+Every method has a callback overload whose first argument is the handler. The handler must be invocable
+with `Reply<T>&&` for the command's `T`:
 
 ```cpp
 redis.cluster_keyslot([](qb::redis::Reply<long long> &&r) {

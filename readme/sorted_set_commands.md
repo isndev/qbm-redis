@@ -39,7 +39,7 @@ Each command exposes two overloads:
 - a **coroutine** form (no callback argument) that returns an awaiter yielding `Reply<T>` — drive it with `co_await`
   inside a `qb::io::async::task<...>`, or with `qb::io::async::run_sync(...)` from synchronous code;
 - a **callback** form whose **first** argument is the handler and which returns `Derived&` for chaining. Your callback
-  must accept exactly `Reply<T>&&` for the command's `T`; the callback overload is SFINAE-gated on
+  must be invocable with `Reply<T>&&` for the command's `T`; the callback overload is SFINAE-gated on
   `std::is_invocable_v<Func, Reply<T>&&>`.
 
 <!-- src: qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:260-266, 278-290 -->
@@ -136,9 +136,9 @@ raw `long long` count of seconds. This is the documented native-units boundary f
 `qb::duration` here.
 
 ```cpp
-redis.bzpopmax(keys, 5);                          // 5 seconds
-redis.bzpopmax(keys, std::chrono::seconds{5});    // same, typed
-redis.bzpopmax(keys, 0);                          // block forever
+co_await redis.bzpopmax(keys, 5);                          // 5 seconds
+co_await redis.bzpopmax(keys, std::chrono::seconds{5});    // same, typed
+co_await redis.bzpopmax(keys, 0);                          // block forever
 ```
 
 Scores and increments stay native (`double`); ranks, counts, and cardinalities are integers (`long long`). Connect and
@@ -738,8 +738,8 @@ auto r = co_await redis.zintercard({"set1", "set2"});
 Incrementally iterates members and their scores. The cursor form returns
 `qb::redis::scan<qb::unordered_map<std::string, double>>` — read `result().cursor` (resume when non-zero) and
 `result().items` (a `qb::unordered_map<member, score>`). **An empty `key` is rejected client-side** — no command reaches
-the wire and the reply resolves at once with `ok() == false`; the cursor form also carries
-`error() == "ZSCAN requires a non-empty key"`, while the auto-iterating form below forwards only the failed status.
+the wire and the reply resolves at once with `ok() == false` and
+`error() == "ZSCAN requires a non-empty key"`, in this form and in the auto-iterating one below.
 
 ```cpp
 // Cursor form, coroutine — qbm/redis/src/qbm/redis/commands/sorted_set_commands.h:989-990
@@ -809,8 +809,7 @@ The aggregate has no single `raw()` reply.
 - **Empty-input guards fail the reply — they never leave it unfired.** `zmpop`, `bzmpop`, and `zscan` reject an empty
   `keys`/`key` before touching the wire and resolve your callback (or the awaiting coroutine) with `ok() == false`, so a
   coroutine cannot park forever on an argument mistake. Check `ok()`: the rejection is reported in `error()` and is
-  indistinguishable from a server error (the auto-iterating `zscan` forwards only the failed status — `error()` is left
-  empty, because its scanner copies `ok()` alone out of the underlying cursor reply).
+  indistinguishable from a server error.
 - **Auto-iterating `zscan` swallows callback exceptions.** An exception thrown from your callback inside the no-cursor
   `zscan` scanner is caught and logged through `QB_LOG_WARN` (`sorted_set_commands.h:118`), never propagated. Don't
   rely on it surfacing.

@@ -184,7 +184,7 @@ std::atomic<int> received{0};
 
 // Consumer: the constructor takes the per-message callback.
 tcp::cb_consumer consumer{qb::io::uri{"tcp://127.0.0.1:6379"},
-                          [&](auto &&msg) { ++received; (void) msg; }};
+                          [](auto &&msg) { ++received; (void) msg; }};
 
 tcp::client publisher{qb::io::uri{"tcp://127.0.0.1:6379"}};
 

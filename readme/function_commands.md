@@ -308,7 +308,7 @@ auto reply = co_await redis.function_stats();           // Reply<qb::json>
 if (reply.ok()) {
     const qb::json &stats = reply.result();
     EXPECT_TRUE(stats.is_object());
-    // stats contains "running_scripts" and "engines"
+    // stats contains "running_script" and "engines"
 }
 ```
 

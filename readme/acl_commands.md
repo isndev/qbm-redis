@@ -106,7 +106,7 @@ its API.
 one ACL rule token — `on`/`off`, a password directive such as `>password` or `#<sha256>`, a key pattern like `~user:*`
 or `allkeys`, a channel pattern like `&channel:*`, and command grants like `+@all`, `+get`, or `-@dangerous`. The module
 does not parse or validate these tokens; it forwards them to the server, which is the single source of truth for ACL
-grammar. A malformed rule is rejected by Redis, surfacing as a non-`OK` `status` (or an error on the `Reply`), not at
+grammar. A malformed rule is rejected by Redis, surfacing as `ok() == false` with the server's text in `error()`, not at
 compile time.
 
 <!-- src: qbm/redis/src/qbm/redis/commands/acl_commands.h:381-403 -->
@@ -460,8 +460,8 @@ if (saved && saved.result()) { /* rules persisted to disk */ }
   `acl_load`, and `acl_save`, check `reply && reply.result()` to confirm the operation actually succeeded.
   See [error_handling.md](./error_handling.md).
 - **`acl_setuser` rules are not validated client-side.** Tokens are forwarded verbatim; a typo like `+@reed` is accepted
-  by the API and rejected by the server, surfacing as a non-`OK` `status`. Use `acl_dryrun` to confirm the resulting
-  grant matches your intent.
+  by the API and rejected by the server, surfacing as `ok() == false`. Use `acl_dryrun` to confirm the resulting grant
+  matches your intent.
 - **`acl_deluser` takes exactly one user.** The convenience overload deletes a single name. For batch deletes, use
   `redis.command<long long>(..., "ACL", "DELUSER", u1, u2, ...)`; the return value is the count actually removed, which
   may be less than the number you passed.

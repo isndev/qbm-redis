@@ -245,7 +245,7 @@ throws — it is delivered as a failed `Reply`.
 auto w1 = co_await redis.watch("balance");           // Reply<status>
 
 // Multiple keys
-auto w2 = co_await redis.watch({"balance", "ledger"});
+auto w2 = co_await redis.watch(std::vector<std::string>{"balance", "ledger"});
 
 // Empty key -> failed Reply, no request sent.
 auto bad = co_await redis.watch("");
@@ -358,8 +358,9 @@ not, and `is_in_multi()` says so, in that callback already (3.4, Huly QB-1284). 
 - **`exec<Result>()` is homogeneous.** It decodes every sub-reply as `Result`, and one that is not fails the whole
   reply although the transaction was committed: a program that retries on `ok() == false` runs it twice. For mixed
   types, or commands that may fail, use `exec<qb::redis::pipeline_result>()` and read the values from `raw()`.
-- **Empty `WATCH` is a failed reply, not a throw.** `watch("")` and `watch({})` short-circuit to `ok() == false` with
-  `error()` mentioning `"empty"`, sending nothing. Check `ok()` rather than relying on an exception.
+- **Empty `WATCH` is a failed reply, not a throw.** `watch("")` and `watch(std::vector<std::string>{})` short-circuit to
+  `ok() == false` with `error()` mentioning `"empty"`, sending nothing. Check `ok()` rather than relying on an
+  exception.
 - **The client is not thread-safe.** A transaction spans several round-trips on one connection. Drive a given client
   from a single I/O thread / strand; concurrent accessors corrupt the reply FIFO and the MULTI state.
 - **Queued commands report `QUEUED`, not their final result.** Between `MULTI` and `EXEC`, the intermediate replies are

@@ -89,9 +89,12 @@ OK".
 ### `qb::json` replies
 
 `qb::json` resolves to `nlohmann::json`, brought into the `qb` namespace by `using namespace nlohmann;` (
-`qb/src/qb/json.h:283`). The read and introspection commands return their server reply as JSON with no further typing, so you
-navigate it with the usual predicates — `result().is_array()`, `result().is_object()` — and indexing. Decoding shape
-mirrors the RESP reply the server sends for that command.
+`qb/src/qb/json.h:283`). The read and introspection commands return their server reply as JSON with no further typing,
+so you navigate it with the usual predicates — `result().is_array()`, `result().is_object()` — and indexing. Decoding
+keeps the shape of the RESP reply with two exceptions: an even-sized array whose keys are all strings, with at least one
+non-string value, becomes an object, and a bulk string that is itself a JSON object or array is parsed. `XREAD` is
+`[{"stream": [{"id": ["f", "v"]}]}]` under RESP2, `{"stream": [{"id": ["f", "v"]}]}` under RESP3, and `null` when there
+is nothing to read.
 
 ### Wire ID tokens
 
@@ -356,8 +359,8 @@ timeout elapses. The multi-stream overload throws `std::invalid_argument` synchr
 ```cpp
 // Read everything in the stream since the start
 auto read = co_await redis.xread("mystream", "0", 10);
-if (read.ok() && read.result().is_array())
-    /* navigate the JSON reply */;
+if (read.ok() && !read.result().is_null())
+    /* navigate the JSON reply: an array under RESP2, an object under RESP3 */;
 
 // Block up to 5 seconds for entries newer than "$"
 auto live = co_await redis.xread("mystream", "$", std::nullopt, 5000);
@@ -776,13 +779,13 @@ but no error is signaled (`stream_commands.h:96`). Prefer reading `stream_id` st
   `std::chrono::seconds{5}` becomes `5000`. Passing a `qb::duration` will not compile.
 - **`xrevrange` reverses the bound order.** It is `xrevrange(key, end, start, count)` — higher bound first. This is
   opposite to `xrange(key, start, end, count)`. Swapped bounds return an empty list with no error.
-- **Multi-stream `xread`/`xreadgroup` throw, they do not return a `Reply` error.** Empty `keys` or a `keys`/`ids` size
-  mismatch throws `std::invalid_argument` synchronously at the call site. Wrap those calls in `try`/`catch`, or validate
-  the vectors before calling.
+- **Multi-stream `xread`/`xreadgroup` throw, they do not return a `Reply` error.** On empty `keys` or a `keys`/`ids`
+  size mismatch the callback form throws `std::invalid_argument` from the call, the coroutine form from its `co_await`.
+  Wrap those in `try`/`catch`, or validate the vectors before calling.
 - **JSON replies are untyped.** `xread`, `xreadgroup`, `xpending`, `xautoclaim`, and the `xinfo_*` commands hand you a
-  `qb::json` whose shape mirrors the raw RESP reply. There is no decoded struct — check `is_array()`/`is_object()` and
-  navigate the value yourself. The range commands (`xrange`/`xrevrange`/`xclaim`) are the only reads that decode to a
-  typed `stream_entry_list`; `xclaim_justid` returns a typed vector of ID strings.
+  `qb::json` of the shape described [above](#qbjson-replies). There is no decoded struct — check
+  `is_array()`/`is_object()` and navigate the value yourself. The range commands (`xrange`/`xrevrange`/`xclaim`) are the
+  only reads that decode to a typed `stream_entry_list`; `xclaim_justid` returns a typed vector of ID strings.
 - **Mixed naming.** `xgroupSetid` and `xgroupCreateconsumer` are camelCase; the other group helpers are snake_case.
   Spell each exactly.
 - **`parse_stream_id` hides parse errors.** An invalid component becomes zero silently. Read IDs from typed replies
