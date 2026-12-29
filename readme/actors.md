@@ -386,7 +386,7 @@ int main() {
     engine.addActor<SessionCache>(0);
     engine.start();
     engine.join();
-    return 0;
+    return engine.hasError() ? 1 : 0;
 }
 ```
 
