@@ -15,10 +15,10 @@ symptom names the cause instead of reading like a missing `include()`.
 
 ## Why an installed qb does not fix it
 
-`CMakeLists.txt` and `tests/CMakeLists.txt` call `qb_status_message()`, `qb_register_module()` and
-`qb_register_module_test()`. Those live in **`qb/cmake/qbFunctions.cmake`** and are *development-time*
-helpers: an installed qb ships `lib/cmake/qb/{qbConfig,qbConfigVersion,qbTargets}.cmake` plus the
-`Find*.cmake` modules, and none of the `qb_*` commands. So
+The build calls `qb_status_message()` from `qb/cmake/qbConfig.cmake` and
+`qb_register_module()` and `qb_register_module_test()` from `qb/cmake/qbFunctions.cmake`.
+The installed package supplies targets for consumers and omits these build helpers.
+This standalone invocation therefore fails.
 
 ```console
 $ cmake -S . -B build -DCMAKE_PREFIX_PATH=/opt/qb   # does NOT help
@@ -42,33 +42,33 @@ in `qbm-http`, `qbm-pgsql` and `qbm-redis` (nothing in it names a module). `qb-d
 ### Reproduce the CI lane locally
 
 ```sh
-git clone --depth 1 -b develop https://github.com/isndev/qb ../qb
+git clone --depth 1 -b main https://github.com/isndev/qb ../qb
 
 cmake -S .github/ci/superbuild -B ../build-qbm-redis -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DQBM_CI_QB_DIR="$PWD/../qb" \
       -DQBM_CI_MODULE_DIR="$PWD"
 
-# build this module's test binaries only (qb's own ~174 are qb's CI's business)
+# List the module tests. Some share a binary or check the build itself.
 ctest --test-dir ../build-qbm-redis -N -L module:qbm-redis
 
-cmake --build ../build-qbm-redis --parallel --target <the targets that listing named>
+cmake --build ../build-qbm-redis --parallel
 ctest --test-dir ../build-qbm-redis -L module:qbm-redis
 ```
 
-Use the **branch of the same name**: qb, the three qbm modules and the superproject all carry
-`main` and `develop` and move together. Since 2026-08-11 the two point at the same commit in every
-repo — `main` was fast-forwarded to `develop` for the 3.0.0 release — so the branch of the same name
-resolves to the same tree either way until they diverge again after the tag.
-`.github/workflows/tests.yml` resolves that automatically and proves the ref exists before checking
-it out.
+`main` is the last release, in qb as here. To build a tag, use qb's tag of the same name; for
+a branch, replace `main` with the name of the branch under test. For a change targeting
+`develop`, use qb's `develop` branch as well. The two branches can differ between releases.
+`.github/workflows/tests.yml` checks that the requested ref exists before checkout
+and uses the development branch for its scheduled runs. A manual run can select another
+qb ref through `qb_ref`.
 
 ### Daemons
 
-27 integration tests are `REQUIRES live`: they need a reachable Redis at `tcp://localhost:6379`
-(`REDIS_URI`). Nothing needs pre-start setup, so CI uses a plain `services:` container — unlike
-qbm-pgsql, whose postgres needs a TLS certificate generated *before* the server starts and therefore
-cannot be a service container.
+The 30 integration tests use a live Redis server (`REDIS_URI`, by default `tcp://localhost:6379`).
+The system test `unix-socket-connection` needs a separate private server and `REDIS_UNIX_SOCKET`.
+CI uses a service container for TCP and runs the test command through
+`tests/shared/run-with-unix-redis.py` for the socket. For the TCP server locally, run
 
 ```sh
 docker run -d --name qb-redis -p 6379:6379 redis:7-alpine
@@ -93,17 +93,17 @@ yet. Decide that before turning the check on, not after.
 
 ## What this lane covers, and what it does not
 
-It builds and runs the suite three times: with clang 22, with clang 22 and no logger, and with g++ 14. On each, a
-warning is an error in qb, in the module and in the tests. The compiler is `-DCMAKE_C_COMPILER=gcc-14
--DCMAKE_CXX_COMPILER=g++-14` in the configure above.
+CI runs Clang 22 with logging enabled and disabled, plus GCC 14. Warnings fail each build.
+To reproduce the GCC row, add `-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14`
+to the configure command above, using a fresh build directory.
 
 It answers **"does qbm-redis still work with qb?"**. It does not answer *"do all three modules still
 work together?"* — a qb-side change lands with no push here, so nothing in this repository fires for
 it. The superproject's `qbm-tests.yml` remains the only lane that sees qb and all three modules at
 once.
 
-`ctest` counts `Skipped` as passed and still prints `100% tests passed`, so a green here is only
-worth something because the workflow asserts, separately: a registration floor taken before the
+A `100% tests passed` summary can include skipped tests. The workflow therefore checks
+a registration floor before the
 build (the module total **and** the integration tier on its own), a non-zero translation-unit count,
 an executable on disk for every registered test, an **executed** floor, and `skipped == 0`. With no
 reachable Redis, the integration tier would self-skip, `ctest` would exit 0 and print `100% tests passed` — that

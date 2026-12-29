@@ -12,18 +12,18 @@
 # WHY IT NEEDS A CHECKOUT OF isndev/qb
 # ------------------------------------
 # This module cannot be configured on its own, and says so with a FATAL_ERROR at the top of
-# CMakeLists.txt: it calls qb_status_message() / qb_register_module() / qb_add_test(), which
-# are development-time helpers in qb/cmake/qbFunctions.cmake that an INSTALLED qb does not
-# ship. CMAKE_PREFIX_PATH pointed at an installed qb does not help. What works -- verified,
-# not assumed -- is a minimal root that add_subdirectory()es a qb SOURCE tree first and this
+# CMakeLists.txt. The build needs qb_status_message() from qb/cmake/qbConfig.cmake
+# and qb_register_module() and qb_register_module_test() from qb/cmake/qbFunctions.cmake.
+# An installed qb omits these helpers. The public driver uses a minimal root that
+# adds the qb source tree first and this
 # module second. That root is committed here at .github/ci/superbuild/CMakeLists.txt, is
 # byte-identical in the three qbm repositories, and is documented in .github/ci/README.md.
 #
 # WHICH qb
 # --------
-# The branch of the same name: qb, the three modules and the superproject all carry `main`
-# (released) and `develop` (next version) and move together, so a PR against develop is
-# tested against qb's develop. The ref is resolved and then PROVEN to exist on the remote --
+# The release branch is `main`. Development targets `develop`. For pull requests
+# the workflow selects the qb branch matching the target branch of the change.
+# It checks that the requested ref exists on the remote because
 # a silent fallback to some other branch would test the wrong pairing and still report green.
 #
 # WHY REDIS IS A PLAIN SERVICE CONTAINER (AND POSTGRES, IN qbm-pgsql, IS NOT)
@@ -42,9 +42,9 @@
 #
 # ANTI-VACUITY
 # ------------
-# ctest counts `Skipped` as passed, and 30 of these 79 tests are `REQUIRES live` -- with no
-# reachable Redis this lane would run them, skip every one, exit 0 and print `100% tests
-# passed`. So it asserts, separately: a registration floor before the build (module total AND
+# Of the 81 tests, 31 need live servers. CTest excludes skipped tests from failures,
+# so a run with skipped cases can still print `100% tests passed` and exit 0.
+# The workflow separately checks a registration floor (module total AND
 # the integration tier on its own), a non-zero translation-unit count, an executable on disk
 # for every registered test, an EXECUTED floor, and skipped == 0. Same discipline as the
 # superproject's qbm-tests.yml, from which the checks are taken.
@@ -293,13 +293,13 @@ jobs:
           echo "QBM_TEST_FLOOR=81" >> "${GITHUB_ENV}"
           exit "${fail}"
 
-      # Build this module's test binaries only -- not qb's own ~174, which this lane does not
+      # Build this module's test binaries only -- not qb's own tests, which this lane does not
       # run and which qb's own CI already builds.
       #
       # A ctest name is a target name for every qb_register_module_test() entry, but the names
-      # are INTERSECTED with the real target list rather than trusted: qbm-http has one
-      # hand-written add_test() that re-runs an existing binary and is not a target, and this
-      # step is kept identical across the three modules so it cannot rot differently in each.
+      # are INTERSECTED with the real target list. A test can run another entry's executable,
+      # inspect its symbols or invoke a separate build. Those entries have no same-named
+      # target. All three modules select targets the same way.
       # Nothing is weakened -- a test whose binary genuinely never got built is caught twice
       # below, by the executables-exist step and by ctest itself, which reports a missing
       # executable as a FAILURE and never as a skip.
