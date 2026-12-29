@@ -1109,6 +1109,7 @@ TEST_F(ReconnectContract, AnAdoptedSocketThatIsNoLinkAnswersEveryWaiterOnce) {
                     const auto          dead = dead_uri();
                     qb::io::tcp::socket socket, peer;
                     if (kind == Socket::refused) {
+                        ASSERT_EQ(socket.init(), 0); // opened here: a connect closes the one it opened itself (QB-1424)
                         ASSERT_NE(socket.connect(dead), 0);
                     } else if (kind == Socket::hung_up || kind == Socket::hangs_up) {
                         ASSERT_EQ(socket.connect_v4("127.0.0.1", server.port), 0);
