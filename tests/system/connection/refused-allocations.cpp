@@ -535,7 +535,8 @@ struct Scene {
         const Aside aside;
         bool        ok = false, told = false;
         client.connect([&](bool ready) { told = true, ok = ready; }, server.uri(), 2000ms);
-        return until([&] { return told; }) && ok;
+        // The server may be given the connection after the client is told of it (Huly QB-1487).
+        return until([&] { return told && (!ok || server.open_links() != 0); }) && ok;
     }
 
     /// So many commands sent and answered that the place of the reply of the second one from here asks for memory.

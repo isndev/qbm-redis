@@ -197,7 +197,8 @@ make_ready(Client &redis, relay &peer) {
         answered = true;
         up       = ok;
     });
-    if (!pump_until(&peer, [&] { return answered; }) || !up)
+    // The relay may be given the connection after the client is told of it (Huly QB-1487).
+    if (!pump_until(&peer, [&] { return answered && (!up || peer.has_client()); }) || !up)
         setup_failed("the client never became ready");
     if (redis.state() != qb::io::connection_state::ready)
         setup_failed("the client is not ready");
@@ -469,7 +470,7 @@ run_pool(pool const st, site const where) {
     static at_exit<qb::redis::node_pool<client>> object;
     if (st != pool::empty) {
         client *node = object.client.get("127.0.0.1", peer.port());
-        if (!pump_until(&peer, [&] { return node->state() == qb::io::connection_state::ready; }))
+        if (!pump_until(&peer, [&] { return node->state() == qb::io::connection_state::ready && peer.has_client(); }))
             setup_failed("the node's client never became ready");
         g.want_peer = 0;
         if (st != pool::ready) {
