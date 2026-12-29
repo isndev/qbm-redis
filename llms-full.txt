@@ -501,7 +501,7 @@ if (!r.ok()) {
   its own read, the callback of a command that ends without a reply, `on_disconnected`,
   `on_down`, `on_connected`, `on_retry` and the callback of a `connect(callback)` may
   destroy it; a callback run by that read may NOT: the callback of a reply, `on_message`,
-  `on_error`, `on_gap`. A client destroyed directly from its own callback is undefined
+  `on_error`, `on_gap`. A client destroyed directly from one of those is undefined
   behaviour, as in 3.3.0: let the callback own the last reference, or call `disconnect()`
   and destroy the client once the callback has returned. A Debug build of the module stops
   there and says so (Huly QB-1363). Owning it: `c->get([keep = c](auto &&) {}, key)`, or

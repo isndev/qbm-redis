@@ -613,8 +613,8 @@ call is there to throw, it is told as another failure is (3.4, Huly QB-1284):
   `node_pool` disconnects its node clients first, so what was in flight on one fails with "disconnected"). What the
   client tells may destroy it -- the callback of a command that ends without a reply, `on_disconnected`, `on_down`,
   `on_connected`, `on_retry`, the verdict of a `connect(callback)` --, but not a callback that its own read runs: the
-  callback of a reply, a consumer's `on_message`, `on_error` or `on_gap`. A client destroyed directly from its own
-  callback is undefined behaviour, as in 3.3.0: let the callback own the last reference, or call `disconnect()` and
+  callback of a reply, a consumer's `on_message`, `on_error` or `on_gap`. A client destroyed directly from one of
+  those is undefined behaviour, as in 3.3.0: let the callback own the last reference, or call `disconnect()` and
   destroy the client once the callback has returned. A Debug build of the module stops there and says so (Huly QB-1363).
   The last reference is kept by the callback itself, `client->get([keep = client](auto &&) {}, key)`, or given to the
   loop, `qb::io::async::defer([last = std::move(client)] {})`, `client` a `std::shared_ptr`. Told a reply, a callback
