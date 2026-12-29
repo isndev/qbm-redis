@@ -557,7 +557,11 @@ protected:
         bool up = false;
         client.connect([&up](bool ok) { up = ok; }, there());
         EXPECT_TRUE(run_until([&] { return up; }));
-        server->accept();
+        // A client may know that it is connected before its server is given the connection (Huly QB-1487).
+        ASSERT_TRUE(run_until([&] {
+            server->accept();
+            return !server->peers.empty();
+        }));
     }
     void
     told_once() {
